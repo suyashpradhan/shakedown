@@ -20,6 +20,14 @@ export {
   runDoctor,
 } from "./doctor.js";
 export {
+  newRunId,
+  RUN_FILES,
+  type RunFile,
+  type RunListing,
+  RunStore,
+  RunWriter,
+} from "./run-store.js";
+export {
   inspectSecrets,
   MODEL_PROVIDERS,
   type ResolvedSecret,
