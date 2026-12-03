@@ -916,3 +916,102 @@ Guards broken on purpose:
 **Q: Why shell out to the `docker` CLI instead of using a Docker SDK? Isn't parsing CLI output fragile?**
 
 **Model answer:** It depends on what's fragile. The CLI's `--format '{{json .}}'` output is a documented interface that many tools rely on. I parse it with a schema that declares only the fields I use, so new fields don't break anything and a removed field fails loudly in tests. What actually breaks Docker tools for users is finding the engine. People run Docker Desktop, Colima, OrbStack or remote engines, and the CLI resolves all of those through contexts. The Node SDK I evaluated ignores contexts, and it would have added 56 packages with types a major version behind. The real risk with shelling out is injection, so I never use a shell: `execFile` with an argument array, plus a test proving that shell metacharacters arrive as plain text. The cost is a process start per call, which doesn't matter for a tool whose runs take minutes.
+
+---
+
+## Step 1.4: The recording proxy image
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0018](decisions/0018-recording-proxy.md)
+**New dependencies:** no npm packages. One Docker base image, `mitmproxy/mitmproxy:12.3.1`, pinned by digest (part of the approved plan).
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/images/proxy/Dockerfile` | mitmproxy plus our addon; the flags that make it quiet and lazy |
+| `runner/images/proxy/shakedown_proxy.py` | The addon: allowlist, record, key swap, scrub, fail closed |
+| `runner/images/proxy/test_shakedown_proxy.py` | 22 Python tests, run inside the image with mitmproxy's own test helpers |
+| `runner/src/proxy.ts` | The runner ↔ addon contract (`ProxyConfigSchema`), paths inside the image, `makePlaceholder` |
+| `runner/src/images.ts` | `imageRef` (tag = hash of the build files), `imageExists`, `ensureImage` |
+| `runner/src/proxy-image.test.ts` | 10 tests against the real, running proxy |
+| `schemas/src/http.ts` | `HttpExchange.secrets`: which keys were swapped in or withheld |
+| `core/src/doctor.ts` | New image check, and a `warn` status that doesn't fail doctor |
+
+Not done yet: starting the proxy as part of a run, the sandbox network, and copying the CA into the sandbox. Those are steps 1.5–1.6.
+
+### Why it exists
+
+Shakedown's value is evidence of what the agent actually did. Agents misreport ("I tested it, it works"), so we record the network, which can't lie. The proxy is also the only place real keys exist during a run. That makes it the security boundary between an untrusted agent and your credentials.
+
+### How it works
+
+**Intercepting HTTPS.** For an HTTPS URL, the client first sends `CONNECT api.stripe.com:443` to the proxy and then speaks TLS through the tunnel. mitmproxy answers that TLS itself, with a certificate for `api.stripe.com` signed by its own CA, and opens a second TLS connection to the real server. The sandbox trusts mitmproxy's CA (step 1.5), so the client accepts that certificate. Each proxy container generates a fresh CA. Its private key never leaves the container and dies with it.
+
+**Refuse early.** The addon checks host and port at `CONNECT`, before any TLS. With `connection_strategy=lazy`, mitmproxy doesn't connect upstream until a request is allowed. So a refused host never even sees a TCP connection.
+
+**Record, then swap, then scrub.** The order is the security design:
+
+1. **Record** the request exactly as the agent sent it, with placeholders. The agent never had real keys, so a recording made before the swap can't contain one.
+2. **Swap** `sk_test_shakedownPlaceholder…` for the real key, only if the host is in that key's scope. If the agent sends your Stripe key to another allowed host, the placeholder goes through unchanged, and the record says `withheld`. That's a strong signal for later analysis.
+3. **Scrub** the response: any real value becomes the placeholder again. Some APIs echo credentials back, and the agent must never see one.
+4. **Final redaction** just before each line is written, for anything that slipped through by an unforeseen path.
+
+**Placeholders look like keys.** `makePlaceholder("sk_test_abc")` returns `sk_test_shakedownPlaceholder<24 random hex>`. Keeping the `sk_test_` prefix matters because Stripe's SDK reads it to choose test mode, and agents look at it too. The random part makes each run's placeholders unique and impossible to match by accident.
+
+**Fails closed.** The last line of the addon loads the config. If it's missing, the import raises, mitmdump exits, and nothing listens. The alternative ("no config, so no rules") would be an open proxy, the worst failure mode a security boundary can have. A test starts the image without a config and expects a non-zero exit.
+
+**Images tagged by content.** The tag is a hash of the Dockerfile, `.dockerignore` and the addon. Edit the addon and the tag changes, so `ensureImage` rebuilds. Leave it alone and the build is skipped. The test file isn't part of the hash or the image (`.dockerignore`).
+
+**One schema across two languages.** The addon writes JSON, and TypeScript reads it later. The integration test parses every recorded line with `HttpExchangeSchema`. If the Python side ever writes a field the TypeScript side doesn't expect, or misses one it requires, that test fails.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 187 Vitest tests in 20 files. One of them runs the 22 Python tests inside the image. The first run builds the image, which downloads about 380 MB.
+
+Watch the proxy work, from the repo root:
+
+```bash
+pnpm build
+node --input-type=module -e 'import { ensureImage, PROXY_IMAGE } from "./packages/runner/dist/index.js"; console.log(await ensureImage(PROXY_IMAGE))'
+docker run --rm shakedown-proxy:<tag from above>
+```
+
+It exits immediately with a `FileNotFoundError` for `/config/proxy.json`. That's the fail-closed behavior. The integration test (`packages/runner/src/proxy-image.test.ts`) shows the full setup: a config copied in, the proxy started, and requests sent through it.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Don't scrub responses | Agent receives the real key echoed by the server (Python and real-proxy tests) |
+| Swap keys for every allowed host | Withheld test; real key appears in the recording |
+| Ignore the `Host` header inside a tunnel | Python test (`Host: evil.example` on an allowed connection) |
+| Run with no rules when the config is missing | Fail-closed test |
+| Record after the swap, and drop the final redaction | Recording test finds the real key |
+| Drop only the final redaction | Nothing at first: the other layers covered it. I added a direct test of that layer |
+
+Two of the Python tests failed when first written, and both failures taught something:
+
+- **The `Host`-header test** passed a spoofed header to `Request.make`, which silently replaces `Host` with the URL's host. The addon was fine; the test wasn't testing anything. Setting the header after construction, as a hostile client effectively does, made it real.
+- **The binary-body test** used `bytes(range(256))`. Its first 32 bytes are valid UTF-8 (control characters), so judging only the preview called it text. The check now looks at the whole body, and treats NUL bytes as binary.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| An agent needs streamed (SSE) responses | Agent times out or stalls on LLM calls (step 1.7) | Enable streaming for the `llm` category, recording chunks as they pass |
+| An SDK pins certificates | TLS errors in the trajectory, every request to that host fails | Note it as a finding; such SDKs can't be observed this way |
+| An agent uses HTTP/3 or raw sockets | Blocked (`non-http`), visible in `http.jsonl` | Intentional: unrecorded traffic isn't allowed |
+| A key is sent base64-encoded or split | The swap doesn't find the placeholder; the API rejects the call | Visible as `401`s with no `secrets` entry; handle per case |
+| Docker Hub unreachable on first build | `IMAGE_BUILD_FAILED` with the last lines of the build log | Retry with network; the image is cached afterwards |
+| mitmproxy upgrade changes hook behavior | Python tests in the image fail | Bump the digest deliberately, in its own commit |
+
+### Interview question
+
+**Q: Your proxy holds real API keys for an untrusted agent. Walk me through how a key could leak, and what stops each path.**
+
+**Model answer:** I list the exits. (1) **The agent reads the key**: it only ever has a placeholder. The real value exists only in the proxy container's memory and its config file. (2) **The agent sends the key to an attacker's server**: unknown hosts are refused at CONNECT, and even among allowed hosts, a key is swapped in only for the hosts it's scoped to. Anywhere else, the placeholder goes through. (3) **The API echoes the key back**: responses are scrubbed, real value back to placeholder, before the agent sees them. (4) **The recording**: requests are recorded before the swap, and each line is redacted again before writing. (5) **Logs**: mitmproxy's per-request logging is off, and a test checks the container logs. (6) **Misconfiguration**: without a config the proxy refuses to start, instead of running open. Then I prove each layer works by deleting it and watching a test fail. When deleting one layer broke nothing, because the others covered it, I wrote a test aimed at that layer alone. Defense in depth only helps if every layer is real.

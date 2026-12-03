@@ -25,13 +25,15 @@ It checks, in order:
 
 1. **Node.js** is 22.18 or newer.
 2. **Docker**: the `docker` CLI is on PATH and reaches its engine (whichever context is active, or `DOCKER_HOST`), and the engine runs Linux containers.
-3. **Config**: the file loads and is valid. See [configuration.md](configuration.md).
-4. **Keys**: every variable the config needs is set, and none is a live key. Doctor prints the variable's name and where it was found (shell or `.env`), never its value.
+3. **Images**: the recording proxy image is built. If not, that's a warning (`!`), not a failure: it's built before the first run.
+4. **Config**: the file loads and is valid. See [configuration.md](configuration.md).
+5. **Keys**: every variable the config needs is set, and none is a live key. Doctor prints the variable's name and where it was found (shell or `.env`), never its value.
 
 ```
 $ shakedown doctor
 ✓ Node.js 22.23.1
 ✓ Docker 29.9.3, context desktop-linux, engine 29.9.3 linux/arm64
+✓ Proxy image shakedown-proxy:b10544fca263
 ✓ Config shakedown.config.ts: 1 model, 1 agent, 3 repeats
 ✗ OPENROUTER_API_KEY is not set
     hint: Add it to .env next to shakedown.config.ts (see .env.example), or export it in your shell.
@@ -40,11 +42,11 @@ $ shakedown doctor
 1 problem found. Fix it and run `shakedown doctor` again.
 ```
 
-Every check runs even after one fails, so you see all problems at once. If the config doesn't load, the key checks are skipped (`-`). The exit code is 0 when everything passes; otherwise it's the code of the most serious failure, so Docker or keys (3) outrank a config problem (2).
+Every check runs even after one fails, so you see all problems at once. If Docker is unreachable, the image check is skipped (`-`); if the config doesn't load, the key checks are. Warnings (`!`) don't affect the exit code. The exit code is 0 when everything passes; otherwise it's the code of the most serious failure, so Docker or keys (3) outrank a config problem (2).
 
 Colors are used only when stdout is a terminal; `NO_COLOR=1` turns them off.
 
-More checks join as features land: the proxy and sandbox images (steps 1.4–1.5), and disk space.
+More checks join as features land: the sandbox image (step 1.5) and disk space.
 
 ### Errors
 
@@ -81,6 +83,7 @@ hint: See the task format in docs/report-format.md.
 | `MISSING_SECRET` | environment | 3 | A key the config needs isn't set in the environment or `.env` |
 | `LIVE_KEY_REFUSED` | environment | 3 | A key is a live (production) key; use a test-mode key |
 | `DOCKER_UNAVAILABLE` | environment | 3 | Docker isn't installed, isn't running, or can't be reached |
+| `IMAGE_BUILD_FAILED` | environment | 3 | Building one of Shakedown's Docker images failed (usually the network) |
 | `INTERNAL` | internal | 70 | Shakedown detected a state that should be impossible: a bug |
 
 Codes are stable once released; new ones are added as features need them. `shakedown doctor` reports them as failed checks; `shakedown run` (later in Phase 1) will stop on them.
