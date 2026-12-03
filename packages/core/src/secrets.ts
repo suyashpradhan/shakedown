@@ -64,20 +64,29 @@ export function readEnvFile(dir: string): Record<string, string | undefined> {
   return existsSync(path) ? parseEnv(readFileSync(path, "utf8")) : {};
 }
 
+/** Where a secret's value was found, or what's wrong with it. Never holds the value in the clear. */
+export type SecretStatus = { name: string; hosts: readonly string[] } & (
+  | { state: "ok"; source: "shell" | ".env"; secret: Secret }
+  | { state: "missing" }
+  | { state: "live"; source: "shell" | ".env"; service: string; use: string }
+);
+
+export const MISSING_SECRET_HINT =
+  "Add it to .env next to shakedown.config.ts (see .env.example), or export it in your shell.";
+
 /**
- * Collects every secret the config needs: the key for each model provider in
- * use, plus `config.secrets`. Reports all missing variables at once, and
- * refuses live keys. Error messages name variables, never their values.
+ * Checks every secret the config needs, without throwing: the key for each
+ * model provider in use, plus `config.secrets`. `shakedown doctor` reports
+ * these one by one; `resolveSecrets` turns problems into errors.
  *
  * @param env       the real environment, normally `process.env`; wins over `.env`
  * @param envFile   values from `.env`, see `readEnvFile`
- * @throws ShakedownError `MISSING_SECRET` or `LIVE_KEY_REFUSED`
  */
-export function resolveSecrets(
+export function inspectSecrets(
   config: ShakedownConfig,
   env: Readonly<Record<string, string | undefined>>,
   envFile: Readonly<Record<string, string | undefined>> = {},
-): ResolvedSecret[] {
+): SecretStatus[] {
   const wanted = new Map<string, readonly string[]>();
   for (const model of config.models) {
     const provider = MODEL_PROVIDERS[model.provider];
@@ -87,32 +96,59 @@ export function resolveSecrets(
     wanted.set(spec.env, spec.hosts);
   }
 
+  return [...wanted].map(([name, hosts]): SecretStatus => {
+    // An empty value counts as missing: that's the state of a fresh .env.
+    const source = env[name] ? "shell" : envFile[name] ? ".env" : undefined;
+    const value = source === "shell" ? env[name] : envFile[name];
+    if (source === undefined || !value) {
+      return { name, hosts, state: "missing" };
+    }
+    const live = LIVE_KEY_PATTERNS.find(({ pattern }) => pattern.test(value));
+    if (live !== undefined) {
+      return { name, hosts, state: "live", source, service: live.service, use: live.use };
+    }
+    return { name, hosts, state: "ok", source, secret: new Secret(name, value) };
+  });
+}
+
+/**
+ * Collects every secret the config needs. Refuses live keys, and reports all
+ * missing variables at once. Error messages name variables, never values.
+ *
+ * @throws ShakedownError `LIVE_KEY_REFUSED` or `MISSING_SECRET`
+ */
+export function resolveSecrets(
+  config: ShakedownConfig,
+  env: Readonly<Record<string, string | undefined>>,
+  envFile: Readonly<Record<string, string | undefined>> = {},
+): ResolvedSecret[] {
+  const statuses = inspectSecrets(config, env, envFile);
   const resolved: ResolvedSecret[] = [];
   const missing: string[] = [];
-  for (const [name, hosts] of wanted) {
-    const value = env[name] || envFile[name];
-    if (!value) {
-      missing.push(name);
-      continue;
+  for (const status of statuses) {
+    if (status.state === "live") {
+      throw new ShakedownError(
+        "LIVE_KEY_REFUSED",
+        `${status.name} holds a live ${status.service} key`,
+        {
+          hint: liveKeyHint(status.use),
+        },
+      );
     }
-    refuseLiveKey(name, value);
-    resolved.push({ secret: new Secret(name, value), hosts });
+    if (status.state === "missing") {
+      missing.push(status.name);
+    } else {
+      resolved.push({ secret: status.secret, hosts: status.hosts });
+    }
   }
-
   if (missing.length > 0) {
     throw new ShakedownError("MISSING_SECRET", `not set: ${missing.join(", ")}`, {
-      hint: "Add them to .env next to shakedown.config.ts (see .env.example), or export them in your shell.",
+      hint: MISSING_SECRET_HINT,
     });
   }
   return resolved;
 }
 
-function refuseLiveKey(name: string, value: string): void {
-  for (const { pattern, service, use } of LIVE_KEY_PATTERNS) {
-    if (pattern.test(value)) {
-      throw new ShakedownError("LIVE_KEY_REFUSED", `${name} holds a live ${service} key`, {
-        hint: `Agents under test make real API calls. Use ${use} instead.`,
-      });
-    }
-  }
+export function liveKeyHint(use: string): string {
+  return `Agents under test make real API calls. Use ${use} instead.`;
 }

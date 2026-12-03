@@ -3,10 +3,20 @@
 export * from "@shakedown-dev/schemas";
 export { CONFIG_FILE_NAMES, defineConfig, type LoadedConfig, loadConfig } from "./config.js";
 export {
+  compareVersions,
+  type DoctorCheck,
+  type DoctorOptions,
+  type DoctorStatus,
+  MIN_NODE_VERSION,
+  runDoctor,
+} from "./doctor.js";
+export {
+  inspectSecrets,
   MODEL_PROVIDERS,
   type ResolvedSecret,
   readEnvFile,
   resolveSecrets,
   Secret,
+  type SecretStatus,
 } from "./secrets.js";
 export { SHAKEDOWN_VERSION } from "./version.js";
