@@ -2,6 +2,7 @@
   "name": "shakedown-monorepo",
   "private": true,
   "description": "Shakedown sends real coding agents through your docs and APIs, finds why they fail, and proves which fixes work.",
+  "license": "Apache-2.0",
   "type": "module",
   "packageManager": "pnpm@12.22.0",
   "engines": {
