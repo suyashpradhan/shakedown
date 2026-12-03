@@ -40,7 +40,11 @@ import { SHAKEDOWN_VERSION } from "./version.js";
 export const MAX_CONCURRENCY = 8;
 export const DEFAULT_CONCURRENCY = 2;
 
-/** The git baseline lives outside the workspace, so the agent never sees or disturbs it. */
+/**
+ * The git baseline lives outside the workspace, so it isn't among the agent's
+ * files and its git commands don't touch it. The agent could still find it in
+ * its home folder; that would only spoil the diff, never the verdict.
+ */
 const BASELINE_GIT_DIR = "/home/node/.shakedown/baseline.git";
 /** The diff kept with a run is cut at this size. */
 const MAX_DIFF_BYTES = 1024 * 1024;
@@ -376,9 +380,18 @@ async function baseline(sandbox: Sandbox): Promise<void> {
   }
 }
 
-/** Everything the agent changed, new files included, cut at 1 MB. */
+/**
+ * Everything the agent changed, new files included, cut at 1 MB. The diff goes
+ * to a file first: piped into `head`, a failing `git diff` would exit with
+ * head's 0 and look like an empty diff.
+ */
 async function diff(sandbox: Sandbox): Promise<string> {
-  const script = `${git("add", "-A").join(" ")} && ${git("diff", "--cached", "--no-color").join(" ")} | head -c ${MAX_DIFF_BYTES}`;
+  const file = `${BASELINE_GIT_DIR}/workspace.diff`;
+  const script = [
+    git("add", "-A").join(" "),
+    `${git("diff", "--cached", "--no-color").join(" ")} > ${file}`,
+    `head -c ${MAX_DIFF_BYTES} ${file}`,
+  ].join(" && ");
   const result = await sandbox.exec(["sh", "-c", script], { timeoutMs: 60_000 });
   return result.exitCode === 0 ? result.stdout : `(no diff: ${result.stderr.trim()})\n`;
 }
