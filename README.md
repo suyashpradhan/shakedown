@@ -32,7 +32,7 @@ A *shakedown run* is a new ship's first test voyage, taken to find every problem
 | Phase | Outcome | State |
 |---|---|---|
 | 0. Scaffold | Monorepo, build, lint, tests, CI, `shakedown --help` | Done |
-| 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | In progress: schemas, config, `shakedown doctor`, recording proxy, sandbox image, run environment, OpenCode adapter, checks engine, run store, `shakedown run` |
+| 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | In progress: schemas, config, `shakedown doctor`, recording proxy, sandbox image, run environment, OpenCode adapter, checks engine, run store, `shakedown run`, example projects |
 | 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | |
 | 3. Findings, fixes, verify | Root causes, patches, measured lift, Shakedown Score | |
 | 4. CLI + dashboard | Live terminal view, `--json`, local web dashboard | |
@@ -68,11 +68,20 @@ pnpm install
 
 CI runs install, Biome, build and tests on every pull request, with Node 22.18 and 24.
 
-One test is off by default: it runs OpenCode against a real model, costs about $0.002 and needs `OPENROUTER_API_KEY` (in your shell or `.env`). Turn it on with:
+Two tests are off by default, because they reach real services. Turn them on with `SHAKEDOWN_LIVE_TESTS=1`:
 
-```bash
-SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/opencode.live.test.ts
-```
+- OpenCode against a real model. It costs about $0.002 and needs `OPENROUTER_API_KEY` (in your shell or `.env`):
+  ```bash
+  SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/opencode.live.test.ts
+  ```
+- Every example task with its reference solution, against the real Open-Meteo and Stripe APIs. It calls no model, but needs `STRIPE_SECRET_KEY` (test mode) and `OPENROUTER_API_KEY`:
+  ```bash
+  SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/examples.live.test.ts
+  ```
+
+## Examples
+
+[`examples/`](examples/) has two projects to run or copy: Open-Meteo (no key) and Stripe (test mode). They have five tasks between them, each with a reference solution that proves the task is fair. [examples/README.md](examples/README.md) says how to run them.
 
 ## Repository layout
 
@@ -83,6 +92,7 @@ packages/
   core/       The programmatic API; everything else                @shakedown-dev/core
   cli/        The `shakedown` command                              @shakedown-dev/cli
   dashboard/  Local web UI (Phase 4), bundled into the CLI         private
+examples/     Runnable projects: Open-Meteo and Stripe tasks, with reference solutions
 docs/
   architecture.md   How it fits together
   cli.md            Commands, flags, exit codes

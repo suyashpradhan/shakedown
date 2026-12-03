@@ -1611,3 +1611,97 @@ The first live run then turned up a trap in the guard-breaking itself. It passed
 **Q: Your orchestrator runs N things concurrently with `Promise.all`. What goes wrong when one of them throws, and how did you handle it?**
 
 **Model answer:** `Promise.all` rejects as soon as one promise rejects, but it doesn't cancel the others. Promises can't be cancelled. In a worker-pool design, the other workers are loops: they keep taking new runs and starting containers after the caller has already seen the error and moved on to exiting. That's the worst case for a tool that promises to clean up after itself. So I separated the outcomes. A failure that belongs to one run (a sandbox died) becomes that run's `error` verdict, and the pool continues. A failure that would hit every run (Docker gone, or a bug such as the secret guard refusing a write) is recorded in a shared variable, the worker returns, and every worker checks that variable before taking another run. Only after all workers have settled do I rethrow. Runs already in progress finish their `finally` blocks, so their containers are removed. A test makes the first run throw `INTERNAL` with two workers and four planned runs, then asserts that at most two runs started and no container or network is left.
+
+## Step 1.11: Example projects, and the sandbox gap they found
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-1-run-engine`
+**ADRs:** [0025](decisions/0025-proxying-library-agents.md) (library agents through the proxy), [0026](decisions/0026-example-tasks-with-reference-solutions.md) (reference solutions)
+**New dependencies:** none
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `examples/open-meteo/` | Config and three tasks: current temperature (easy), hourly CSV (medium), a past day's maximum (hard) |
+| `examples/stripe/` | Config and two tasks: create a customer (easy), sell a T-shirt with Checkout (medium) |
+| `examples/*/solutions/` | A reference solution per task, outside the task folders |
+| `core/src/examples.test.ts` | Offline: every example config and task loads, and every task has a solution |
+| `core/src/examples.live.test.ts` | Opt-in: every task runs through `runAll` with its solution against the real APIs; a wrong solution fails the right check |
+| `runner/images/sandbox/env-proxy.cjs` | Node preload: agents that libraries create go through the proxy |
+| `runner/src/sandbox-image.test.ts` | A fifth client, a Stripe-style agent, must reach the proxy |
+| `biome.json` | Task files are formatted with single quotes |
+
+### Why it exists
+
+Phase 1's goal is one real task, run by a real agent, judged correctly. The examples are those tasks. They're also the first thing a new user runs, and the shape a Phase 2 generator will produce. Two APIs, chosen to stretch different things: Open-Meteo has no key but spreads its data over several hosts (forecast, geocoding, archive), so finding the right one is part of the test. Stripe has a key, an SDK and money amounts, so the key handling and the sandbox's networking get tested for real.
+
+### How it works
+
+**Tasks that test the docs, not the agent's luck.** Each prompt says what a developer wants and nothing about how the docs are organized. The checks pin what the docs should make findable:
+
+- **Current conditions:** the forecast API's `current=` parameter, not the first value of the hourly forecast.
+- **Past weather:** the Historical Weather API on its own host. Only that host is allowed, so an agent sent elsewhere by the docs gets blocked, and the trajectory shows which page sent it.
+- **Money:** the Checkout check asks Stripe what the session actually sells, by running a small script in the sandbox with the same placeholder key. A wrong quantity or amount fails even when every request returned 200.
+
+**Reference solutions prove each task is fair.** A failing agent run can't tell you whether the agent or the task is wrong. So every task has a solution a careful developer would write, kept in `solutions/` where the agent can't see it. The live test runs each one through the real orchestrator in place of an agent: same sandbox, same proxy, same checks. All five pass. A Checkout solution that sells two shirts instead of one fails exactly one check, the line-item check.
+
+**What building them found, before any agent ran:**
+
+1. **A YAML trap in my own task file.** `description: It prints one line in the form "Berlin: 3.2 °C".` is invalid YAML: an unquoted `: ` starts a nested key. The loader reported the file and line. docs/tasks.md now warns about it.
+2. **Biome formats YAML.** Its default switches single quotes to double. It's careful (it leaves strings with backslashes alone, where the switch would change meaning), but one rule is easier to teach than "it depends", so task files are single-quoted by an override in `biome.json`.
+3. **Stripe's SDK bypassed the proxy.** Every Stripe request failed with `EAI_AGAIN api.stripe.com`. The SDK makes its own `new https.Agent({ keepAlive: true })`, and Node sends only its default agents through `HTTP(S)_PROXY`. The sandbox has no other way out, so the request died at the DNS lookup. To an agent that's an unfixable network error, and to Shakedown it would have looked like bad docs. Fixed with a ~20-line preload that adds Node's `proxyEnv` option to any directly constructed agent ([ADR 0025](decisions/0025-proxying-library-agents.md)). The first version broke `npm install`: npm's agent is a subclass with its own proxying. So the preload now leaves subclasses alone.
+4. **My first wrong-solution test was wrong.** "Charge 20 cents instead of $20" was meant to fail only the amount check. Stripe refused the session outright (400: below the minimum charge), so three checks failed. Two shirts instead of one is a mistake Stripe accepts, which is what the test needs.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 328 tests passing and 5 skipped (the live tests) in 35 files.
+
+The examples, through the real CLI, with no model cost:
+
+```bash
+(set -a; . ./.env; set +a; pnpm shakedown doctor --config examples/stripe/shakedown.config.ts)
+```
+
+```bash
+SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/examples.live.test.ts
+```
+
+Three tests pass in about a minute. Then real agents (this costs money; `-r 1` runs each task once):
+
+```bash
+(set -a; . ./.env; set +a; pnpm shakedown run --config examples/open-meteo/shakedown.config.ts -r 1)
+```
+
+```bash
+(set -a; . ./.env; set +a; pnpm shakedown run --config examples/stripe/shakedown.config.ts -r 1)
+```
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| No preload (the state before the fix) | Image test: `node-agent` gets `EAI_AGAIN` instead of the proxy's 502; the Stripe live test fails with no requests recorded |
+| Preload applied to subclasses too | The image build fails at `npm install` |
+| A solution stored inside a task folder | "keeps reference solutions out of the task folders" |
+| A task without a solution | "has a valid config and valid tasks, each with a reference solution" |
+| Checkout sells two shirts | Only `sells-one-shirt-for-20-usd` fails |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A Node SDK whose `Agent` subclass ignores proxy variables | `EAI_AGAIN` or `ENOTFOUND` for an allowed host in the trajectory | Sandbox gap, not the docs. The transparent proxy in ADR 0025 is the general fix |
+| The agent sets its own `NODE_OPTIONS` | The same DNS errors | Visible in the trajectory; rare |
+| Open-Meteo or Stripe changes its API | The live test fails | Update the task or solution. Our examples went stale the way docs do |
+| An unusual heat record for 19 July 2024 at another London grid point | `prints-a-plausible-maximum` fails a correct answer | Widen the range; the reference gets 29.5 °C |
+| Stripe test data piles up | Many test customers and products | Harmless; clear test data in the Stripe dashboard |
+
+### Interview question
+
+**Q: Your sandbox forces all traffic through a proxy. How do you make sure a failure you report is the docs' fault and not your sandbox's?**
+
+**Model answer:** Two layers. First, keep the sandbox from being the cause. It fails closed, which is right for security, but a client that ignores proxy settings then fails in a way the agent can't fix. So I tested the clients agents actually use: curl, git, Bun, Node's fetch, and a library-made Node agent. The last one failed: Stripe's SDK creates its own `https.Agent`, which Node doesn't proxy. I fixed it with a small preload, and the image tests now cover each client. Second, prove each task is fair independently of any agent. Every example task has a reference solution that runs through the same sandbox, proxy and checks. If the reference passes, a failing agent run is about the agent or the docs, not the harness. If it fails, the harness is wrong. That's how the Stripe proxy gap showed up: the reference solution failed before any model was called. And when one slips through anyway, a DNS error for an allowed host in the trajectory is the signature to look for.

@@ -66,7 +66,7 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Secrets | core | Read keys from the environment and `.env`, scope each to hosts, refuse live keys, keep values out of logs ([ADR 0016](decisions/0016-handling-secrets.md)) | 1 ✓ |
 | Docker access | runner | Run the `docker` CLI without a shell, parse its JSON ([ADR 0017](decisions/0017-docker-through-the-cli.md)) | 1 ✓ |
 | Doctor | core + cli | Check Node, Docker, images, config and keys; one line per check with a fix | 1 ✓ |
-| Sandbox image | runner | Node 22 + OpenCode 1.19.6, non-root, trusts only the run's proxy CA, proxy variables preset ([ADR 0019](decisions/0019-sandbox-image.md)) | 1 ✓ |
+| Sandbox image | runner | Node 22 + OpenCode 1.19.6, non-root, trusts only the run's proxy CA, proxy variables preset ([ADR 0019](decisions/0019-sandbox-image.md)); a Node preload sends agents that libraries create through the proxy too ([ADR 0025](decisions/0025-proxying-library-agents.md)) | 1 ✓ |
 | Run environment | runner | Per-run networks, hardened proxy and sandbox, tar-on-stdin copies, `exec` with in-container timeouts, three-layer cleanup ([ADR 0020](decisions/0020-run-environment.md)) | 1 ✓ |
 | Proxy | runner | Record all traffic; swap placeholder keys; allowlist; fail closed. mitmproxy + `shakedown_proxy.py` ([ADR 0018](decisions/0018-recording-proxy.md)). Later: rewrite pages to test fixes | 1 ✓ image (wired into runs in 1.6; rewrite: 3) |
 | Agent adapters | runner | Run the agent headless and normalize its events to `TrajectoryStep`. OpenCode: prompt on stdin, only the model provider contacted, provider errors are `infra_error` ([ADR 0021](decisions/0021-opencode-adapter.md)) | 1 ✓ (OpenCode) |
@@ -127,7 +127,7 @@ Report ─┬─ Target
 7. **Judge.** Turn the exit reason and check results into a verdict: `error` if our side failed or there are no checks, then `incomplete`, `fail`, `pass` ([ADR 0022](decisions/0022-checks-engine.md)). Write `verdict.json`, then complete `meta.json` with `endedAt`.
 8. **Clean up.** Remove containers and networks. This always runs: on success and error (`finally`), and on Ctrl+C, SIGTERM and SIGHUP (signal handlers). A sweep at start-up removes anything a crash or SIGKILL left behind, but only if its owning process is gone.
 
-Why the sandbox can't bypass the proxy: it has no route out except through the proxy container. A tool that ignores `HTTP_PROXY` simply fails, which we can see in the trajectory, rather than silently going unrecorded.
+Why the sandbox can't bypass the proxy: it has no route out except through the proxy container. A tool that ignores `HTTP_PROXY` simply fails, rather than silently going unrecorded. Failing is safe but not harmless: the agent can't fix it, and the docs would get the blame. So the image makes the clients agents actually use honour the variables, including Node SDKs that create their own HTTP agents ([ADR 0025](decisions/0025-proxying-library-agents.md)). A DNS error for an allowed host in a trajectory points to a gap there.
 
 ## Engineering setup
 

@@ -2,7 +2,7 @@
 
 A task is one realistic request a developer might give a coding agent, plus the checks that decide whether the agent succeeded. Shakedown runs each task in a fresh sandbox, records what the agent did, and runs the checks when it stops.
 
-Tasks are folders. Write them by hand for now; Phase 2 generates them from a docs site.
+Tasks are folders. Write them by hand for now; Phase 2 generates them from a docs site. [`examples/`](../examples/) has five working tasks, for Open-Meteo and Stripe, each with a reference solution.
 
 ## Layout
 
@@ -67,6 +67,15 @@ checks:
 
 Unknown keys are rejected, so a typo such as `timeout:` fails with a message naming it instead of being silently ignored.
 
+**Quote values that contain `: ` (colon and space).** Unquoted, YAML reads them as a nested key:
+
+```yaml
+description: It prints "Berlin: 3.2 °C".     # error: nested mappings are not allowed
+description: 'It prints "Berlin: 3.2 °C".'   # fine
+```
+
+The loader names the file and line. Biome formats task files with single quotes, which keep backslashes in regexes as written.
+
 ## `prompt.md`
 
 The agent receives this file's contents exactly, as its first and only message. Write it the way a developer would: say what you want, not how the docs are organized. Don't name endpoints or parameters unless a real developer would know them; finding them in the docs is what's being tested.
@@ -122,5 +131,7 @@ The pass rate that `shakedown run` reports, and that `--min-pass-rate` compares 
 
 - **Check the outcome, not the method.** "It prints a temperature" survives an agent that uses `fetch` instead of an SDK; "index.js contains `fetch(`" doesn't.
 - **Pair a command check with an HTTP check.** Output alone can be faked (a hard-coded `21 °C`); the proxy's record of a real request can't.
+- **Ask the API what was created, when the request alone isn't enough.** A command check can query the API with the same key the agent had (through the proxy, as a placeholder). The Stripe Checkout task reads the session's line items back, so a wrong quantity or amount fails even though every request returned 200.
 - **Prefer exact over loose.** `status: 200` on `httpRequestMade` catches an agent that called the right endpoint wrongly.
 - **Keep commands quick and offline when you can.** A command check that calls the API makes requests the proxy records, but they don't count towards HTTP checks.
+- **Prove the task is fair.** Write a reference solution and run it through the checks before trusting a failure ([ADR 0026](decisions/0026-example-tasks-with-reference-solutions.md)). A check that rejects a correct answer makes every agent look bad and blames the docs.
