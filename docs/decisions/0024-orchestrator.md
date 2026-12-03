@@ -39,7 +39,7 @@ The plan also listed retries on infra errors, streamed events, a step limit and 
    - the task's docs, `llms.txt` and OpenAPI hosts plus its `hosts` (`target`);
    - the config's `allowHosts` (`other`);
    - every key as a placeholder.
-3. Commit the fixtures to a bare git repo at `/home/node/.shakedown/baseline.git`, outside the workspace, so the agent can't see or break it.
+3. Commit the fixtures to a bare git repo at `/home/node/.shakedown/baseline.git`, outside the workspace, so it isn't among the agent's files and the agent's own git commands don't touch it. (It's in the agent's home folder, so a determined agent could find it; that would spoil only the diff, not the verdict.)
 4. Run the agent. Save its version, trajectory and raw output.
 5. Copy the proxy's records **before** checks run, so a check that calls the API doesn't count as the agent's request.
 6. Run the checks. Save the workspace diff (new files included; `node_modules/` excluded; cut at 1 MB).
@@ -49,8 +49,9 @@ The plan also listed retries on infra errors, streamed events, a step limit and 
 
 | Failure | Effect |
 |---|---|
-| A run's own failure: the sandbox died, the proxy didn't start, a copy failed (`SANDBOX_FAILED` etc.) | That run's verdict is `error` with "Infrastructure error: …"; the others continue |
-| The model provider refused the key (401, 402, 403 in an error reason) | No new runs start: every one would fail the same way. Runs already going finish. `shakedown run` exits 3 |
+| A run's own failure: the sandbox died, the proxy didn't start, a copy failed, the proxy's recording couldn't be read (`SANDBOX_FAILED` etc.) | That run's verdict is `error` with "Infrastructure error: …"; the others continue |
+| A container or network of the run couldn't be removed (`CLEANUP_FAILED`) | The run keeps its verdict and finishes; `shakedown run` prints a warning. The next start-up's sweep removes the leftovers |
+| The model provider refused the key (401, 402, 403 in the agent's errors, on a run that ended in `infra_error`) | No new runs start: every one would fail the same way. Runs already going finish. `shakedown run` exits 3 |
 | Total cost reached `budget.maxUsdTotal` | No new runs start. The summary says how many were skipped and why |
 | Docker unavailable, an image build failed, or a bug (`INTERNAL`, which includes a secret guard refusal) | Every worker stops taking runs, the runs already going finish and clean up, then the error is thrown. That run is left without `endedAt`, which marks it as unfinished |
 
@@ -65,6 +66,14 @@ The last row matters for cleanup. With a plain `Promise.all`, the first rejectio
   - 0 otherwise.
 - The pass rate leaves `error` runs out: they measured nothing about the docs, and counting them would let a Docker hiccup fail a CI job as "tasks failed".
 - Every dependency of the command (config loader, task loader, secrets, `runAll`, signal cleanup) comes through `CliDeps`, so the command's tests run without Docker.
+
+## Changes after the Phase 1 review
+
+The review of the whole branch found three ways one run could stop all the others, or stop them for the wrong reason:
+
+- **A failed cleanup aborted the batch.** `close()` ran in `finally`, so its `CLEANUP_FAILED` escaped the run, skipped `verdict.json`, and the pool treated it as fatal. Now a leftover container or network is a warning event: the run keeps its verdict, and the sweep removes the leftovers next time.
+- **The agent could crash the batch with an unusual HTTP method.** `http.jsonl` used the same method schema as task checks (`^[A-Z]+$`), mitmproxy keeps `M-SEARCH` as sent, and a line that failed the schema threw `INTERNAL`. Recorded methods now accept any HTTP token. Task checks stay strict, where `get` is a typo. And an unreadable recording is now that run's `SANDBOX_FAILED`, not a fatal error: the agent's traffic shapes it.
+- **"Provider refused the key" could be a false alarm.** It was decided by finding `(401)`, `(402)` or `(403)` in any verdict reason, and failed checks quote command output and file contents. A script that printed "(403)" stopped the batch, and the CLI exited 3. Now only runs that ended in `infra_error` are looked at, whose reasons are the agent's own errors.
 
 ## Deferred, and why
 

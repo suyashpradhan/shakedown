@@ -1728,3 +1728,76 @@ Two things worked for real: Stripe's SDK went through the proxy (the ADR 0025 fi
 **Q: Your sandbox forces all traffic through a proxy. How do you make sure a failure you report is the docs' fault and not your sandbox's?**
 
 **Model answer:** Two layers. First, keep the sandbox from being the cause. It fails closed, which is right for security, but a client that ignores proxy settings then fails in a way the agent can't fix. So I tested the clients agents actually use: curl, git, Bun, Node's fetch, and a library-made Node agent. The last one failed: Stripe's SDK creates its own `https.Agent`, which Node doesn't proxy. I fixed it with a small preload, and the image tests now cover each client. Second, prove each task is fair independently of any agent. Every example task has a reference solution that runs through the same sandbox, proxy and checks. If the reference passes, a failing agent run is about the agent or the docs, not the harness. If it fails, the harness is wrong. That's how the Stripe proxy gap showed up: the reference solution failed before any model was called. And when one slips through anyway, a DNS error for an allowed host in the trajectory is the signature to look for.
+
+## Phase 1 review: what a review of the whole branch found
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-1-run-engine`
+**ADRs:** [0027](decisions/0027-keys-only-over-https.md) (keys only over HTTPS); [0024](decisions/0024-orchestrator.md) amended ("Changes after the Phase 1 review")
+**New dependencies:** none
+
+### What we built
+
+Fixes for what a review of all 51 commits found, each with a test that fails without the fix:
+
+| Finding | Fix | File |
+|---|---|---|
+| The proxy sent the real key over plain HTTP (`http://api.stripe.com`) | Swap only when the scheme is `https`; otherwise `withheld` | `runner/images/proxy/shakedown_proxy.py` |
+| A failed cleanup threw out of the run: no verdict saved, every other run stopped | `CLEANUP_FAILED` becomes a `warning` event; the run finishes | `core/src/orchestrator.ts`, `cli/src/commands/run.ts` |
+| `curl -X M-SEARCH` from the agent stopped every run | Recorded methods accept any HTTP token; an unreadable recording is that run's `SANDBOX_FAILED` | `schemas/src/common.ts`, `schemas/src/http.ts`, `core/src/orchestrator.ts` |
+| "(403)" quoted in a failed check stopped the batch as "provider refused the key", exit 3 | Only `infra_error` runs are looked at | `core/src/orchestrator.ts` |
+| A failing `git diff` looked like an empty diff (`head` set the exit code) | The diff goes to a file, then `head` | `core/src/orchestrator.ts` |
+| CI could time out building both images | 15 → 30 minutes | `.github/workflows/ci.yml` |
+| tasks.md said the agent "never sees" the baseline repo | It's in the agent's home folder; reworded | `docs/tasks.md`, ADR 0024 |
+
+### Why it exists
+
+Each step was tested on its own, but some bugs only show when you read the whole path: what the proxy does with a key, end to end; or what happens when the last line of `runOne` throws. Two of the findings broke promises the design makes in writing. "A key only ever leaves inside its scope" missed the scheme. "`runOne` never throws for a run's own failure" missed the `finally`.
+
+### How it works
+
+**The `http://` leak.** Scoping a key to `api.stripe.com` says *where* it may go, not *how*. Allowed hosts accept port 80, mitmproxy forwards plain-HTTP requests, and the swap only looked at the host. So the real key crossed the internet unencrypted, and Stripe refused it only afterwards. The proxy's own test had been asserting this behavior: its echo server spoke plain HTTP. Now the test server speaks HTTPS with an `openssl` certificate made for each test run, and the proxy is told to trust that certificate. A second, plain-HTTP server checks the key is withheld. The agent's experience doesn't change: an `http://` mistake gets the API's own "invalid key" answer, as it would without Shakedown.
+
+**Three ways one run could stop all of them.** The pool treats an exception from `runOne` as fatal, which is right for Docker disappearing and wrong for anything one run, or one agent, can cause:
+
+- `env.close()` in `finally` could throw `CLEANUP_FAILED` after the verdict was decided, and before it was saved. Now it's a warning, and the start-up sweep cleans up.
+- The agent controls what `http.jsonl` contains. A method like `M-SEARCH` failed the schema, which threw `INTERNAL`. Two fixes: a separate, permissive schema for recorded methods (task checks keep the strict one, where `get` is a typo), and parse failures become the run's own error.
+- The "refused key" check searched every reason, including failed checks that quote the agent's output. It now looks only at runs that ended in `infra_error`, whose reasons are the agent's errors.
+
+**Testing a failed cleanup with real Docker.** `DockerCliOptions.binary` lets the test pass a two-line shell script instead of `docker`. It fails `network rm` and passes everything else to the real CLI. The test then checks both runs passed, a warning was emitted, and nothing was left behind once it removes the networks itself.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 335 tests passing and 5 skipped (the live tests) in 35 files. The proxy image is rebuilt once (new tag `shakedown-proxy:477c543e01ff`).
+
+Check that Stripe still gets the real key over HTTPS (no model cost):
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/examples.live.test.ts)
+```
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Swap regardless of scheme | Python: `test_withholds_key_over_plain_http_even_from_its_own_host`; image test: "withholds the key over plain HTTP" |
+| `await env?.close()` back in `finally` | "keeps a run's verdict when its cleanup fails" (the run throws `CLEANUP_FAILED`) |
+| Recorded methods back to `^[A-Z]+$` | "records whatever method the agent sends" (verdict `error`) |
+| Refusal check over every reason | "doesn't mistake a status quoted in a failed check…" (one run instead of two) |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| An API that only works over plain HTTP, with a key | Auth errors; `withheld` with an `http://` URL in `http.jsonl` | By design. Such an API isn't one to send keys to |
+| Leftover networks pile up when cleanup keeps failing | Repeated warnings; later, Docker runs out of address pools | The sweep removes them at the next start; `docker network prune` by hand |
+| The image test's `openssl` missing | The proxy image test fails in `beforeAll` | Install OpenSSL (macOS and Ubuntu ship it) |
+
+### Interview question
+
+**Q: You scope API keys to hosts in an egress proxy. What did that miss?**
+
+**Model answer:** The scheme. A host allowlist says where a key may go, not how it travels. Allowed hosts accepted port 80, so an agent writing `http://api.stripe.com` got the real key put into a plain-text request, and the proxy sent it across the internet before Stripe could refuse it. I fixed it in the one place that decides: the swap now requires `scheme == "https"`. The plain-HTTP request still goes through, with the placeholder, so the agent sees what it would see in real life. The interesting part is how it hid: the integration test checked the swap against a plain-HTTP echo server, so it was asserting the bug. The test now uses an HTTPS server with a certificate the proxy verifies, plus a plain-HTTP one that must receive only the placeholder. In general: when a test needs a shortcut, like plain HTTP to avoid certificates, check that the shortcut isn't the behavior under test.

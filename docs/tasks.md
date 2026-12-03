@@ -84,7 +84,7 @@ The agent receives this file's contents exactly, as its first and only message. 
 
 Copied into the sandbox's `/workspace` before the agent starts, owned by the agent's user. Leave it out to start with an empty folder.
 
-The starting files are committed to a git repository outside the workspace, so the agent never sees it. When the agent stops, `workspace.diff` in the run folder shows everything it changed, new files included. `node_modules/` is left out of the diff.
+The starting files are committed to a git repository in the agent's home folder, outside the workspace, so it isn't among the agent's files. When the agent stops, `workspace.diff` in the run folder shows everything it changed, new files included. `node_modules/` is left out of the diff.
 
 ## What the sandbox can reach
 
