@@ -86,3 +86,69 @@ To see `noUncheckedIndexedAccess` do its job, create any `.ts` file in a project
 **Q: Why pnpm instead of npm or Yarn workspaces for a TypeScript monorepo that publishes to npm?**
 
 **Model answer:** The deciding factor is dependency strictness. npm and classic Yarn hoist everything into a shared root `node_modules`, so a package can import something it never declared. That's a "phantom dependency". It passes local tests and breaks for users once the package is installed on its own from npm. pnpm keeps each package's dependencies in a content-addressed store and symlinks only what that package declares, so those bugs show up on my machine instead of in a user's bug report. Two side benefits: installs are fast, and disk use is low because identical files are stored once and hard-linked. The `workspace:*` protocol links local packages during development, and pnpm rewrites it to real versions on publish. I'd add Turborepo only when build orchestration across many packages gets slow, which isn't the case with four.
+
+---
+
+## Step 0.2: Biome (lint + format)
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+**ADR:** [0004](decisions/0004-biome-lint-and-format.md)
+
+### What we built
+
+- `biome.json`: formatter, linter and import sorting for the whole repo.
+- Root scripts: `pnpm check` (read-only, what CI enforces), `pnpm check:fix`, `pnpm lint`, `pnpm format`.
+- Dev dependency: `@biomejs/biome@2.6.8`, pinned exactly.
+
+### Why it exists
+
+The engineering rules for this project include "TypeScript strict, no `any`". The compiler enforces strictness, but it doesn't forbid `any` or `x!`, and it doesn't care about import style or formatting. A linter turns those rules from intentions into failing checks. A formatter removes style debates and noise from code review: every diff shows only real changes.
+
+### How it works
+
+**One binary, three jobs.** `biome check` runs the formatter (would this file be printed differently?), the linter (does code break a rule?) and "assist" actions (are imports sorted?). It parses each file once and runs everything on the same syntax tree. That's why it checks the repo in a few milliseconds, where ESLint + Prettier would parse each file twice in JavaScript.
+
+**Presets plus overrides.** `"preset": "recommended"` turns on Biome's curated rules at their default severity. We then raise a few to `error`, because a warning that doesn't fail CI is a warning people learn to ignore:
+
+- `noExplicitAny`: `any` turns off type checking for everything it touches.
+- `noNonNullAssertion`: `xs[0]!` tells the compiler "trust me", which undoes `noUncheckedIndexedAccess`. Handle the `undefined` case instead (`xs[0] ?? fallback`, or a guard that throws a typed error).
+- `useImportType`: type-only imports must be written `import type`, which `verbatimModuleSyntax` requires anyway. Biome can auto-fix this.
+- `useNodejsImportProtocol`: `node:fs` instead of `fs`. The prefix guarantees the built-in module, never an npm package that happens to share the name.
+- `noFloatingPromises`: flags a promise that nobody awaits, returns or catches. In Shakedown, a forgotten `await container.remove()` means leaked containers on the user's machine.
+
+**What the floating-promise rule can't see.** TypeScript itself doesn't check for un-awaited promises. Biome does it with its own, newer type inference, and that inference doesn't read library type definitions in `node_modules`. I tested it: it flags an un-awaited call to our own `async function` and to `Promise.resolve()`, but not to `readFile()` from `node:fs/promises`. So it covers our own code, not dockerode or Node built-ins. Tests and review cover the rest (ADR 0004).
+
+**Two config choices that avoid future noise:**
+
+- **2-space indent instead of Biome's default tabs.** pnpm rewrites `package.json` with 2 spaces every time we add a dependency. With tabs, every `pnpm add` would produce a formatting diff, and `pnpm check` would fail until someone ran the formatter.
+- **Markdown formatting off.** Biome 2.6 formats Markdown and pads table columns to equal width. In docs full of tables, changing one cell would re-pad every row, and the review diff would hide the actual change.
+
+### How to test it manually
+
+```bash
+pnpm check
+```
+
+That should end with `No fixes applied.` and no errors. To see the rules fire, create a scratch file in the repo root:
+
+```ts
+import fs from "fs";
+export const f = (x: any, xs: string[]) => xs[0]!;
+```
+
+Run `pnpm check` again. You should see `useNodejsImportProtocol`, `noExplicitAny`, `noNonNullAssertion` and an unused-parameter error. Delete the file afterwards. `pnpm check:fix` repairs the auto-fixable ones; it won't touch `any` or `!`, because those need a human decision.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Someone adds a dependency and the formatter disagrees with pnpm's output | `pnpm check` fails on `package.json` | Shouldn't happen with 2 spaces. If it does, run `pnpm check:fix` |
+| An un-awaited library promise slips through | A leak or an unhandled rejection at runtime, not at lint time | Integration tests on cleanup; review; see ADR 0004 |
+| A Biome upgrade changes a `nursery` rule | New errors after upgrading | Upgrade deliberately (pinned version) and read the changelog |
+| Editor formats differently from CI | Changes appear on save that CI rejects | Install the Biome editor extension; it reads the same `biome.json` |
+
+### Interview question
+
+**Q: You chose Biome over ESLint + Prettier. What did you give up, and how did you compensate?**
+
+**Model answer:** I gave up rule breadth, mainly type-aware rules. typescript-eslint uses the real TypeScript type checker, so its `no-floating-promises` sees the return types of every library. Biome uses its own lighter inference, and I verified that its rule misses promises from `node_modules` types like `fs/promises`. In return I got one tool, one config, and checks that run in milliseconds. It also avoids depending on the TypeScript JS API, which matters because we're on the native TypeScript 7 compiler. I compensated where the gap hurts most: resource cleanup has integration tests that assert no Docker containers remain after normal exit, errors and Ctrl+C. And if a real bug slips through, I can add typescript-eslint for that single rule without giving up Biome for everything else.
