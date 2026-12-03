@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest";
 import { type CliDeps, defaultDeps } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
 import { run } from "../program.js";
-import { formatRunLine, formatSummary, runExitCode } from "./run.js";
+import { displayPath, formatRunLine, formatSummary, runExitCode } from "./run.js";
 
 const task = (id: string): Task => ({
   dir: `/p/tasks/${id}`,
@@ -102,6 +102,14 @@ describe("formatSummary", () => {
     );
     expect(text).toContain("1 run: 1 pass · pass rate 100%");
     expect(text).toContain("3 not started: the total budget of $1 is spent");
+  });
+});
+
+describe("displayPath", () => {
+  it("is relative inside the current folder, and absolute outside it", () => {
+    expect(displayPath("/p/.shakedown", "/p")).toBe(".shakedown");
+    expect(displayPath("/p", "/p")).toBe(".");
+    expect(displayPath("/tmp/demo/.shakedown", "/home/me/repo")).toBe("/tmp/demo/.shakedown");
   });
 });
 

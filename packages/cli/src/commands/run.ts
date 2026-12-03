@@ -1,4 +1,4 @@
-import { dirname, relative, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { styleText } from "node:util";
 import {
   type FinishedRun,
@@ -67,7 +67,7 @@ export function registerRun(program: Command, ctx: CliContext): void {
       } finally {
         uninstall();
       }
-      io.stdout(formatSummary(result, relative(process.cwd(), loaded.paths.outDir) || ".", color));
+      io.stdout(formatSummary(result, displayPath(loaded.paths.outDir, process.cwd()), color));
       ctx.exitCode = runExitCode(result, minPassRate);
     });
 }
@@ -150,6 +150,16 @@ export function runExitCode(result: RunAllResult, minPassRate: number): ExitCode
   if (judged.length === 0 || refused) return ExitCode.EnvironmentError;
   const passed = judged.filter((r) => r.verdict.status === "pass").length;
   return passed / judged.length < minPassRate ? ExitCode.TasksFailed : ExitCode.Success;
+}
+
+/**
+ * `path` relative to `cwd` when it's inside it (`.shakedown`), absolute when
+ * it isn't: `../../../../tmp/demo/.shakedown` helps nobody.
+ */
+export function displayPath(path: string, cwd: string): string {
+  const rel = relative(cwd, path);
+  if (rel === "") return ".";
+  return rel.startsWith("..") || isAbsolute(rel) ? path : rel;
 }
 
 function integer(flag: string, value: string, min: number, max: number): number {
