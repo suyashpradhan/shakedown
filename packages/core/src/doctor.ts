@@ -1,10 +1,13 @@
-import { dirname, relative } from "node:path";
+import { dirname, isAbsolute, relative } from "node:path";
 import {
   type DockerVersion,
   dockerVersion,
+  type ImageSpec,
   imageExists,
   imageRef,
+  OPENCODE_VERSION,
   PROXY_IMAGE,
+  SANDBOX_IMAGE,
 } from "@shakedown-dev/runner";
 import { type ErrorCategory, ShakedownError } from "@shakedown-dev/schemas";
 import { type LoadedConfig, loadConfig } from "./config.js";
@@ -42,7 +45,7 @@ export interface DoctorOptions {
 
 /**
  * Checks that this machine and project can run Shakedown: Node, Docker, the
- * config file and every key the config needs. Expected problems become
+ * images, the config file and every key the config needs. Expected problems become
  * failed checks rather than errors, so one run reports all of them. Key
  * values are never part of the report, only their names and where they came from.
  */
@@ -52,11 +55,12 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorChec
   const checks: DoctorCheck[] = [checkNode(options.nodeVersion ?? process.versions.node)];
   const docker = await checkDocker(options.probeDocker ?? (() => dockerVersion()));
   checks.push(docker);
-  checks.push(
-    docker.status === "pass"
-      ? await checkImage(options.probeImage ?? ((ref) => imageExists(ref)))
-      : { status: "skip", summary: "Images: checked once Docker is reachable" },
-  );
+  if (docker.status === "pass") {
+    const probe = options.probeImage ?? ((ref) => imageExists(ref));
+    for (const image of IMAGES) checks.push(await checkImage(image, probe));
+  } else {
+    checks.push({ status: "skip", summary: "Images: checked once Docker is reachable" });
+  }
 
   let loaded: LoadedConfig;
   try {
@@ -68,7 +72,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorChec
   }
   checks.push({
     status: "pass",
-    summary: `Config ${relative(cwd, loaded.path)}: ${describe(loaded)}`,
+    summary: `Config ${displayPath(cwd, loaded.path)}: ${describe(loaded)}`,
   });
   checks.push(...checkSecrets(loaded, env));
   return checks;
@@ -107,15 +111,34 @@ async function checkDocker(probe: () => Promise<DockerVersion>): Promise<DoctorC
   return { status: "pass", summary };
 }
 
-async function checkImage(probe: (ref: string) => Promise<boolean>): Promise<DoctorCheck> {
-  const ref = imageRef(PROXY_IMAGE);
+/** The images a run needs, and what to tell people about building them. */
+const IMAGES: ReadonlyArray<{ spec: ImageSpec; label: string; detail?: string; build: string }> = [
+  {
+    spec: PROXY_IMAGE,
+    label: "Proxy image",
+    build: "about a minute the first time: the mitmproxy base image is ~380 MB",
+  },
+  {
+    spec: SANDBOX_IMAGE,
+    label: "Sandbox image",
+    detail: `OpenCode ${OPENCODE_VERSION}`,
+    build: "a few minutes the first time: Node, git and OpenCode come to ~780 MB",
+  },
+];
+
+async function checkImage(
+  { spec, label, detail, build }: (typeof IMAGES)[number],
+  probe: (ref: string) => Promise<boolean>,
+): Promise<DoctorCheck> {
+  const ref = imageRef(spec);
+  const suffix = detail === undefined ? "" : ` (${detail})`;
   if (await probe(ref)) {
-    return { status: "pass", summary: `Proxy image ${ref}` };
+    return { status: "pass", summary: `${label} ${ref}${suffix}` };
   }
   return {
     status: "warn",
-    summary: `Proxy image ${ref} is not built yet`,
-    hint: "It's built before the first run (about a minute the first time: the mitmproxy base image is ~380 MB).",
+    summary: `${label} ${ref}${suffix} is not built yet`,
+    hint: `It's built before the first run (${build}).`,
   };
 }
 
@@ -169,6 +192,12 @@ function describe({ config }: LoadedConfig): string {
     count(config.agents.length, "agent"),
     count(config.repeats, "repeat"),
   ].join(", ");
+}
+
+/** Relative to cwd when the file is inside it, absolute otherwise (no `../../..`). */
+function displayPath(cwd: string, path: string): string {
+  const rel = relative(cwd, path);
+  return rel.startsWith("..") || isAbsolute(rel) ? path : rel;
 }
 
 /** Compares dotted numeric versions like `22.18.0`. Negative, zero or positive. */
