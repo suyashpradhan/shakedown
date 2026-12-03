@@ -7,7 +7,14 @@
   "engines": {
     "node": ">=22.13.0"
   },
+  "scripts": {
+    "check": "biome check .",
+    "check:fix": "biome check --write .",
+    "lint": "biome lint .",
+    "format": "biome format --write ."
+  },
   "devDependencies": {
+    "@biomejs/biome": "2.6.8",
     "@types/node": "22.20.7",
     "typescript": "7.0.2"
   }
