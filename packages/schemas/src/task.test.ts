@@ -9,13 +9,40 @@ const valid = {
   difficulty: "easy",
   timeoutSec: 300,
   maxSteps: 50,
+  checks: [
+    {
+      id: "printed",
+      description: "It prints a temperature.",
+      type: "commandSucceeds",
+      command: "node index.js",
+    },
+  ],
 };
 
 describe("TaskManifestSchema", () => {
   it("parses a minimal task and fills in defaults", () => {
     const task = TaskManifestSchema.parse(valid);
     expect(task.tags).toEqual([]);
+    expect(task.hosts).toEqual([]);
+    expect(task.checks[0]).toMatchObject({ type: "commandSucceeds", timeoutSec: 60 });
     expectTypeOf(task).toEqualTypeOf<TaskManifest>();
+  });
+
+  it("requires at least one check, each with its own id", () => {
+    expect(TaskManifestSchema.safeParse({ ...valid, checks: [] }).success).toBe(false);
+    const twice = [valid.checks[0], valid.checks[0]];
+    expect(
+      TaskManifestSchema.safeParse({ ...valid, checks: twice }).error?.issues[0]?.message,
+    ).toBe("each check id may appear only once");
+  });
+
+  it("accepts API hosts, but only bare hostnames", () => {
+    expect(TaskManifestSchema.parse({ ...valid, hosts: ["api.open-meteo.com"] }).hosts).toEqual([
+      "api.open-meteo.com",
+    ]);
+    expect(
+      TaskManifestSchema.safeParse({ ...valid, hosts: ["https://api.open-meteo.com"] }).success,
+    ).toBe(false);
   });
 
   it("rejects a misspelled key instead of silently ignoring it", () => {

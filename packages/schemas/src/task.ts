@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { SlugSchema } from "./common.js";
+import { CheckSpecSchema } from "./check.js";
+import { HostnameSchema, SlugSchema } from "./common.js";
 
 /**
  * What is under test. Written by people (in config and task files), so unknown
@@ -20,8 +21,8 @@ export const DifficultySchema = z.enum(["easy", "medium", "hard"]);
 export type Difficulty = z.infer<typeof DifficultySchema>;
 
 /**
- * The contents of a task's `task.yaml`. The prompt (`prompt.md`), checks and
- * fixtures live next to it in the task folder.
+ * The contents of a task's `task.yaml`, checks included. The prompt
+ * (`prompt.md`) and the starting files (`fixtures/`) live next to it.
  */
 export const TaskManifestSchema = z.strictObject({
   id: SlugSchema,
@@ -35,6 +36,18 @@ export const TaskManifestSchema = z.strictObject({
   /** Upper bound on agent steps before the run is stopped as incomplete. */
   maxSteps: z.int().min(1).max(1000),
   tags: z.array(SlugSchema).default([]),
+  /**
+   * API hosts the agent may call, e.g. `api.open-meteo.com`. The docs site's
+   * host is allowed automatically; everything else is blocked by the proxy.
+   */
+  hosts: z.array(HostnameSchema).default([]),
+  /** How success is decided. At least one: a task with no checks verifies nothing. */
+  checks: z
+    .array(CheckSpecSchema)
+    .min(1)
+    .refine((checks) => new Set(checks.map((c) => c.id)).size === checks.length, {
+      message: "each check id may appear only once",
+    }),
 });
 /** A parsed `task.yaml` (defaults applied). */
 export type TaskManifest = z.infer<typeof TaskManifestSchema>;
