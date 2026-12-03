@@ -642,3 +642,19 @@ Checked and fine: a fresh clone installs with no warnings and no blocked build s
 **Lesson:** exit codes are part of an API, and so is what happens when *nothing* handles an error. Decide the crash behavior explicitly; the runtime's default may collide with a meaning you've already assigned.
 
 Tests: 20 passing (5 files).
+
+---
+
+## Phase 1 prep: Docker label namespace
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0012](decisions/0012-docker-label-namespace.md)
+
+**What changed:** `DOCKER_LABEL_PREFIX` went from `dev.shakedown` to `io.github.suyashpradhan.shakedown`. The step 0.3 entry above shows the old value as it was at the time.
+
+**Why:** Docker's guideline is to namespace label keys with the reverse DNS of a domain *you control*. `dev.shakedown` implies `shakedown.dev`, which belongs to someone else (or no one yet). This isn't just style. Cleanup will delete every resource carrying our label, so a namespace someone else could legitimately use is a namespace where we could delete their containers. `suyashpradhan.github.io` is assigned to your GitHub account, so its reverse is a namespace you actually control.
+
+**How to check:** `pnpm test --project runner`. The four label-format tests pass with the new prefix.
+
+**Interview question.** *Q: Why does a CLI tool care which domain its Docker labels use?*
+**A:** Labels are how the tool finds its own resources later. Our cleanup runs `docker ps --filter label=<prefix>.run` and removes what matches, including after a crash. If two tools share a namespace, one tool's cleanup can destroy the other's containers. Reverse DNS of a domain you control is a cheap global uniqueness guarantee, the same idea as Java package names. With no domain of my own yet, I used `io.github.<username>`, which GitHub assigns to my account, rather than a domain I don't own.

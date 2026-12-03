@@ -109,7 +109,7 @@ Report ─┬─ Target
 
 ## Run lifecycle (planned, Phase 1)
 
-1. **Prepare.** Create a per-run Docker network marked `internal` (no route to the internet), labeled `dev.shakedown.run=<runId>`.
+1. **Prepare.** Create a per-run Docker network marked `internal` (no route to the internet), labeled `io.github.suyashpradhan.shakedown.run=<runId>` ([ADR 0012](decisions/0012-docker-label-namespace.md)).
 2. **Proxy.** Start the proxy container on both the internal network and the default network. Wait until it's healthy. It holds the real API keys; the sandbox never does.
 3. **Sandbox.** Start the sandbox on the internal network only, with `HTTP(S)_PROXY` pointing at the proxy, the proxy's CA trusted, placeholder keys in its environment, and the task's fixtures as the workspace (committed to git as a baseline).
 4. **Agent.** Run the agent headless with the task prompt. Stream its events. Enforce the timeout and step limit.
