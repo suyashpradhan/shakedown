@@ -1,0 +1,48 @@
+import { describe, expect, expectTypeOf, it } from "vitest";
+import { type TaskManifest, TaskManifestSchema } from "./index.js";
+
+const valid = {
+  id: "current-temperature",
+  title: "Print the current temperature in Berlin",
+  version: 1,
+  target: { docsUrl: "https://open-meteo.com/en/docs" },
+  difficulty: "easy",
+  timeoutSec: 300,
+  maxSteps: 50,
+};
+
+describe("TaskManifestSchema", () => {
+  it("parses a minimal task and fills in defaults", () => {
+    const task = TaskManifestSchema.parse(valid);
+    expect(task.tags).toEqual([]);
+    expectTypeOf(task).toEqualTypeOf<TaskManifest>();
+  });
+
+  it("rejects a misspelled key instead of silently ignoring it", () => {
+    const result = TaskManifestSchema.safeParse({ ...valid, timeout: 300 });
+    expect(result.error?.issues[0]?.message).toBe('Unrecognized key: "timeout"');
+  });
+
+  it("rejects a typo inside the nested target too", () => {
+    const target = { docsUrl: "https://open-meteo.com/en/docs", docsURL: "x" };
+    expect(TaskManifestSchema.safeParse({ ...valid, target }).success).toBe(false);
+  });
+
+  // z.url() would accept these; the docs URL is fetched, so only http(s) is allowed.
+  it.each(["file:///etc/passwd", "javascript:alert(1)", "ftp://example.com/docs"])(
+    "rejects the non-web docs URL %s",
+    (docsUrl) => {
+      expect(TaskManifestSchema.safeParse({ ...valid, target: { docsUrl } }).success).toBe(false);
+    },
+  );
+
+  it.each([
+    ["timeoutSec", 0],
+    ["timeoutSec", 3601],
+    ["timeoutSec", 1.5],
+    ["maxSteps", 0],
+    ["version", 0],
+  ])("rejects %s = %s", (key, value) => {
+    expect(TaskManifestSchema.safeParse({ ...valid, [key]: value }).success).toBe(false);
+  });
+});
