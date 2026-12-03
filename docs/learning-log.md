@@ -152,3 +152,101 @@ Run `pnpm check` again. You should see `useNodejsImportProtocol`, `noExplicitAny
 **Q: You chose Biome over ESLint + Prettier. What did you give up, and how did you compensate?**
 
 **Model answer:** I gave up rule breadth, mainly type-aware rules. typescript-eslint uses the real TypeScript type checker, so its `no-floating-promises` sees the return types of every library. Biome uses its own lighter inference, and I verified that its rule misses promises from `node_modules` types like `fs/promises`. In return I got one tool, one config, and checks that run in milliseconds. It also avoids depending on the TypeScript JS API, which matters because we're on the native TypeScript 7 compiler. I compensated where the gap hurts most: resource cleanup has integration tests that assert no Docker containers remain after normal exit, errors and Ctrl+C. And if a real bug slips through, I can add typescript-eslint for that single rule without giving up Biome for everything else.
+
+---
+
+## Step 0.3: Package skeletons and the build graph
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+**ADRs:** [0005](decisions/0005-package-layout-and-dependency-direction.md), [0006](decisions/0006-build-with-tsc-project-references.md)
+
+### What we built
+
+Five packages under `packages/`:
+
+| Package | Contains today | Why this one thing |
+|---|---|---|
+| `schemas` | `SCHEMA_VERSION = 1` | Every artifact file will carry `schemaVersion`, so readers can detect old data |
+| `runner` | `DOCKER_LABEL_PREFIX = "dev.shakedown"` | Phase 1 labels every container and network with it, so cleanup can find leftovers |
+| `core` | `SHAKEDOWN_VERSION` (read from its own `package.json`), and re-exports `schemas` | Every run's `meta.json` records the Shakedown version |
+| `cli` | `bin.ts`, which prints `shakedown 0.0.0 (schema v1)` | Proves the `cli → core → schemas` chain loads at runtime. Replaced by commander in step 0.5 |
+| `dashboard` | `package.json` + README only | Placeholder until Phase 4; private |
+
+Plus a root `tsconfig.json` that references the four library packages, and the scripts `pnpm build` (`tsc -b`) and `pnpm clean`.
+
+### Why it exists
+
+The spec had four packages with schemas inside `core`. But `core` calls `runner`, and `runner`'s adapters produce `core`'s `TrajectoryStep`, so the dependencies formed a loop. The dashboard and the future hosted share pages also need the report types in a browser, without dragging in Docker code. A small `schemas` package at the bottom of the graph fixes both problems. You approved this change; ADR 0005 records it.
+
+### How it works
+
+**The dependency graph is a one-way street.**
+
+```
+schemas  ◄── runner ◄── core ◄── cli
+   ▲
+   └────────── dashboard (Phase 4)
+```
+
+Arrows point at what a package depends on. Nothing points back up. That gives a clear build order (`schemas` first, `cli` last) and makes cycles impossible.
+
+**Three separate mechanisms enforce it, and I tested each:**
+
+1. **pnpm's strict `node_modules`.** A package can only import what its own `package.json` declares. Adding `import … from "@shakedown-dev/core"` to `runner` fails with `TS2307: Cannot find module`, because pnpm never linked `core` into `runner/node_modules`.
+2. **TypeScript project references.** Each package's `tsconfig.json` lists the packages it builds on. If someone adds a reference that closes a loop, `tsc -b` refuses with `TS6202: Project references may not form a circular graph`.
+3. **`types: []` in `schemas`.** The base config gives every package Node's type definitions. `schemas` turns them off. Writing `import { readFileSync } from "node:fs"` there fails to compile, so the package stays usable in a browser.
+
+**How `tsc -b` works.** "Build mode" treats each tsconfig as a project. It reads the `references`, sorts the projects so dependencies come first, and compiles each one into its `dist/`. It also writes a `tsconfig.tsbuildinfo`: a record of the inputs and output signatures from last time. On the next build, any project whose inputs haven't changed is skipped. That's why a no-change rebuild took 0.09s.
+
+**How packages find each other.** `"@shakedown-dev/schemas": "workspace:*"` makes pnpm symlink `packages/core/node_modules/@shakedown-dev/schemas → ../../../schemas`. Node and TypeScript then read that package's `exports` field, which points at `dist/index.js` and `dist/index.d.ts`. So a package needs building before others can use it, and that's exactly what `tsc -b`'s ordering guarantees. On publish, pnpm rewrites `workspace:*` to the real version number.
+
+**Reading our own version at runtime.** `core/src/version.ts` reads `../package.json` relative to `import.meta.url` (the URL of the running file). The compiled file sits at `core/dist/version.js`, so `../package.json` is `core/package.json`, both in this repo and inside a user's `node_modules`. The parsed JSON is typed `unknown` and narrowed with checks before use, because `JSON.parse` returns `any`. Biome's `noExplicitAny` doesn't catch that implicit `any`, so we have to handle it ourselves.
+
+**Shebang.** `cli/src/bin.ts` starts with `#!/usr/bin/env node`. TypeScript copies that line to the output. When npm installs the package, it links `dist/bin.js` as the `shakedown` command, and the shebang tells the OS to run it with Node.
+
+### How to test it manually
+
+```bash
+pnpm build
+```
+
+```bash
+node packages/cli/dist/bin.js
+```
+
+That prints `shakedown 0.0.0 (schema v1)`.
+
+```bash
+pnpm clean && pnpm build
+```
+
+That's a full rebuild from nothing; it should succeed. Running `pnpm build` again right after should finish in about 0.1s.
+
+To see what npm would publish for a package:
+
+```bash
+cd packages/core && pnpm pack --dry-run
+```
+
+It lists only `dist/*`, `src/*` and `package.json`. No tsconfig, no tsbuildinfo.
+
+To see the guards fire, try each of these, then undo it:
+- add `import "node:fs";` to `packages/schemas/src/index.ts`
+- add `export * from "@shakedown-dev/core";` to `packages/runner/src/index.ts`
+
+`pnpm build` fails for both.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A dependency is added to `package.json` but not to tsconfig `references` | Works on your machine (dist already built), fails on a clean checkout or in CI with "Cannot find module" | Keep both lists in sync. CI builds from scratch |
+| Stale `tsbuildinfo` after moving files | Odd "file not found" errors, or output that doesn't update | `pnpm clean && pnpm build` |
+| Something runs before `pnpm build` (e.g. a test importing another package) | `Cannot find module '…/dist/index.js'` | Build first. Step 0.4 decides how tests handle this |
+| `package.json` is missing from the published tarball | `SHAKEDOWN_VERSION` throws at import | npm always includes `package.json`; the throw makes the failure loud instead of silent |
+
+### Interview question
+
+**Q: Your packages had a circular dependency. How did you find it, how did you break it, and how do you stop it coming back?**
+
+**Model answer:** I found it on paper before writing code: the orchestrator in `core` needed to call `runner`, and `runner`'s adapters needed to produce `TrajectoryStep`, which was defined in `core`. The usual fixes are dependency inversion (define an interface in the high-level package and inject the implementation) or extracting the shared piece into a lower package. I extracted, because there was a second consumer: the browser dashboard needed the same types without any Node code. So a `schemas` package of pure data definitions sits at the bottom, and everything depends downward. Three checks keep it that way, and I tested each: pnpm's strict `node_modules` makes an undeclared import fail; TypeScript project references reject a cyclic graph with `TS6202`; and `schemas` compiles without Node type definitions, so it can't quietly start using Node APIs.
