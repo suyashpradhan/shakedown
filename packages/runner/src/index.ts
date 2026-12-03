@@ -9,8 +9,8 @@ export {
   type DockerCliOptions,
   type DockerResult,
   type DockerVersion,
-  type RunDockerOptions,
   dockerVersion,
+  type RunDockerOptions,
   runDocker,
 } from "./docker.js";
 export {
