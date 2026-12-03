@@ -1,6 +1,7 @@
 import { SHAKEDOWN_VERSION, ShakedownError } from "@shakedown-dev/core";
 import { Command, CommanderError } from "commander";
 import { registerDoctor } from "./commands/doctor.js";
+import { registerRun } from "./commands/run.js";
 import {
   type CliContext,
   type CliDeps,
@@ -44,6 +45,7 @@ export function createProgram(ctx: CliContext): Command {
   });
 
   registerDoctor(program, ctx);
+  registerRun(program, ctx);
 
   return program;
 }

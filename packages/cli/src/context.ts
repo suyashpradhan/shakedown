@@ -1,4 +1,13 @@
-import { runDoctor } from "@shakedown-dev/core";
+import {
+  installSignalCleanup,
+  loadConfig,
+  loadTask,
+  loadTasks,
+  readEnvFile,
+  resolveSecrets,
+  runAll,
+  runDoctor,
+} from "@shakedown-dev/core";
 import { ExitCode } from "./exit-codes.js";
 
 /** Where the CLI writes. Tests pass in buffers instead of the real streams. */
@@ -19,9 +28,25 @@ export const processIo: CliIo = {
 /** The domain functions commands call. Tests replace them with stand-ins. */
 export interface CliDeps {
   runDoctor: typeof runDoctor;
+  loadConfig: typeof loadConfig;
+  loadTask: typeof loadTask;
+  loadTasks: typeof loadTasks;
+  readEnvFile: typeof readEnvFile;
+  resolveSecrets: typeof resolveSecrets;
+  runAll: typeof runAll;
+  installSignalCleanup: typeof installSignalCleanup;
 }
 
-export const defaultDeps: CliDeps = { runDoctor };
+export const defaultDeps: CliDeps = {
+  runDoctor,
+  loadConfig,
+  loadTask,
+  loadTasks,
+  readEnvFile,
+  resolveSecrets,
+  runAll,
+  installSignalCleanup,
+};
 
 /** Shared by every command for one invocation. */
 export interface CliContext {
