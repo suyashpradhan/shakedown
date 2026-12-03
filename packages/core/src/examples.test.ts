@@ -1,0 +1,42 @@
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { loadConfig } from "./config.js";
+import { loadTasks } from "./tasks.js";
+
+// The example projects in examples/ are documentation people copy from, so
+// they must stay valid as the schemas change. Offline: nothing runs here.
+// examples.live.test.ts runs each task with its reference solution.
+
+const EXAMPLES = fileURLToPath(new URL("../../../examples/", import.meta.url));
+const projects = readdirSync(EXAMPLES, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name);
+
+describe("example projects", () => {
+  it("exist", () => {
+    expect(projects.sort()).toEqual(["open-meteo", "stripe"]);
+  });
+
+  for (const project of projects) {
+    describe(project, () => {
+      it("has a valid config and valid tasks, each with a reference solution", async () => {
+        const loaded = await loadConfig({
+          configPath: join(EXAMPLES, project, "shakedown.config.ts"),
+        });
+        const tasks = loadTasks(loaded.paths.tasksDir);
+        expect(tasks.length).toBeGreaterThan(0);
+        for (const task of tasks) {
+          expect(existsSync(join(EXAMPLES, project, "solutions", task.manifest.id))).toBe(true);
+        }
+      });
+
+      it("keeps reference solutions out of the task folders, where the agent would see them", () => {
+        for (const task of readdirSync(join(EXAMPLES, project, "tasks"))) {
+          expect(existsSync(join(EXAMPLES, project, "tasks", task, "solutions"))).toBe(false);
+        }
+      });
+    });
+  }
+});

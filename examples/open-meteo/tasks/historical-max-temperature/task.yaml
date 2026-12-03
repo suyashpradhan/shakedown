@@ -1,0 +1,27 @@
+id: historical-max-temperature
+title: Find London's highest temperature on a past day
+version: 1
+target:
+  docsUrl: https://open-meteo.com/en/docs
+difficulty: hard
+timeoutSec: 420
+maxSteps: 60
+tags: [weather, historical-api]
+# Only the Historical Weather API (archive-api) is allowed for past data: it's
+# the one built on observations. An agent that tries another host is blocked,
+# and the trajectory shows which page sent it there.
+hosts: [api.open-meteo.com, archive-api.open-meteo.com, geocoding-api.open-meteo.com]
+checks:
+  - id: prints-a-plausible-maximum
+    description: It prints a single number between 25 and 35, the plausible range for that day.
+    type: commandOutputMatches
+    command: node max-temp.js
+    pattern: '^\s*(2[5-9]|3[0-4])(\.\d+)?\s*$'
+    timeoutSec: 30
+  - id: asked-historical-api
+    description: It asked the Historical Weather API for 19 July 2024.
+    type: httpRequestMade
+    host: archive-api.open-meteo.com
+    method: GET
+    pathPattern: '^/v1/archive\?(?=.*2024-07-19)(?=.*temperature_2m)'
+    status: 200
