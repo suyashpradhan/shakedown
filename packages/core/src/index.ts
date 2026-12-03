@@ -1,5 +1,8 @@
 // Public API of @shakedown-dev/core. Schemas are re-exported so users only
 // ever need to install and import this one package.
+
+// The CLI installs this around `runAll`, so Ctrl+C removes a run's containers.
+export { installSignalCleanup, type SignalCleanupOptions } from "@shakedown-dev/runner";
 export * from "@shakedown-dev/schemas";
 export {
   type CheckContext,
@@ -20,6 +23,18 @@ export {
   runDoctor,
 } from "./doctor.js";
 export {
+  type AgentRunner,
+  DEFAULT_CONCURRENCY,
+  type FinishedRun,
+  MAX_CONCURRENCY,
+  type PlannedRun,
+  planRuns,
+  type RunAllOptions,
+  type RunAllResult,
+  type RunEvent,
+  runAll,
+} from "./orchestrator.js";
+export {
   newRunId,
   RUN_FILES,
   type RunFile,
@@ -36,4 +51,12 @@ export {
   Secret,
   type SecretStatus,
 } from "./secrets.js";
+export {
+  FIXTURES_DIR,
+  loadTask,
+  loadTasks,
+  PROMPT_FILE,
+  TASK_FILE,
+  type Task,
+} from "./tasks.js";
 export { SHAKEDOWN_VERSION } from "./version.js";

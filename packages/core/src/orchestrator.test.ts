@@ -1,0 +1,299 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DOCKER_LABEL_PREFIX } from "@shakedown-dev/runner";
+import {
+  type ShakedownConfigInput,
+  ShakedownConfigSchema,
+  ShakedownError,
+} from "@shakedown-dev/schemas";
+import { afterAll, describe, expect, it } from "vitest";
+import type { LoadedConfig } from "./config.js";
+import { type AgentRunner, planRuns, type RunEvent, runAll } from "./orchestrator.js";
+import { RUN_FILES, RunStore } from "./run-store.js";
+import { Secret } from "./secrets.js";
+import { loadTasks } from "./tasks.js";
+
+// The orchestrator end to end, against real Docker, offline: a scripted agent
+// runs shell commands in the sandbox instead of calling a model. The task's
+// API host, api.example.test, doesn't exist, so the proxy records the request
+// with a transport error, which is all the HTTP check needs.
+
+const work = mkdtempSync(join(tmpdir(), "shakedown-orchestrator-"));
+const LABEL = `${DOCKER_LABEL_PREFIX}.test`;
+const LABEL_VALUE = `orchestrator-${process.pid}`;
+const REAL_KEY = "sk-or-v1-fakeButSecretValueForTheOrchestratorTest0001";
+
+afterAll(() => rmSync(work, { recursive: true, force: true }));
+
+const MANIFEST = (id: string) => `id: ${id}
+title: Write a greeting and call the API
+version: 1
+target:
+  docsUrl: https://docs.example.test/
+difficulty: easy
+timeoutSec: 60
+maxSteps: 20
+hosts: [api.example.test]
+checks:
+  - id: greeting
+    description: hello.txt says hello.
+    type: fileContains
+    path: hello.txt
+    pattern: hello
+  - id: called-api
+    description: It called the API.
+    type: httpRequestMade
+    host: api.example.test
+    pathPattern: ^/v1/greet
+`;
+
+let roots = 0;
+/** A project folder with tasks/<id>/ for each id, and a loaded config for it. */
+function project(ids: string[], config: Partial<ShakedownConfigInput> = {}) {
+  const root = join(work, `project-${roots++}`);
+  for (const id of ids) {
+    const dir = join(root, "tasks", id);
+    mkdirSync(join(dir, "fixtures"), { recursive: true });
+    writeFileSync(join(dir, "task.yaml"), MANIFEST(id));
+    writeFileSync(
+      join(dir, "prompt.md"),
+      `Task ${id}: write hello.txt, then call the greeting API.\n`,
+    );
+    writeFileSync(join(dir, "fixtures", "README.md"), "Starting files.\n");
+  }
+  const loaded: LoadedConfig = {
+    path: join(root, "shakedown.config.ts"),
+    config: ShakedownConfigSchema.parse({
+      models: [{ provider: "openrouter", id: "test/scripted" }],
+      ...config,
+    }),
+    paths: { tasksDir: join(root, "tasks"), outDir: join(root, ".shakedown") },
+    hash: "c".repeat(64),
+  };
+  return { loaded, tasks: loadTasks(loaded.paths.tasksDir) };
+}
+
+const secrets = [{ secret: new Secret("OPENROUTER_API_KEY", REAL_KEY), hosts: ["openrouter.ai"] }];
+const labels = { [LABEL]: LABEL_VALUE };
+
+type AgentResult = Awaited<ReturnType<AgentRunner>>;
+function result(overrides: Partial<AgentResult> = {}): AgentResult {
+  return {
+    agent: { name: "opencode", version: "scripted" },
+    exitReason: "completed",
+    steps: [{ index: 0, at: new Date().toISOString(), kind: "message", role: "user", text: "Go." }],
+    usage: { inputTokens: 10, outputTokens: 5, costUsd: 0.01, modelCalls: 1 },
+    errors: [],
+    rawEvents: '{"type":"text"}\n',
+    ...overrides,
+  };
+}
+
+/** Does what a successful agent would: writes the file and calls the API. */
+const goodAgent: AgentRunner = async (sandbox) => {
+  const done = await sandbox.exec(
+    [
+      "sh",
+      "-c",
+      'echo hello > hello.txt && curl -s -o /dev/null https://api.example.test/v1/greet; echo "key=$OPENROUTER_API_KEY"',
+    ],
+    { timeoutMs: 30_000 },
+  );
+  return result({ rawEvents: `${JSON.stringify({ type: "text", text: done.stdout })}\n` });
+};
+
+/** Does nothing: its checks fail. */
+const idleAgent: AgentRunner = async () => result();
+
+function leftovers(): string {
+  const ids = (kind: "ps" | "network") =>
+    execFileSync(
+      "docker",
+      kind === "ps"
+        ? ["ps", "-aq", "--filter", `label=${LABEL}=${LABEL_VALUE}`]
+        : ["network", "ls", "-q", "--filter", `label=${LABEL}=${LABEL_VALUE}`],
+      { encoding: "utf8" },
+    ).trim();
+  return `${ids("ps")}${ids("network")}`;
+}
+
+describe("planRuns", () => {
+  it("expands tasks × agents × models × repeats, tasks outermost", () => {
+    const { loaded, tasks } = project(["a", "b"], {
+      models: [
+        { provider: "openrouter", id: "m/one" },
+        { provider: "openrouter", id: "m/two" },
+      ],
+      repeats: 2,
+    });
+    const plan = planRuns(tasks, loaded.config);
+    expect(plan.map((r) => `${r.task.manifest.id} ${r.model.id} ${r.repeatIndex}`)).toEqual([
+      "a m/one 0",
+      "a m/one 1",
+      "a m/two 0",
+      "a m/two 1",
+      "b m/one 0",
+      "b m/one 1",
+      "b m/two 0",
+      "b m/two 1",
+    ]);
+  });
+});
+
+describe("runAll", () => {
+  it("runs each task in its own sandbox and saves a complete run for each", async () => {
+    const { loaded, tasks } = project(["greet", "idle"]);
+    const events: RunEvent[] = [];
+
+    const outcome = await runAll({
+      loaded,
+      tasks,
+      secrets,
+      concurrency: 2,
+      labels,
+      // The greet task gets the agent that does the work; the idle task gets one that doesn't.
+      agent: async (sandbox, spec) => {
+        const ls = await sandbox.exec(["ls"], { timeoutMs: 10_000 });
+        expect(ls.stdout).toContain("README.md"); // the fixtures were copied in
+        return spec.prompt.startsWith("Task idle")
+          ? idleAgent(sandbox, spec)
+          : goodAgent(sandbox, spec);
+      },
+      onEvent: (event) => events.push(event),
+    });
+
+    expect(outcome.skipped).toBe(0);
+    expect(outcome.stopReason).toBeUndefined();
+    expect(outcome.runs.map((r) => [r.run.task.manifest.id, r.verdict.status])).toEqual([
+      ["greet", "pass"],
+      ["idle", "fail"],
+    ]);
+    expect(outcome.totalCostUsd).toBeCloseTo(0.02);
+    expect(events.filter((e) => e.type === "started")).toHaveLength(2);
+    expect(events.filter((e) => e.type === "finished")).toHaveLength(2);
+
+    const store = new RunStore(loaded.paths.outDir);
+    const [first] = outcome.runs;
+    if (first === undefined) throw new Error("no runs");
+    const saved = store.read(first.runId);
+    expect(saved.meta).toMatchObject({
+      taskId: "greet",
+      agent: { name: "opencode", version: "scripted" },
+      configHash: loaded.hash,
+      exitReason: "completed",
+      endedAt: expect.any(String),
+    });
+    expect(saved.verdict?.status).toBe("pass");
+    expect(store.readHttp(first.runId).map((r) => r.request.host)).toEqual(["api.example.test"]);
+    const diff = readFileSync(join(store.runDir(first.runId), RUN_FILES.diff), "utf8");
+    expect(diff).toContain("+++ b/hello.txt");
+    expect(diff).not.toContain("README.md"); // unchanged files aren't in the diff
+
+    // The sandbox saw a placeholder, never the real key, and no file holds it.
+    const raw = readFileSync(join(store.runDir(first.runId), RUN_FILES.agentRaw), "utf8");
+    expect(raw).toMatch(/key=\S+/);
+    for (const run of outcome.runs) {
+      for (const file of Object.values(RUN_FILES)) {
+        const path = join(store.runDir(run.runId), file);
+        expect(readFileSync(path, "utf8")).not.toContain(REAL_KEY);
+      }
+    }
+    expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("fails a run whose checks fail, keeping the reason", async () => {
+    const { loaded, tasks } = project(["idle"]);
+    const outcome = await runAll({ loaded, tasks, secrets, labels, agent: idleAgent });
+    const [run] = outcome.runs;
+    expect(run?.verdict.status).toBe("fail");
+    expect(run?.verdict.reasons.join("\n")).toMatch(
+      /^Failed: hello\.txt says hello\. hello\.txt does not exist\./m,
+    );
+    expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("stops starting runs once the total budget is spent", async () => {
+    const { loaded, tasks } = project(["greet"], {
+      repeats: 3,
+      budget: { maxUsdTotal: 0.5, maxUsdPerRun: 0.5 },
+    });
+    const expensive: AgentRunner = async () =>
+      result({ usage: { inputTokens: 1, outputTokens: 1, costUsd: 0.6, modelCalls: 1 } });
+    const events: RunEvent[] = [];
+    const outcome = await runAll({
+      loaded,
+      tasks,
+      secrets,
+      labels,
+      concurrency: 1,
+      agent: expensive,
+      onEvent: (e) => events.push(e),
+    });
+    expect(outcome.runs).toHaveLength(1);
+    expect(outcome.skipped).toBe(2);
+    expect(outcome.stopReason).toMatch(/total budget of \$0\.5 is spent/);
+    expect(events.filter((e) => e.type === "stopping")).toHaveLength(1);
+  }, 300_000);
+
+  it("stops when the model provider refuses the key: every later run would fail the same way", async () => {
+    const { loaded, tasks } = project(["greet"], { repeats: 2 });
+    const refused: AgentRunner = async () =>
+      result({ exitReason: "infra_error", errors: ["APIError (402): Insufficient credits"] });
+    const outcome = await runAll({
+      loaded,
+      tasks,
+      secrets,
+      labels,
+      concurrency: 1,
+      agent: refused,
+    });
+    expect(outcome.runs.map((r) => r.verdict.status)).toEqual(["error"]);
+    expect(outcome.runs[0]?.verdict.reasons).toContain("APIError (402): Insufficient credits");
+    expect(outcome.stopReason).toMatch(/^the model provider refused the request/);
+    expect(outcome.skipped).toBe(1);
+  }, 300_000);
+
+  it("turns a sandbox failure into an error verdict for that run only", async () => {
+    const { loaded, tasks } = project(["greet"], { repeats: 2 });
+    let calls = 0;
+    const flaky: AgentRunner = async (sandbox, spec) => {
+      calls++;
+      if (calls === 1) throw new ShakedownError("SANDBOX_FAILED", "the sandbox stopped answering");
+      return goodAgent(sandbox, spec);
+    };
+    const outcome = await runAll({ loaded, tasks, secrets, labels, concurrency: 1, agent: flaky });
+    expect(outcome.runs.map((r) => r.verdict.status)).toEqual(["error", "pass"]);
+    expect(outcome.runs[0]?.verdict.reasons).toEqual([
+      "Infrastructure error: the sandbox stopped answering",
+    ]);
+    // The failed run is still saved as finished.
+    const store = new RunStore(loaded.paths.outDir);
+    expect(store.read(outcome.runs[0]?.runId ?? "").meta.exitReason).toBe("infra_error");
+    expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("stops everything on a bug, after the runs already going clean up", async () => {
+    const { loaded, tasks } = project(["greet"], { repeats: 4 });
+    let started = 0;
+    const buggy: AgentRunner = async (sandbox, spec) => {
+      started++;
+      if (started === 1) throw new ShakedownError("INTERNAL", "a bug");
+      return goodAgent(sandbox, spec);
+    };
+    await expect(
+      runAll({ loaded, tasks, secrets, labels, concurrency: 2, agent: buggy }),
+    ).rejects.toMatchObject({ code: "INTERNAL", message: "a bug" });
+    // The other worker finished the run it had going, and started no more.
+    expect(started).toBeLessThanOrEqual(2);
+    expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("refuses a concurrency outside 1 to 8 before touching Docker", async () => {
+    const { loaded, tasks } = project(["greet"]);
+    await expect(runAll({ loaded, tasks, secrets, concurrency: 9 })).rejects.toThrow(
+      /concurrency must be 1 to 8/,
+    );
+  });
+});
