@@ -15,7 +15,8 @@
     "shakedown": "./dist/bin.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "!**/*.test.*"
   ],
   "dependencies": {
     "@shakedown-dev/core": "workspace:*"
