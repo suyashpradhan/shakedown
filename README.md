@@ -32,7 +32,7 @@ A *shakedown run* is a new ship's first test voyage, taken to find every problem
 | Phase | Outcome | State |
 |---|---|---|
 | 0. Scaffold | Monorepo, build, lint, tests, CI, `shakedown --help` | Done |
-| 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | In progress: schemas, config, `shakedown doctor`, recording proxy, sandbox image, run environment |
+| 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | In progress: schemas, config, `shakedown doctor`, recording proxy, sandbox image, run environment, OpenCode adapter |
 | 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | |
 | 3. Findings, fixes, verify | Root causes, patches, measured lift, Shakedown Score | |
 | 4. CLI + dashboard | Live terminal view, `--json`, local web dashboard | |
@@ -66,6 +66,12 @@ pnpm install
 | `pnpm changeset` | Describe a user-visible change for the next release |
 
 CI runs install, Biome, build and tests on every pull request, with Node 22.18 and 24.
+
+One test is off by default: it runs OpenCode against a real model, costs about $0.002 and needs `OPENROUTER_API_KEY` (in your shell or `.env`). Turn it on with:
+
+```bash
+SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/opencode.live.test.ts
+```
 
 ## Repository layout
 

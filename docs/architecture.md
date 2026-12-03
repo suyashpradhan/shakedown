@@ -69,7 +69,7 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Sandbox image | runner | Node 22 + OpenCode 1.19.6, non-root, trusts only the run's proxy CA, proxy variables preset ([ADR 0019](decisions/0019-sandbox-image.md)) | 1 ✓ |
 | Run environment | runner | Per-run networks, hardened proxy and sandbox, tar-on-stdin copies, `exec` with in-container timeouts, three-layer cleanup ([ADR 0020](decisions/0020-run-environment.md)) | 1 ✓ |
 | Proxy | runner | Record all traffic; swap placeholder keys; allowlist; fail closed. mitmproxy + `shakedown_proxy.py` ([ADR 0018](decisions/0018-recording-proxy.md)). Later: rewrite pages to test fixes | 1 ✓ image (wired into runs in 1.6; rewrite: 3) |
-| Agent adapters | runner | Normalize each agent's events to `TrajectoryStep` | 1 (OpenCode) |
+| Agent adapters | runner | Run the agent headless and normalize its events to `TrajectoryStep`. OpenCode: prompt on stdin, only the model provider contacted, provider errors are `infra_error` ([ADR 0021](decisions/0021-opencode-adapter.md)) | 1 ✓ (OpenCode) |
 | Checks engine | core | Deterministic checks against workspace, shell, HTTP log | 1 |
 | Storage | core | Run artifacts on disk; SQLite index | 1 |
 | Orchestrator | core | Expand task × agent × model × repeat into runs; retries on infra errors only; events; abort | 1 |
@@ -117,7 +117,7 @@ Report ─┬─ Target
 1. **Prepare.** Sweep leftovers of crashed runs. Create two per-run networks: `internal` (no route anywhere) and `egress` (the proxy's alone). Every resource is labelled with the run id, host and owning pid ([ADR 0012](decisions/0012-docker-label-namespace.md), [ADR 0020](decisions/0020-run-environment.md)).
 2. **Proxy.** Start the proxy container on the internal network (as `shakedown-proxy`) and the egress network, with its config (real keys) piped in on stdin. Wait for its ready line, which means its CA exists and its port accepts connections. It holds the real API keys; the sandbox never does.
 3. **Sandbox.** Create the sandbox on the internal network only. Copy in the proxy's CA certificate (the only CA it trusts; the image already points `HTTP(S)_PROXY` at `shakedown-proxy`) and the task's fixtures as the workspace (committed to git as a baseline). Start it with placeholder keys in its environment.
-4. **Agent.** Run the agent headless with the task prompt. Stream its events. Enforce the timeout and step limit.
+4. **Agent.** Run the agent headless with the task prompt on stdin, its output capped per model call. Enforce the timeout inside the sandbox. Map its events to trajectory steps and keep the raw events ([ADR 0021](decisions/0021-opencode-adapter.md)). Streaming events and the step limit come with the orchestrator.
 5. **Checks.** Stop the agent. Run shell checks inside the sandbox. Take `git diff` of the workspace.
 6. **Collect.** Read the proxy's HTTP log. Normalize agent events plus HTTP exchanges into one ordered trajectory.
 7. **Judge.** Evaluate checks to a verdict. Write artifacts to `.shakedown/runs/<runId>/`.

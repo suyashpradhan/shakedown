@@ -1221,3 +1221,92 @@ Guards broken on purpose:
 **Q: How do you guarantee containers are cleaned up when your CLI is interrupted?**
 
 **Model answer:** You can't guarantee it with one mechanism, so I use three and say which failure each covers. `try/finally` covers normal returns and exceptions, including a start-up that fails halfway, which removes what it had created. It doesn't cover signals: on Ctrl+C, Node exits without running `finally`. So I install SIGINT, SIGTERM and SIGHUP handlers that close every open environment and then exit with 128 + the signal number, since listening for a signal disables Node's default exit. A second Ctrl+C exits immediately, so cleanup can't trap the user. Neither layer runs on SIGKILL, a crash or a power cut. For those, every resource carries labels with the owner's hostname and pid, and the next start-up removes resources whose owner process no longer exists, while leaving alone the ones a concurrent run still owns. I tested each layer by breaking it. The signal tests start a real child process, send it SIGTERM and SIGINT, and assert both the exit code and that Docker has nothing left.
+
+## Step 1.7: The OpenCode adapter
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0021](decisions/0021-opencode-adapter.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/src/opencode.ts` | `openCodeInvocation` (command, env, prompt), `parseOpenCodeOutput` (events to steps and usage), `runOpenCode` (one run, with an exit reason) |
+| `runner/src/preview.ts` | `textPreview`: the first N bytes of a text, cut at a character boundary |
+| `runner/src/run-environment.ts` | `exec` takes `input`, written to the command's stdin |
+| `runner/images/sandbox/Dockerfile` | Turns off OpenCode's catalogue fetch and default plugins; preinstalls its plugin package |
+| `runner/src/fixtures/opencode/` | Real OpenCode output: a successful run, and a provider's 402 (account ids and cookies scrubbed) |
+| `runner/src/opencode.test.ts` | 14 unit tests from the fixtures and hand-written events |
+| `runner/src/opencode-sandbox.test.ts` | The real OpenCode in the real sandbox, offline |
+| `core/src/opencode.live.test.ts` | A real model, off unless `SHAKEDOWN_LIVE_TESTS=1` |
+
+Also fixed: example model ids used `anthropic/claude-sonnet-5-5`. OpenRouter's ids use a dot: `anthropic/claude-sonnet-5.5`.
+
+### Why it exists
+
+Everything after this step reads trajectories: checks, analysis, findings, the dashboard. They mustn't need to know which agent ran. The adapter is the one place that knows OpenCode's format, and it turns it into ours.
+
+### How it works
+
+**Watch first, then design.** Before writing the adapter, we ran OpenCode three times for real, through the recording proxy, for about half a cent in total. The recordings showed three things no documentation mentioned:
+
+- OpenCode downloads its model catalogue on every run.
+- It installs a plugin package from npm on every run.
+- It asks a second model, not the one we chose, to title the session.
+
+We turned off the first two in the image. The plugin is preinstalled at the matching version, so its installer finds it and skips the network. A fixed `--title` removes the third. A run's recording now holds the model provider's requests and the agent's own, nothing else.
+
+**The prompt goes on stdin.** The offline test recorded the request OpenCode sends, and the prompt in it was wrapped in double quotes. OpenCode's code explained why: `run` joins its arguments and quotes any argument that contains a space. The fix is to send the prompt on stdin, which OpenCode reads unchanged when it isn't a terminal. `exec` gained an `input` option for this, which turns on `docker exec --interactive`. The test prompt starts with a dash and holds quotes and a newline, and it arrives byte for byte.
+
+**Events into steps.** OpenCode prints one JSON object per line. Each line is parsed with a loose zod schema, which reads the fields we need and ignores the rest. A `bash` call becomes a `shell` step with its exit code. A `write` or `edit` becomes a `file_edit`, a create or a modify (`write` reports whether the file existed). Other tools, and calls that failed, become a generic call and result. `step_finish` becomes `usage`. A line we can't read is counted, not fatal, so a new OpenCode event won't break runs.
+
+**Exit reasons.** An `error` event from OpenCode means the model call failed: refused, out of credit, unreachable. That's `infra_error`: the run says nothing about the docs, and the orchestrator may retry it. The same goes for a non-zero exit with no event. A timeout is `timeout`. Everything else is `completed`, and the checks decide whether it worked.
+
+**The output cap.** OpenCode asks for 32,000 output tokens per call, and the provider reserves credit for all of them up front. On a key with little credit left, the very first call fails with 402. The adapter sets the cap to 8,192 by default.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 241 tests passing and 2 skipped (the live test) in 27 files. The offline OpenCode test takes about a minute: OpenCode retries the 502 from the non-existent provider.
+
+With a key in `.env`, run OpenCode against a real model (about $0.002):
+
+```bash
+SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/opencode.live.test.ts
+```
+
+It asks Haiku to create `hello.txt` and `cat` it, then checks the file exists in the sandbox, the trajectory shows the edit and the command, and the real key appears nowhere in the events, stderr or recording.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| `exec` without `--interactive` | "passes input to the command's stdin" gets nothing |
+| Preview cut mid-character | "keeps only a preview of long output" sees a broken character |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| An OpenCode upgrade changes an event's shape | `unrecognized` > 0, steps missing | Capture new fixtures, update the schemas in `opencode.ts` |
+| An upgrade without bumping the plugin package | The recording shows `registry.npmjs.org` again | Keep both versions equal; an image test checks it |
+| A model missing from OpenCode's bundled catalogue | OpenCode errors on start, `infra_error` | Upgrade OpenCode |
+| The provider key runs low | `APIError (402)`, `infra_error` | Add credit, or lower `maxOutputTokens` |
+| A large file written in one call | The model stops at the output cap | Raise `maxOutputTokens` for that task |
+| Output over 16 MB | `exec` fails | Streaming, with the orchestrator (1.10) |
+
+### Interview question
+
+**Q: You're integrating a third-party CLI agent into your tool. How do you make sure you understand what it actually does?**
+
+**Model answer:** I watch it before I design around it. I ran it a few times through the same recording proxy the product uses and read every request. That found three things the docs didn't mention: a catalogue download, an npm install and a second model call on every run. All three would have polluted the recordings we analyse, and one spent money on a model nobody chose. Then I read the recorded request body rather than trusting that the prompt arrived as sent. It hadn't: the CLI wraps arguments with spaces in quotes. So the prompt goes on stdin. I test at three levels:
+
+- unit tests on captured real output, scrubbed;
+- an offline integration test that points the real agent at a provider address that doesn't exist, so the proxy records exactly what it would send, at no cost;
+- one opt-in live test against a real model.
+
+And the parser counts what it doesn't recognize rather than failing, because the agent will change under us.
