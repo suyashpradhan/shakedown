@@ -1,6 +1,15 @@
 // Public API of @shakedown-dev/core. Schemas are re-exported so users only
 // ever need to install and import this one package.
 export * from "@shakedown-dev/schemas";
+export {
+  type CheckContext,
+  decideVerdict,
+  MAX_MATCH_BYTES,
+  parseHttpRecords,
+  runCheck,
+  runChecks,
+  type VerdictInput,
+} from "./checks.js";
 export { CONFIG_FILE_NAMES, defineConfig, type LoadedConfig, loadConfig } from "./config.js";
 export {
   compareVersions,
