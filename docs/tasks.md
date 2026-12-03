@@ -1,0 +1,126 @@
+# Task format
+
+A task is one realistic request a developer might give a coding agent, plus the checks that decide whether the agent succeeded. Shakedown runs each task in a fresh sandbox, records what the agent did, and runs the checks when it stops.
+
+Tasks are folders. Write them by hand for now; Phase 2 generates them from a docs site.
+
+## Layout
+
+```
+tasks/                     # tasksDir in shakedown.config.ts (default "tasks")
+└─ current-temperature/    # the folder name must equal the task's id
+   ├─ task.yaml            # the manifest, checks included
+   ├─ prompt.md            # what the agent is asked, verbatim
+   └─ fixtures/            # optional: the files the agent starts with
+      └─ package.json
+```
+
+`shakedown run` runs every folder under `tasksDir` that has a `task.yaml`, sorted by id. Other folders and files are ignored. `shakedown run --task tasks/current-temperature` runs one.
+
+Task folders may contain only plain files and folders. A symlink is refused, because it could point anywhere on your machine.
+
+## `task.yaml`
+
+```yaml
+id: current-temperature
+title: Print the current temperature in Berlin
+version: 1
+target:
+  docsUrl: https://open-meteo.com/en/docs
+difficulty: easy
+timeoutSec: 300
+maxSteps: 50
+hosts: [api.open-meteo.com]
+checks:
+  - id: script-runs
+    description: index.js runs and exits 0.
+    type: commandSucceeds
+    command: node index.js
+  - id: prints-temperature
+    description: It prints a temperature in °C.
+    type: commandOutputMatches
+    command: node index.js
+    pattern: '-?\d+(\.\d+)?\s*°C'
+  - id: called-forecast-api
+    description: It called the forecast endpoint.
+    type: httpRequestMade
+    host: api.open-meteo.com
+    method: GET
+    pathPattern: ^/v1/forecast\?
+    status: 200
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | Lowercase letters, digits and single hyphens, up to 64 characters. Must equal the folder name |
+| `title` | yes | One line a person reads in reports |
+| `version` | yes | Bump it when the task changes meaning. Every run records it, together with a hash of the whole folder |
+| `target.docsUrl` | yes | Where the docs start. Its host is reachable from the sandbox |
+| `target.llmsTxtUrl`, `target.openApiUrl` | no | Their hosts are reachable too |
+| `target.packageName`, `target.packageVersion` | no | The SDK under test, e.g. `stripe` |
+| `difficulty` | yes | `easy`, `medium` or `hard` |
+| `timeoutSec` | yes | 10–3600. The agent is stopped after this long, and the run is `incomplete` |
+| `maxSteps` | yes | 1–1000. Recorded, but **not enforced yet**; see [ADR 0024](decisions/0024-orchestrator.md) |
+| `tags` | no | Slugs, for grouping in reports |
+| `hosts` | no | API hosts the agent may call, e.g. `api.open-meteo.com`. Bare hostnames, no `https://` |
+| `checks` | yes | At least one, each with its own `id`. See below |
+
+Unknown keys are rejected, so a typo such as `timeout:` fails with a message naming it instead of being silently ignored.
+
+## `prompt.md`
+
+The agent receives this file's contents exactly, as its first and only message. Write it the way a developer would: say what you want, not how the docs are organized. Don't name endpoints or parameters unless a real developer would know them; finding them in the docs is what's being tested.
+
+## `fixtures/`
+
+Copied into the sandbox's `/workspace` before the agent starts, owned by the agent's user. Leave it out to start with an empty folder.
+
+The starting files are committed to a git repository outside the workspace, so the agent never sees it. When the agent stops, `workspace.diff` in the run folder shows everything it changed, new files included. `node_modules/` is left out of the diff.
+
+## What the sandbox can reach
+
+Nothing, except through the recording proxy, which allows only:
+
+- the model provider (`openrouter.ai`);
+- the hosts of `target.docsUrl`, `target.llmsTxtUrl` and `target.openApiUrl`;
+- the task's `hosts`;
+- the config's `allowHosts`.
+
+Everything else is blocked and recorded as blocked. Keys from the config's `secrets` reach the sandbox only as placeholders. The proxy swaps in the real value only on requests to that key's own hosts ([ADR 0016](decisions/0016-handling-secrets.md), [ADR 0018](decisions/0018-recording-proxy.md)).
+
+## Checks
+
+Checks are data, not code: a task can't run anything on your machine. They run after the agent stops, one at a time, in order. Workspace and command checks run inside the sandbox. HTTP checks read the proxy's record of the agent's own requests, taken before any command check runs, so requests a command check makes don't count.
+
+Every check has an `id` (a slug, unique in the task) and a `description` (the sentence reports show). Then, by `type`:
+
+| `type` | Fields | Passes when |
+|---|---|---|
+| `fileExists` | `path` | The path, after following symlinks, is a regular file |
+| `fileContains` | `path`, `pattern`, `regex` (default `false`) | The file's first 1 MB contains `pattern`, or matches it as a regex |
+| `commandSucceeds` | `command`, `timeoutSec` (1–600, default 60) | `sh -c "<command>"` exits 0 in time |
+| `commandOutputMatches` | `command`, `pattern`, `stream` (`stdout`, `stderr` or `both`; default `stdout`), `timeoutSec` | The regex matches the stream's last 1 MB, even if the command timed out |
+| `httpRequestMade` | `host`, optional `method`, `pathPattern`, `status` | A request the proxy let through matches all the given fields. `pathPattern` is matched against the path with its query string |
+| `noHttpErrorsFrom` | `host` | No request to the host got a status of 400 or more, or failed to connect. No requests at all passes |
+
+Paths are relative to `/workspace` and can't contain `..`. Regexes use JavaScript syntax with the `m` flag, so `^` and `$` match at each line. In YAML, put a regex in single quotes so backslashes stay as written.
+
+[ADR 0022](decisions/0022-checks-engine.md) gives each check's exact rules.
+
+## Verdicts
+
+Each run gets one, in this order of precedence:
+
+1. `error`: Shakedown's side failed (Docker, the proxy, or the model provider refusing the key), or a check couldn't run. The run says nothing about the docs.
+2. `incomplete`: the agent was stopped by the time limit.
+3. `fail`: a check failed. The reasons give each failed check's description and evidence.
+4. `pass`: every check passed.
+
+The pass rate that `shakedown run` reports, and that `--min-pass-rate` compares against, leaves `error` runs out: they measured nothing.
+
+## Writing good checks
+
+- **Check the outcome, not the method.** "It prints a temperature" survives an agent that uses `fetch` instead of an SDK; "index.js contains `fetch(`" doesn't.
+- **Pair a command check with an HTTP check.** Output alone can be faked (a hard-coded `21 °C`); the proxy's record of a real request can't.
+- **Prefer exact over loose.** `status: 200` on `httpRequestMade` catches an agent that called the right endpoint wrongly.
+- **Keep commands quick and offline when you can.** A command check that calls the API makes requests the proxy records, but they don't count towards HTTP checks.

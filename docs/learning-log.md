@@ -1479,3 +1479,132 @@ Guards broken on purpose:
 **Q: The plan says SQLite. You shipped plain files. How do you defend that?**
 
 **Model answer:** I looked at what this phase does with the data: it writes runs and lists them. A few hundred small file reads takes milliseconds, so an index answers no question we have yet. It would cost a native dependency, which means install failures on machines without a compiler, for a tool people try with `npx`. The format already made the files the source of truth, with the index derived and rebuildable. So deferring it loses nothing, and adding it later is additive. I wrote down when we'd revisit it (Phase 3 queries, or listing getting slow) and the likely choice (`node:sqlite` once it's stable). What I didn't defer is what makes files trustworthy: atomic writes through temp-file, fsync and rename, strict versioned reads, and a guard that refuses to write any file containing a real secret.
+
+## Step 1.10: The orchestrator and `shakedown run`
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0024](decisions/0024-orchestrator.md)
+**New dependencies:** `yaml` 2.9.1 in `core` (exact; no dependencies of its own), to read task files. pino was offered and declined: nothing in Phase 1 needs structured logs.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/task.ts` | `TaskManifestSchema` gains `checks` (at least one, unique ids) and `hosts` |
+| `core/src/tasks.ts` | `loadTask`, `loadTasks`: read a task folder, validate it, hash it |
+| `core/src/orchestrator.ts` | `planRuns`, `runAll`: expand and run every task × agent × model × repeat |
+| `cli/src/commands/run.ts` | `shakedown run`: flags, progress lines, summary, exit code |
+| `docs/tasks.md` | The task format, for people writing tasks |
+| `core/src/tasks.test.ts` | 12 tests on real folders |
+| `core/src/orchestrator.test.ts` | 8 tests, end to end against real Docker with a scripted agent, offline |
+| `cli/src/commands/run.test.ts` | 13 tests with the loaders and `runAll` replaced by fakes |
+
+### Why it exists
+
+Until now each piece worked alone: a sandbox, an agent adapter, checks, a store. Nobody could point Shakedown at a task and get a verdict. This step is the first time the product does what it says: `shakedown run` takes task folders, runs real agents in sandboxes, and saves a judged result per run.
+
+### How it works
+
+**A task is a folder.** `task.yaml` says what's being tested and how success is judged, `prompt.md` is what the agent is told, and `fixtures/` is what it starts with. YAML because people write these and want comments; the folder name must match the id so you can find a task from a run id. Loading hashes every file, so a run records exactly which version of a task produced it.
+
+**Planning** multiplies out task × agent × model × repeat, in a fixed order, so output always comes in the same order.
+
+**A worker pool** runs them. N async workers share a counter; each takes the next run until none are left. Because JavaScript runs one piece of code at a time, `++next` can't hand the same run to two workers. That's the whole concurrency control: no library needed. N defaults to 2 and is capped at 8, because every run creates two Docker networks and Docker's address pools run out after a few dozen.
+
+**One run** is a fixed sequence: create the run folder, start the proxy and sandbox with the network policy (model provider, the task's docs and API hosts, the config's extra hosts; placeholders for every key), commit the fixtures to a hidden git repo, run the agent, save what it did, copy the proxy's records, run the checks, save the diff, decide the verdict. The environment closes in `finally`, so containers go whatever happens.
+
+Two orderings matter:
+
+- **Records before checks.** A command check might call the API itself. If we read the proxy's records after checks, those requests would count as the agent's. So the records are copied the moment the agent stops.
+- **The baseline repo lives outside the workspace** (`/home/node/.shakedown/baseline.git`). If it were `/workspace/.git`, the agent could see it, commit to it, or delete it, and the diff would lie.
+
+**Stopping early.** Two conditions stop new runs from starting, while letting the ones already going finish:
+
+- the total budget is spent;
+- the model provider refused the key (401, 402, 403 in an error), because every later run would fail identically. We saw this for real in step 1.7: an account with no credits.
+
+Three kinds of error stop everything: Docker gone, an image build failed, and a bug, which includes the run store's secret guard refusing a write. The subtle part: with `Promise.all`, the first rejection returns to the caller immediately, but the other workers keep looping and starting new containers in the background. So a failing worker records the error and returns, every worker checks for it before taking another run, and the error is thrown only after all of them have finished.
+
+**`shakedown run`** prints each finished run as one line on stdout, with the first reason underneath if it didn't pass, then a summary. The exit code is for CI:
+
+- 3 if nothing could be judged or the provider refused the key (an environment problem);
+- 1 if the pass rate is below `--min-pass-rate`;
+- 0 otherwise.
+
+`error` runs are left out of the pass rate: they measured nothing about the docs.
+
+**What's deferred**, each with a reason in ADR 0024: retries (the infra errors we've seen are deterministic, and OpenCode already retries 5xx), streamed events (Phase 4), the step limit (needs streaming, or OpenCode's unverified `steps` setting), and the per-run cost cap (cost is only known when a run ends). `docs/configuration.md` now says plainly that `maxUsdPerRun` isn't enforced yet; it used to claim it was.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 322 tests passing and 2 skipped in 33 files. The orchestrator tests take about 13 seconds.
+
+The error paths, offline. In an empty folder, put a `shakedown.config.mjs` containing `export default { models: [{ provider: "openrouter", id: "anthropic/claude-haiku-5.5" }] };` and a `tasks/greet/task.yaml` like the one in [tasks.md](tasks.md), without `prompt.md`. Then, from that folder:
+
+```bash
+env -u OPENROUTER_API_KEY node ~/Learnings/shakedown/packages/cli/dist/bin.js run
+```
+
+That prints `INVALID_TASK … prompt.md is missing or empty` and exits 2. Add a `prompt.md` and run it again: `MISSING_SECRET … OPENROUTER_API_KEY`, exit 3. `run -j 12` gives `INVALID_ARGUMENT`, exit 2.
+
+A real run costs well under a cent with Claude Haiku 5.5. Make `/tmp/shakedown-demo/tasks/greet/` with this `task.yaml`:
+
+```yaml
+id: greet
+title: Write a greeting
+version: 1
+target:
+  docsUrl: https://example.com/
+difficulty: easy
+timeoutSec: 120
+maxSteps: 20
+checks:
+  - id: greeting
+    description: hello.txt contains a greeting.
+    type: fileContains
+    path: hello.txt
+    pattern: hello
+```
+
+and a `prompt.md` saying "Create a file hello.txt containing the word hello." Put the config above in `/tmp/shakedown-demo/shakedown.config.mjs`. Then, from the repo root, load the key into a subshell only and run:
+
+```bash
+(set -a; . ./.env; set +a; pnpm shakedown run --config /tmp/shakedown-demo/shakedown.config.mjs)
+```
+
+Expect one `✓ pass` line and exit 0. `/tmp/shakedown-demo/.shakedown/runs/<runId>/` holds the six files: `workspace.diff` shows `hello.txt`, and `http.jsonl` shows the calls to `openrouter.ai`. Press Ctrl+C during a run instead, and `docker ps -a` shows nothing left behind.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Workers ignore a fatal error | "stops everything on a bug": more runs start after it |
+| The sandbox gets the real key instead of a placeholder | "runs each task in its own sandbox": the secret guard refuses the agent's output, and the run aborts |
+| Refusal pattern changed (402 no longer matches) | "stops when the model provider refuses the key" |
+| Budget check removed | "stops starting runs once the total budget is spent" |
+| No baseline commit | The diff check fails |
+| The signal handler isn't uninstalled in `finally` | "uninstalls the signal handler even when the runs fail to start" |
+| Refused key no longer exits 3 | "is 3 when nothing could be judged, or the provider refused the key" |
+
+One existing test broke along the way: the runner's sweep test. Its "stale" resources were sometimes removed by the orchestrator tests' own start-up sweep, running at the same time in another test file, before the sweep under test could report them. Two sweeps at once is a real situation (two `shakedown run` processes on one machine), and it's safe. The test now checks the outcome (the stale resources are gone, the others stay) rather than which sweep removed them.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Docker runs out of network address pools | Runs fail with `SANDBOX_FAILED` mentioning address pools | Lower `--concurrency`; `docker network prune` |
+| A run costs more than `maxUsdPerRun` | Nothing stops it before it ends | Not enforced yet; the timeout and output cap bound it. Planned |
+| Budget overshoot with concurrency | Total cost slightly above `maxUsdTotal` | Expected: runs already going finish. Lower concurrency for a hard cap |
+| A transient provider error | That run is `error`; the others continue | Rerun. Retries come if real runs show they're worth it |
+| A task's check calls the API | Its requests aren't counted as the agent's | By design: records are copied before checks |
+| Shakedown crashes mid-run | That run's folder has no verdict and no `endedAt` | Expected; the next start-up sweep removes its containers |
+
+### Interview question
+
+**Q: Your orchestrator runs N things concurrently with `Promise.all`. What goes wrong when one of them throws, and how did you handle it?**
+
+**Model answer:** `Promise.all` rejects as soon as one promise rejects, but it doesn't cancel the others. Promises can't be cancelled. In a worker-pool design, the other workers are loops: they keep taking new runs and starting containers after the caller has already seen the error and moved on to exiting. That's the worst case for a tool that promises to clean up after itself. So I separated the outcomes. A failure that belongs to one run (a sandbox died) becomes that run's `error` verdict, and the pool continues. A failure that would hit every run (Docker gone, or a bug such as the secret guard refusing a write) is recorded in a shared variable, the worker returns, and every worker checks that variable before taking another run. Only after all workers have settled do I rethrow. Runs already in progress finish their `finally` blocks, so their containers are removed. A test makes the first run throw `INTERNAL` with two workers and four planned runs, then asserts that at most two runs started and no container or network is left.

@@ -72,7 +72,8 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Agent adapters | runner | Run the agent headless and normalize its events to `TrajectoryStep`. OpenCode: prompt on stdin, only the model provider contacted, provider errors are `infra_error` ([ADR 0021](decisions/0021-opencode-adapter.md)) | 1 ✓ (OpenCode) |
 | Checks engine | core | Deterministic checks run inside the sandbox and against the agent's HTTP records; evidence per check; the run's verdict ([ADR 0022](decisions/0022-checks-engine.md)) | 1 ✓ |
 | Storage | core | One folder of files per run: atomic writes, a secret guard on every write, versioned reads. A SQLite index comes when queries need it ([ADR 0023](decisions/0023-run-store.md)) | 1 ✓ (files) |
-| Orchestrator | core | Expand task × agent × model × repeat into runs; retries on infra errors only; events; abort | 1 |
+| Tasks | core | Load task folders: `task.yaml` (manifest and checks), `prompt.md`, `fixtures/`; hash each folder ([tasks.md](tasks.md)) | 1 ✓ |
+| Orchestrator | core + cli | Expand task × agent × model × repeat; a worker pool (default 2, max 8); each run from empty sandbox to saved verdict; stop on spent budget or a refused key; `shakedown run` ([ADR 0024](decisions/0024-orchestrator.md)). Retries, streamed events and the step limit are deferred | 1 ✓ |
 | Docs reader | core | `llms.txt`, sitemap, pages → markdown page map | 2 |
 | Task generator | core | Page map → tasks with at least one deterministic check | 2 |
 | Judge | core | LLM rubric for what code can't check; calibrated | 2 |
@@ -112,15 +113,18 @@ Report ─┬─ Target
         └─ Experiment ─ Fix, Runs before/after
 ```
 
-## Run lifecycle (planned, Phase 1)
+## Run lifecycle
 
-1. **Prepare.** Sweep leftovers of crashed runs. Create two per-run networks: `internal` (no route anywhere) and `egress` (the proxy's alone). Every resource is labelled with the run id, host and owning pid ([ADR 0012](decisions/0012-docker-label-namespace.md), [ADR 0020](decisions/0020-run-environment.md)).
+`runAll` in `core/src/orchestrator.ts` does this for each planned run, a few at a time ([ADR 0024](decisions/0024-orchestrator.md)).
+
+0. **Plan.** Load the task folders, expand task × agent × model × repeat, sweep leftovers of crashed runs and build missing images, once for the whole batch. Create the run's folder with `meta.json`.
+1. **Prepare.** Create two per-run networks: `internal` (no route anywhere) and `egress` (the proxy's alone). Every resource is labelled with the run id, host and owning pid ([ADR 0012](decisions/0012-docker-label-namespace.md), [ADR 0020](decisions/0020-run-environment.md)).
 2. **Proxy.** Start the proxy container on the internal network (as `shakedown-proxy`) and the egress network, with its config (real keys) piped in on stdin. Wait for its ready line, which means its CA exists and its port accepts connections. It holds the real API keys; the sandbox never does.
-3. **Sandbox.** Create the sandbox on the internal network only. Copy in the proxy's CA certificate (the only CA it trusts; the image already points `HTTP(S)_PROXY` at `shakedown-proxy`) and the task's fixtures as the workspace (committed to git as a baseline). Start it with placeholder keys in its environment.
-4. **Agent.** Run the agent headless with the task prompt on stdin, its output capped per model call. Enforce the timeout inside the sandbox. Map its events to trajectory steps and keep the raw events ([ADR 0021](decisions/0021-opencode-adapter.md)). Streaming events and the step limit come with the orchestrator.
+3. **Sandbox.** Create the sandbox on the internal network only. Copy in the proxy's CA certificate (the only CA it trusts; the image already points `HTTP(S)_PROXY` at `shakedown-proxy`) and the task's fixtures as the workspace. Start it with placeholder keys in its environment, then commit the fixtures to a bare git repository outside the workspace, as the baseline for the diff.
+4. **Agent.** Run the agent headless with the task prompt on stdin, its output capped per model call. Enforce the timeout inside the sandbox. Map its events to trajectory steps and keep the raw events ([ADR 0021](decisions/0021-opencode-adapter.md)). Streaming events and the step limit are deferred (ADR 0024).
 5. **Checks.** Stop the agent. Copy the proxy's records first, so HTTP checks see only the agent's requests. Run every check inside the sandbox, in order; a check that can't run is `error`, not `fail`. Take `git diff` of the workspace.
-6. **Collect.** Read the proxy's HTTP log. Normalize agent events plus HTTP exchanges into one ordered trajectory.
-7. **Judge.** Turn the exit reason and check results into a verdict: `error` if our side failed or there are no checks, then `incomplete`, `fail`, `pass` ([ADR 0022](decisions/0022-checks-engine.md)). Write artifacts to `.shakedown/runs/<runId>/`.
+6. **Collect.** Save the trajectory, the agent's raw output, the HTTP records and the diff, each through the run store's secret guard. HTTP exchanges stay in `http.jsonl` for now; merging them into the trajectory as `http` steps waits until analysis needs it.
+7. **Judge.** Turn the exit reason and check results into a verdict: `error` if our side failed or there are no checks, then `incomplete`, `fail`, `pass` ([ADR 0022](decisions/0022-checks-engine.md)). Write `verdict.json`, then complete `meta.json` with `endedAt`.
 8. **Clean up.** Remove containers and networks. This always runs: on success and error (`finally`), and on Ctrl+C, SIGTERM and SIGHUP (signal handlers). A sweep at start-up removes anything a crash or SIGKILL left behind, but only if its owning process is gone.
 
 Why the sandbox can't bypass the proxy: it has no route out except through the proxy container. A tool that ignores `HTTP_PROXY` simply fails, which we can see in the trajectory, rather than silently going unrecorded.

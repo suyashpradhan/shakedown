@@ -23,8 +23,8 @@ export default defineConfig({
 | `repeats` | `1` | Runs per task × agent × model, 1–20. Agents are nondeterministic; 3 or more gives a meaningful pass rate |
 | `tasksDir` | `"tasks"` | Folder of task folders, relative to the config file |
 | `outDir` | `".shakedown"` | Where run artifacts go, relative to the config file. Add it to `.gitignore` |
-| `budget.maxUsdPerRun` | `2` | A run is stopped when its model cost reaches this (US dollars) |
-| `budget.maxUsdTotal` | `10` | No new runs start once total cost reaches this |
+| `budget.maxUsdPerRun` | `2` | Meant to stop a run when its model cost reaches this (US dollars). **Not enforced yet**: cost is only read when a run ends ([ADR 0024](decisions/0024-orchestrator.md)). The timeout and the per-call output cap bound a run meanwhile |
+| `budget.maxUsdTotal` | `10` | No new runs start once total cost reaches this. Runs already going finish, so with `--concurrency` above 1 the total can go a little over |
 | `allowHosts` | `[]` | Extra hosts the sandbox may reach. The model provider and each task's target are allowed already |
 | `secrets` | `[]` | Keys the product under test needs: `{ env, hosts }`. See below |
 

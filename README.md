@@ -32,7 +32,7 @@ A *shakedown run* is a new ship's first test voyage, taken to find every problem
 | Phase | Outcome | State |
 |---|---|---|
 | 0. Scaffold | Monorepo, build, lint, tests, CI, `shakedown --help` | Done |
-| 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | In progress: schemas, config, `shakedown doctor`, recording proxy, sandbox image, run environment, OpenCode adapter, checks engine, run store |
+| 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | In progress: schemas, config, `shakedown doctor`, recording proxy, sandbox image, run environment, OpenCode adapter, checks engine, run store, `shakedown run` |
 | 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | |
 | 3. Findings, fixes, verify | Root causes, patches, measured lift, Shakedown Score | |
 | 4. CLI + dashboard | Live terminal view, `--json`, local web dashboard | |
@@ -63,6 +63,7 @@ pnpm install
 | `pnpm check:fix` | Apply safe fixes |
 | `pnpm shakedown --help` | Build and run the CLI from source |
 | `pnpm shakedown doctor` | Check Node, Docker, config and keys |
+| `pnpm shakedown run` | Run the tasks in `tasks/` and save results to `.shakedown/runs/` ([task format](docs/tasks.md)) |
 | `pnpm changeset` | Describe a user-visible change for the next release |
 
 CI runs install, Biome, build and tests on every pull request, with Node 22.18 and 24.
@@ -86,6 +87,7 @@ docs/
   architecture.md   How it fits together
   cli.md            Commands, flags, exit codes
   configuration.md  shakedown.config.ts, keys and secrets
+  tasks.md          Task folders: task.yaml, prompt.md, fixtures, checks
   report-format.md  On-disk and report formats
   decisions/        Architecture decision records (ADRs)
   learning-log.md   What each build step does and why
@@ -96,6 +98,7 @@ docs/
 - [Architecture](docs/architecture.md)
 - [CLI reference](docs/cli.md)
 - [Configuration](docs/configuration.md)
+- [Task format](docs/tasks.md)
 - [Report and artifact formats](docs/report-format.md)
 - [Decision records](docs/decisions/)
 - [Learning log](docs/learning-log.md)
