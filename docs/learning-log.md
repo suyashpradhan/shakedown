@@ -1343,13 +1343,15 @@ A run is worth nothing until something decides whether the agent succeeded. Chec
 
 **The tests found two things.** First, with `stream: "both"`, I joined stdout and stderr with a newline even when stdout already ended with one, which made a blank line that broke a multi-line pattern. Second, the proxy records a request to a host that doesn't resolve as a transport `error`, not as the 502 page it showed the client. I'd expected 502. The record is the more honest of the two, since no server ever answered, so the test now expects it.
 
+**Found on the way: "check your network" when Docker was simply off.** Docker Desktop stopped while I was checking this step, and Shakedown reported `IMAGE_BUILD_FAILED` with a hint about the network. The cause was `imageExists`: it read any failure of `docker image inspect` as "the image isn't there", so an unreachable engine led straight to a build that couldn't work. Now only "no such image" means missing. Any other failure goes through `dockerVersion`, which reports `DOCKER_UNAVAILABLE`, names the context, and says to start Docker. The test points the CLI at a socket that doesn't exist; against the old code it fails.
+
 ### How to test it manually
 
 ```bash
 pnpm test
 ```
 
-Expect 273 tests passing and 2 skipped in 29 files. The sandbox checks tests take about 4 seconds.
+Expect 275 tests passing and 2 skipped in 29 files. The sandbox checks tests take about 4 seconds.
 
 Try a check by hand against a running sandbox (from the repo root, after `pnpm build`):
 
@@ -1369,7 +1371,7 @@ try {
 } finally { await run.close(); }'
 ```
 
-The first check passes. The second fails, quoting npm's complaint that there's no `package.json`, so the verdict is `fail`.
+The first check passes. The second fails (there's no `package.json`): its evidence is "Exited 254" and the end of npm's `enoent` error, so the verdict is `fail`.
 
 Guards broken on purpose:
 
@@ -1378,6 +1380,7 @@ Guards broken on purpose:
 | Path put into the shell script's text | Unit test sees it in the script; sandbox test finds `pwned` created |
 | Zero checks allowed to pass | "never passes a task with no checks" |
 | Blocked requests counted as sent | "a request the proxy blocked wasn't made" |
+| The old `imageExists` (any failure means missing) | "says Docker is unreachable, rather than trying to build" |
 
 ### What could break and how we'd notice
 
