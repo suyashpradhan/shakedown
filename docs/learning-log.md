@@ -832,3 +832,87 @@ Guards broken on purpose:
 **Q: Your tool needs real API keys, but runs untrusted code (a coding agent following third-party docs). How do you keep the keys safe?**
 
 **Model answer:** I never give the untrusted code the keys. The agent runs in a sandbox that only has placeholders, and its only network route is through a proxy I control. The proxy swaps placeholders for real values, but only on requests to hosts allowed for that key. So even if a prompt injection makes the agent exfiltrate its credentials, what leaves is the placeholder. Around that I add cheap defenses in depth. Keys come from the environment, so they never sit in committed config. They're read into a plain object, not `process.env`, so child processes don't inherit them. Live production keys are refused outright. In-process, keys sit in an object with a private field that doesn't serialize or log, so a stray `console.log(config)` can't leak one. And I tested each guard by removing it and watching a test fail.
+
+---
+
+## Step 1.3: `shakedown doctor`
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0017](decisions/0017-docker-through-the-cli.md)
+**New dependencies:** none. Docker is reached through its own CLI (your choice over dockerode). `runner` now declares `zod`, the version `schemas` already uses.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/src/docker.ts` | `runDocker(args)`: runs the `docker` CLI without a shell. `dockerVersion()`: proves the engine is reachable and reports versions |
+| `core/src/doctor.ts` | `runDoctor()`: checks Node, Docker, the config and every key, and returns one result per check |
+| `core/src/secrets.ts` | New `inspectSecrets()`: the per-key status doctor prints. `resolveSecrets()` is now built on it |
+| `cli/src/context.ts` | What every command shares: output streams, whether to use color, the domain functions, the exit code |
+| `cli/src/commands/doctor.ts` | The `doctor` command, its report format and exit code |
+
+### Why it exists
+
+Agent runs need Node, a reachable Docker engine, a valid config and real keys. When one is missing, the run fails minutes in with an error far from the cause. Doctor checks everything up front, reports every problem at once, and gives a fix for each. It's also the first command that uses everything built so far (config, secrets, typed errors, exit codes), so it shows they fit together.
+
+### How it works
+
+**Talking to Docker.** We run the `docker` binary and read its JSON output instead of using a client library. The CLI already knows which engine you mean: Docker Desktop, Colima, OrbStack or a remote one, via `docker context use` or `DOCKER_HOST`. On your Mac the active socket is `~/.docker/run/docker.sock`; `/var/run/docker.sock` doesn't exist. dockerode doesn't read contexts. It works here only through a hard-coded fallback path, and it would miss Colima's socket.
+
+**No shell, ever.** `execFile("docker", ["version", "--format", "{{json .}}"])` starts the program directly, with each argument passed as-is. If we built a string and ran it through a shell, a container name like `x; rm -rf ~` would run `rm`. With `execFile` there's nothing to interpret. A test sends `a; echo pwned $(whoami)` and gets exactly that text back.
+
+**Exit codes are answers, not errors.** `docker inspect missing-thing` exits 1, and that's useful information. So `runDocker` resolves with the exit code and output, and lets the caller decide. It throws only when the CLI can't be started (not installed) or hangs (killed after 30 s).
+
+**One call proves the engine works.** `docker version --format '{{json .}}'` returns both the CLI's and the engine's details. When the engine is down, the CLI still prints its own half with `"Server": null`, exits 1, and says why on stderr. We check for `Server: null`, not just the exit code. TypeScript enforces that: delete the null check and the build fails with `'server' is possibly 'null'`.
+
+**Failures are data in doctor, errors elsewhere.** `loadConfig` throws `CONFIG_NOT_FOUND`. Doctor catches it and turns it into a failed check, then carries on, so one run shows every problem. It only catches `ShakedownError`. Anything else (a `TypeError`) is a bug in Shakedown and still crashes with exit 70, rather than appearing as a red line that looks like your fault.
+
+**Exit code.** If several checks fail, the most serious one decides: Docker or keys (3) outrank a config problem (2). I first wrote this so the test data happened to list the Docker failure first. Breaking the code to "use the first failure" passed every test. I added a test with the order reversed, and now that break is caught.
+
+**Color.** `process.stdout.hasColors()` is false when output is piped, and honors `NO_COLOR` and `FORCE_COLOR`. That's the decision. `util.styleText(..., { validateStream: false })` then paints without second-guessing it. Tests ask for no color, so assertions compare plain text.
+
+**Injecting dependencies.** `run(argv, io, deps)` takes the doctor function as a parameter. A test can hand in a fake doctor that returns a fixed report, and check that `--config` reached it and that the exit code is right, without Docker. Separate tests run the real thing end to end.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 166 passing tests in 18 files. The Docker tests use your real engine, so Docker must be running.
+
+```bash
+pnpm build
+node packages/cli/dist/bin.js doctor; echo "exit $?"
+```
+
+In the repo root there's no config, so you should see Node and Docker pass, the config fail, keys skipped, and exit 2. Then try:
+
+- `DOCKER_HOST=unix:///nope.sock node packages/cli/dist/bin.js doctor`: Docker fails with the reason, and the exit code becomes 3.
+- In a folder with a `shakedown.config.ts` and a `.env` holding a fake `OPENROUTER_API_KEY`: everything passes and the exit code is 0.
+- Quit Docker Desktop and run doctor again: the reason line tells you which socket it tried.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Trust the exit code, ignore `Server: null` | Build: `'server' is possibly 'null'` |
+| Run docker through a shell (`shell: true`) | 6 tests, including the injection test |
+| Doctor turns unexpected errors into red lines | "lets unexpected errors through" test |
+| Exit code from the first failure instead of the most serious | Order-independence test (added after this break first went unnoticed) |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Docker changes its `version` JSON | Doctor: "unexpected output from `docker version`" | Update the schema; the Docker tests fail first |
+| Docker Desktop still starting | Doctor: engine unreachable, or the 30 s timeout | Wait and rerun; the hint says so |
+| Several engines installed | The CLI reports the active context's engine, which may not be the one you think | Doctor prints the context name; `docker context use` |
+| Contributor without Docker | Runner tests fail | README says Docker must be running for `pnpm test` |
+| A doctor check hides a real bug | Red line instead of a crash | Only `ShakedownError` becomes a check; tested |
+
+### Interview question
+
+**Q: Why shell out to the `docker` CLI instead of using a Docker SDK? Isn't parsing CLI output fragile?**
+
+**Model answer:** It depends on what's fragile. The CLI's `--format '{{json .}}'` output is a documented interface that many tools rely on. I parse it with a schema that declares only the fields I use, so new fields don't break anything and a removed field fails loudly in tests. What actually breaks Docker tools for users is finding the engine. People run Docker Desktop, Colima, OrbStack or remote engines, and the CLI resolves all of those through contexts. The Node SDK I evaluated ignores contexts, and it would have added 56 packages with types a major version behind. The real risk with shelling out is injection, so I never use a shell: `execFile` with an argument array, plus a test proving that shell metacharacters arrive as plain text. The cost is a process start per call, which doesn't matter for a tool whose runs take minutes.

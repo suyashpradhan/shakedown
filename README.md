@@ -32,7 +32,7 @@ A *shakedown run* is a new ship's first test voyage, taken to find every problem
 | Phase | Outcome | State |
 |---|---|---|
 | 0. Scaffold | Monorepo, build, lint, tests, CI, `shakedown --help` | Done |
-| 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | Next |
+| 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | In progress: schemas, config, `shakedown doctor` |
 | 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | |
 | 3. Findings, fixes, verify | Root causes, patches, measured lift, Shakedown Score | |
 | 4. CLI + dashboard | Live terminal view, `--json`, local web dashboard | |
@@ -48,7 +48,7 @@ Requirements:
   ```bash
   npm install -g pnpm
   ```
-- Docker (from Phase 1)
+- Docker, running (the tests use the real engine)
 
 ```bash
 pnpm install
@@ -62,6 +62,7 @@ pnpm install
 | `pnpm check` | Lint, format check and import order (Biome), read-only |
 | `pnpm check:fix` | Apply safe fixes |
 | `pnpm shakedown --help` | Build and run the CLI from source |
+| `pnpm shakedown doctor` | Check Node, Docker, config and keys |
 | `pnpm changeset` | Describe a user-visible change for the next release |
 
 CI runs install, Biome, build and tests on every pull request, with Node 22.18 and 24.

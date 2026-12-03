@@ -13,6 +13,39 @@ Every command, flag and exit code. A command appears under **Available** only on
 
 Running `shakedown` with no arguments prints help and exits 0.
 
+### `shakedown doctor`
+
+Checks that this machine and project can run Shakedown, and prints a fix for each problem. Run it first, and again whenever something fails for reasons that look environmental.
+
+| Option | Description |
+|---|---|
+| `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` (or `.mts`, `.js`, `.mjs`) in the current folder |
+
+It checks, in order:
+
+1. **Node.js** is 22.18 or newer.
+2. **Docker**: the `docker` CLI is on PATH and reaches its engine (whichever context is active, or `DOCKER_HOST`), and the engine runs Linux containers.
+3. **Config**: the file loads and is valid. See [configuration.md](configuration.md).
+4. **Keys**: every variable the config needs is set, and none is a live key. Doctor prints the variable's name and where it was found (shell or `.env`), never its value.
+
+```
+$ shakedown doctor
+✓ Node.js 22.23.1
+✓ Docker 29.9.3, context desktop-linux, engine 29.9.3 linux/arm64
+✓ Config shakedown.config.ts: 1 model, 1 agent, 3 repeats
+✗ OPENROUTER_API_KEY is not set
+    hint: Add it to .env next to shakedown.config.ts (see .env.example), or export it in your shell.
+✓ STRIPE_SECRET_KEY is set (from .env), scoped to api.stripe.com
+
+1 problem found. Fix it and run `shakedown doctor` again.
+```
+
+Every check runs even after one fails, so you see all problems at once. If the config doesn't load, the key checks are skipped (`-`). The exit code is 0 when everything passes; otherwise it's the code of the most serious failure, so Docker or keys (3) outrank a config problem (2).
+
+Colors are used only when stdout is a terminal; `NO_COLOR=1` turns them off.
+
+More checks join as features land: the proxy and sandbox images (steps 1.4–1.5), and disk space.
+
 ### Errors
 
 Usage mistakes print a one-line error and a hint to stderr, then exit 2:
@@ -50,7 +83,7 @@ hint: See the task format in docs/report-format.md.
 | `DOCKER_UNAVAILABLE` | environment | 3 | Docker isn't installed, isn't running, or can't be reached |
 | `INTERNAL` | internal | 70 | Shakedown detected a state that should be impossible: a bug |
 
-Codes are stable once released; new ones are added as features need them. No command raises them yet: they arrive with `run` and `doctor` later in Phase 1.
+Codes are stable once released; new ones are added as features need them. `shakedown doctor` reports them as failed checks; `shakedown run` (later in Phase 1) will stop on them.
 
 ## Exit codes
 
@@ -74,7 +107,6 @@ Scripts and CI can rely on these. Adding a code is allowed; changing what an exi
 
 | Command | Purpose | Phase |
 |---|---|---|
-| `shakedown doctor` | Check Docker, images, keys, disk and network; each problem with a fix hint | 1 |
 | `shakedown run [--task path]` | Run tasks from the config or a task folder | 1 |
 | `shakedown runs` | List and inspect past runs | 1 |
 | `shakedown generate <url>` | Generate tasks into `.shakedown/tasks/` for review | 2 |
