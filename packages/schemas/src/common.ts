@@ -41,8 +41,20 @@ export const HostnameSchema = z
     "expected a lowercase hostname without scheme, port or path",
   );
 
-/** An HTTP method token, e.g. `GET`, `POST`. */
+/**
+ * An HTTP method a task author writes in a check, e.g. `GET`, `POST`. Strict on
+ * purpose: `get` is almost certainly a typo for `GET`.
+ */
 export const HttpMethodSchema = z.string().regex(/^[A-Z]+$/, "expected an uppercase HTTP method");
+
+/**
+ * A method the proxy recorded: whatever the agent sent, so any token HTTP
+ * allows (RFC 9110), e.g. `M-SEARCH`. Agents choose methods, and a recording
+ * must never fail to load because of one.
+ */
+export const RecordedHttpMethodSchema = z
+  .string()
+  .regex(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, "expected an HTTP method token");
 
 /**
  * A path relative to the task workspace, e.g. `src/index.ts`. Absolute paths

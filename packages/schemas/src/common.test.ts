@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   HostnameSchema,
+  HttpMethodSchema,
+  RecordedHttpMethodSchema,
   RegexSourceSchema,
   SCHEMA_VERSION,
   SlugSchema,
@@ -73,5 +75,21 @@ describe("TimestampSchema", () => {
 
   it.each(["2026-12-03", "yesterday", "2026-13-03T00:00:00Z"])("rejects %s", (value) => {
     expect(TimestampSchema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe("HttpMethodSchema and RecordedHttpMethodSchema", () => {
+  it("holds task authors to uppercase, a likely typo otherwise", () => {
+    expect(HttpMethodSchema.safeParse("POST").success).toBe(true);
+    expect(HttpMethodSchema.safeParse("post").success).toBe(false);
+  });
+
+  it("accepts any method an agent can send, since agents choose them", () => {
+    for (const method of ["GET", "M-SEARCH", "PROPFIND", "X_CUSTOM.1", "TCP"]) {
+      expect(RecordedHttpMethodSchema.safeParse(method).success).toBe(true);
+    }
+    for (const method of ["", "GET /", "GE\nT"]) {
+      expect(RecordedHttpMethodSchema.safeParse(method).success).toBe(false);
+    }
   });
 });

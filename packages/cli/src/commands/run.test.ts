@@ -212,6 +212,23 @@ describe("shakedown run", () => {
     expect(h.calls.signal).toEqual(["installed", "uninstalled"]);
   });
 
+  it("prints a warning on stderr, and it doesn't change the exit code", async () => {
+    const h = harness(async (options) => {
+      options.onEvent?.({
+        type: "warning",
+        runId: "r1",
+        message: "could not remove shakedown-r1-internal. The next run removes leftovers.",
+      });
+      return outcome([finished("pass")]);
+    });
+    const code = await run(["node", "shakedown", "run"], h.io, h.deps);
+    expect(code).toBe(ExitCode.Success);
+    expect(h.err()).toContain(
+      "Warning: r1: could not remove shakedown-r1-internal. The next run removes leftovers.",
+    );
+    expect(h.out()).not.toContain("Warning");
+  });
+
   it("passes --task, --repeats and --concurrency through, and honours --min-pass-rate", async () => {
     const h = harness(async () => outcome([finished("pass"), finished("fail")]));
     const code = await run(

@@ -91,6 +91,8 @@ function printEvent(event: RunEvent, ctx: CliContext, color: boolean): void {
     ctx.io.stderr(paint("dim", `▶ [${event.position}/${event.total}] ${label(event.run)}\n`));
   } else if (event.type === "finished") {
     ctx.io.stdout(formatRunLine(event, event.position, event.total, color));
+  } else if (event.type === "warning") {
+    ctx.io.stderr(`${paint("yellow", "Warning:")} ${event.runId}: ${event.message}\n`);
   } else {
     ctx.io.stderr(`${paint("yellow", "Not starting more runs:")} ${event.reason}\n`);
   }

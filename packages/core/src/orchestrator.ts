@@ -88,7 +88,9 @@ export type RunEvent =
   | { type: "started"; runId: string; run: PlannedRun; position: number; total: number }
   | ({ type: "finished"; position: number; total: number } & FinishedRun)
   /** No new runs will start: the budget is spent, or the provider refused the key. */
-  | { type: "stopping"; reason: string };
+  | { type: "stopping"; reason: string }
+  /** Something went wrong that doesn't change the run's verdict, e.g. a leftover container. */
+  | { type: "warning"; runId: string; message: string };
 
 export interface RunAllOptions {
   loaded: LoadedConfig;
@@ -175,7 +177,7 @@ export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
           `the total budget of $${loaded.config.budget.maxUsdTotal} is spent ($${totalCostUsd.toFixed(4)})`,
         );
       }
-      const refusal = finished.verdict.reasons.find((r) => /\((401|402|403)\)/.test(r));
+      const refusal = providerRefusal(finished);
       if (refusal !== undefined) stop(`the model provider refused the request: ${refusal}`);
     }
   };
@@ -189,6 +191,17 @@ export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
     ...(stopReason === undefined ? {} : { stopReason }),
     totalCostUsd,
   };
+}
+
+/**
+ * The agent's error when the model provider refused the key or the account
+ * (401, 402, 403). Only an infrastructure error's reasons are the agent's own
+ * errors: a failed check's reasons quote the workspace and command output,
+ * where "(403)" means nothing about the key.
+ */
+function providerRefusal(run: FinishedRun): string | undefined {
+  if (run.exitReason !== "infra_error") return undefined;
+  return run.verdict.reasons.find((r) => /\((401|402|403)\)/.test(r));
 }
 
 interface RunOneContext extends RunAllOptions {
@@ -253,11 +266,9 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
 
     // The agent's traffic, taken before checks run: a check's own requests aren't the agent's.
     const http = await copyRecords(env);
+    const records = readRecords(http);
     writer.writeHttp(http);
-    const results = await runChecks(task.manifest.checks, {
-      sandbox: env,
-      http: parseHttpRecords(http),
-    });
+    const results = await runChecks(task.manifest.checks, { sandbox: env, http: records });
     writer.writeDiff(await diff(env));
     verdict = decideVerdict({ runId, exitReason, checks: task.manifest.checks, results });
     if (exitReason === "infra_error" && result.errors.length > 0) {
@@ -282,10 +293,29 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
       reasons: [`Infrastructure error: ${error.message}`],
     };
   } finally {
-    await env?.close();
+    await closeEnvironment(env, runId, ctx);
   }
   writer.finish({ endedAt: new Date().toISOString(), exitReason }, verdict);
   return { runId, run, exitReason, verdict, costUsd, durationMs: Date.now() - started };
+}
+
+/**
+ * A container or network left behind isn't the run's result: the run still
+ * finishes with its verdict, and the next start-up's sweep removes the
+ * leftovers. Anything else (Docker gone) is thrown as before.
+ */
+async function closeEnvironment(
+  env: RunEnvironment | undefined,
+  runId: string,
+  ctx: RunOneContext,
+): Promise<void> {
+  try {
+    await env?.close();
+  } catch (error) {
+    if (!(error instanceof ShakedownError && error.code === "CLEANUP_FAILED")) throw error;
+    const hint = error.hint === undefined ? "" : ` ${error.hint}`;
+    ctx.onEvent({ type: "warning", runId, message: `${error.message}.${hint}` });
+  }
 }
 
 /**
@@ -351,6 +381,22 @@ async function diff(sandbox: Sandbox): Promise<string> {
   const script = `${git("add", "-A").join(" ")} && ${git("diff", "--cached", "--no-color").join(" ")} | head -c ${MAX_DIFF_BYTES}`;
   const result = await sandbox.exec(["sh", "-c", script], { timeoutMs: 60_000 });
   return result.exitCode === 0 ? result.stdout : `(no diff: ${result.stderr.trim()})\n`;
+}
+
+/**
+ * The agent's traffic shapes the recording, so a recording that won't parse is
+ * this run's failure, not a reason to stop every run.
+ */
+function readRecords(text: string): ReturnType<typeof parseHttpRecords> {
+  try {
+    return parseHttpRecords(text);
+  } catch (error) {
+    throw new ShakedownError(
+      "SANDBOX_FAILED",
+      `the proxy's recording couldn't be read: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
 }
 
 async function copyRecords(env: RunEnvironment): Promise<string> {

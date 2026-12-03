@@ -255,6 +255,27 @@ describe("runAll", () => {
     expect(outcome.skipped).toBe(1);
   }, 300_000);
 
+  it("doesn't mistake a status quoted in a failed check for the provider refusing the key", async () => {
+    const { loaded, tasks } = project(["greet"], { repeats: 2 });
+    const quoting: AgentRunner = async (sandbox) => {
+      await sandbox.exec(["sh", "-c", 'echo "StripePermissionError (403)" > hello.txt'], {
+        timeoutMs: 30_000,
+      });
+      return result();
+    };
+    const outcome = await runAll({
+      loaded,
+      tasks,
+      secrets,
+      labels,
+      concurrency: 1,
+      agent: quoting,
+    });
+    expect(outcome.runs[0]?.verdict.reasons.join("\n")).toContain("(403)");
+    expect(outcome.runs.map((r) => r.verdict.status)).toEqual(["fail", "fail"]);
+    expect(outcome.stopReason).toBeUndefined();
+  }, 300_000);
+
   it("turns a sandbox failure into an error verdict for that run only", async () => {
     const { loaded, tasks } = project(["greet"], { repeats: 2 });
     let calls = 0;
@@ -287,6 +308,63 @@ describe("runAll", () => {
     ).rejects.toMatchObject({ code: "INTERNAL", message: "a bug" });
     // The other worker finished the run it had going, and started no more.
     expect(started).toBeLessThanOrEqual(2);
+    expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("records whatever method the agent sends, without failing the run", async () => {
+    const { loaded, tasks } = project(["greet"]);
+    const unusual: AgentRunner = async (sandbox, spec) => {
+      await sandbox.exec(["curl", "-s", "-X", "M-SEARCH", "http://api.example.test/upnp"], {
+        timeoutMs: 30_000,
+      });
+      return goodAgent(sandbox, spec);
+    };
+    const outcome = await runAll({ loaded, tasks, secrets, labels, agent: unusual });
+    expect(outcome.runs.map((r) => r.verdict.status)).toEqual(["pass"]);
+    const http = new RunStore(loaded.paths.outDir).readHttp(outcome.runs[0]?.runId ?? "");
+    expect(http.map((r) => r.request.method)).toContain("M-SEARCH");
+    expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("keeps a run's verdict when its cleanup fails, and warns instead of stopping", async () => {
+    const { loaded, tasks } = project(["greet"], { repeats: 2 });
+    // The real docker CLI, except that removing a network fails.
+    const binary = join(work, "docker-without-network-rm");
+    writeFileSync(
+      binary,
+      '#!/bin/sh\nif [ "$1" = network ] && [ "$2" = rm ]; then\n  echo "Error response from daemon: refused by the test: $3" >&2\n  exit 1\nfi\nexec docker "$@"\n',
+      { mode: 0o755 },
+    );
+    const events: RunEvent[] = [];
+    try {
+      const outcome = await runAll({
+        loaded,
+        tasks,
+        secrets,
+        labels,
+        concurrency: 1,
+        agent: goodAgent,
+        docker: { binary },
+        onEvent: (e) => events.push(e),
+      });
+      // Both runs finished and were judged: a leftover network stopped nothing.
+      expect(outcome.runs.map((r) => r.verdict.status)).toEqual(["pass", "pass"]);
+      const store = new RunStore(loaded.paths.outDir);
+      expect(store.read(outcome.runs[0]?.runId ?? "").meta.endedAt).toBeDefined();
+      const warnings = events.filter((e) => e.type === "warning");
+      expect(warnings).toHaveLength(2);
+      expect(warnings[0]).toMatchObject({
+        runId: outcome.runs[0]?.runId,
+        message: expect.stringMatching(/^could not remove shakedown-.*-internal\./),
+      });
+    } finally {
+      const networks = execFileSync(
+        "docker",
+        ["network", "ls", "-q", "--filter", `label=${LABEL}=${LABEL_VALUE}`],
+        { encoding: "utf8" },
+      ).trim();
+      if (networks !== "") execFileSync("docker", ["network", "rm", ...networks.split("\n")]);
+    }
     expect(leftovers()).toBe("");
   }, 300_000);
 

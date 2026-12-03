@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { HttpMethodSchema, TextPreviewSchema, TimestampSchema } from "./common.js";
+import { RecordedHttpMethodSchema, TextPreviewSchema, TimestampSchema } from "./common.js";
 
 const HeadersSchema = z.record(z.string(), z.string());
 
@@ -17,7 +17,7 @@ export const HttpExchangeSchema = z.object({
   /** `llm`: the agent's model provider. `target`: the product under test. */
   category: z.enum(["llm", "target", "other"]),
   request: z.object({
-    method: HttpMethodSchema,
+    method: RecordedHttpMethodSchema,
     url: z.string().min(1),
     host: z.string().min(1),
     headers: HeadersSchema,
