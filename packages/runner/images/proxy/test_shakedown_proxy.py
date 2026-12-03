@@ -5,6 +5,7 @@ suite (proxy-image.test.ts); run alone with:
     docker run --rm --entrypoint python3 -v "$PWD:/tests:ro" <image> /tests/test_shakedown_proxy.py
 """
 
+import asyncio
 import importlib.util
 import json
 import os
@@ -205,6 +206,35 @@ class FailsClosed(unittest.TestCase):
         bad = dict(CONFIG, secrets=[{"name": "K", "placeholder": "same", "value": "same", "hosts": ["a.b"]}])
         with self.assertRaises(ValueError):
             sp.ShakedownProxy(bad)
+
+
+class Readiness(unittest.TestCase):
+    """READY_LINE must mean "the CA can be copied and the port accepts
+    connections", whatever order mitmproxy runs its hooks in."""
+
+    def test_a_certificate_counts_only_once_written_in_full(self):
+        path = os.path.join(WORK, "ca-cert.pem")
+        self.assertFalse(sp._complete_pem(path))  # not there yet
+        with open(path, "w") as f:
+            f.write("")
+        self.assertFalse(sp._complete_pem(path))  # created, nothing written
+        with open(path, "w") as f:
+            f.write("-----BEGIN CERTIFICATE-----\nMIIB")
+        self.assertFalse(sp._complete_pem(path))  # half written
+        with open(path, "w") as f:
+            f.write("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+        self.assertTrue(sp._complete_pem(path))
+
+    def test_a_port_counts_only_once_something_listens(self):
+        async def check():
+            server = await asyncio.start_server(lambda r, w: w.close(), "127.0.0.1", 0)
+            port = server.sockets[0].getsockname()[1]
+            self.assertTrue(await sp._accepts_connections(port))
+            server.close()
+            await server.wait_closed()
+            self.assertFalse(await sp._accepts_connections(port))
+
+        asyncio.run(check())
 
 
 if __name__ == "__main__":

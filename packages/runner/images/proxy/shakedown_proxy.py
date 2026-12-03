@@ -17,17 +17,37 @@ mitmdump exits: the proxy fails closed rather than running open.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
 from datetime import datetime, timezone
 from typing import Any
 
-from mitmproxy import http, tcp
+from mitmproxy import ctx, http, tcp
 
 CONFIG_PATH = os.environ.get("SHAKEDOWN_PROXY_CONFIG", "/config/proxy.json")
 READY_LINE = "shakedown-proxy: ready"
 DEFAULT_PORTS = (80, 443)
+
+
+def _complete_pem(path: str) -> bool:
+    """True once the certificate file exists and has been written in full."""
+    try:
+        with open(path, encoding="ascii") as f:
+            return f.read().rstrip().endswith("-----END CERTIFICATE-----")
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+async def _accepts_connections(port: int) -> bool:
+    try:
+        _, writer = await asyncio.open_connection("127.0.0.1", port)
+    except OSError:
+        return False
+    writer.close()
+    await writer.wait_closed()
+    return True
 
 
 class Secret:
@@ -62,7 +82,20 @@ class ShakedownProxy:
     # ── mitmproxy hooks ────────────────────────────────────────────────────
 
     def running(self) -> None:
-        # The runner waits for this line before starting the sandbox.
+        # The runner waits for READY_LINE, then copies the CA out and starts
+        # the sandbox. Printing it right here would be too early: mitmproxy
+        # runs `running` hooks in addon order, and script addons like this one
+        # come before TlsConfig, which creates the CA in *its* `running`, and
+        # before the listener is necessarily up. So announce from a task,
+        # once both can actually be observed. (Keep a reference: asyncio holds
+        # tasks only weakly.)
+        self._ready_task = asyncio.get_running_loop().create_task(self._announce_when_ready())
+
+    async def _announce_when_ready(self) -> None:
+        ca_cert = os.path.join(os.path.expanduser(ctx.options.confdir), "mitmproxy-ca-cert.pem")
+        port = ctx.options.listen_port or 8080
+        while not (_complete_pem(ca_cert) and await _accepts_connections(port)):
+            await asyncio.sleep(0.05)
         print(READY_LINE, flush=True)
 
     def http_connect(self, flow: http.HTTPFlow) -> None:
