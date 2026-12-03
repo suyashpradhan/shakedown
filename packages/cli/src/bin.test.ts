@@ -8,8 +8,10 @@ import { describe, expect, it } from "vitest";
 // workspace packages, and the real process exit code.
 // `pnpm test` builds first, so dist/ is always current.
 const bin = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
+// spawnSync blocks the event loop, so Vitest's own timeout can't interrupt it.
+// The explicit timeout kills a hung child instead of hanging the whole run.
 const shakedown = (...args: string[]) =>
-  spawnSync(process.execPath, [bin, ...args], { encoding: "utf8" });
+  spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", timeout: 10_000 });
 
 describe("shakedown binary", () => {
   it("--version prints the version and exits 0", () => {
