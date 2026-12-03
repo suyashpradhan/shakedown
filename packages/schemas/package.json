@@ -1,0 +1,28 @@
+{
+  "name": "@shakedown-dev/schemas",
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/suyashpradhan/shakedown.git"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "description": "Versioned zod schemas and types for Shakedown tasks, runs, trajectories and reports. Browser-safe.",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "!**/*.test.*"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

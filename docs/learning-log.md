@@ -1,0 +1,644 @@
+# Learning log
+
+One entry per build step. Each entry covers: what we built, why it exists, how it works, how to test it by hand, what could break, and one interview question with a model answer.
+
+Decisions referenced here are in [`docs/decisions/`](decisions/).
+
+---
+
+## Step 0.1: Workspace root
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+**ADRs:** [0001](decisions/0001-record-architecture-decisions.md), [0002](decisions/0002-pnpm-workspaces-monorepo.md), [0003](decisions/0003-typescript-7-strict-esm.md)
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `package.json` | Private workspace root. Pins pnpm (`packageManager`) and Node (`engines`). Holds root dev tools: `typescript@7.0.2`, `@types/node@22.20.7` |
+| `pnpm-workspace.yaml` | Declares that every folder in `packages/*` is a workspace package |
+| `pnpm-lock.yaml` | Exact resolved versions of every dependency, so installs are reproducible |
+| `tsconfig.base.json` | Shared compiler settings every package extends |
+| `.nvmrc` | Tells nvm/fnm/volta-style tools to use Node 22 |
+| `.gitignore` | Keeps `node_modules`, build output, `.env*` files and `.shakedown/` run data out of git |
+
+No packages exist yet. They arrive in step 0.3.
+
+### Why it exists
+
+Shakedown is four packages (`core`, `runner`, `cli`, `dashboard`) that share one set of schemas. A workspace lets them import each other's source directly while each still keeps its own `package.json`, dependencies and npm identity. The root is the one place that fixes tool versions for everyone: the same Node major, the same pnpm, the same TypeScript. "Works on my machine" then means the same thing on every machine and in CI.
+
+### How it works
+
+**pnpm workspaces.** pnpm reads `pnpm-workspace.yaml` and treats each matching folder as a package. When one package depends on another with `"@shakedown-dev/core": "workspace:*"`, pnpm symlinks the local folder instead of downloading from npm. At publish time, `workspace:*` is rewritten to the real version number.
+
+**Why pnpm instead of npm workspaces.** npm hoists all dependencies into the root `node_modules`. So `packages/cli` could `import "zod"` even if only `core` declares zod. That works locally and then breaks for users after publish. pnpm puts each package's dependencies in its own folder, `node_modules/.pnpm/<name>@<version>/`, and symlinks only *declared* dependencies into that package. Undeclared imports fail immediately on your machine.
+
+**Pinning versions.** `packageManager: "pnpm@12.22.0"` is read by corepack and by pnpm itself. If you run a different pnpm, it switches to 12.22.0 automatically. `engines.node` documents the minimum Node. We chose 22.13 because that's where `util.styleText` respects `NO_COLOR` and non-TTY output, which lets us skip a color library later. I checked this on this machine: output is plain when piped or when `NO_COLOR=1`, and colored with `FORCE_COLOR=1`.
+
+**TypeScript settings that matter most:**
+
+- `module` / `moduleResolution: NodeNext` makes TypeScript resolve imports exactly as Node does at runtime. Consequence: in `.ts` files you write `import { x } from "./x.js"` with a `.js` extension. TypeScript doesn't rewrite paths, and Node needs the extension of the file that will exist after compilation.
+- `noUncheckedIndexedAccess` makes `xs[0]` have type `T | undefined`. Most of Shakedown processes untrusted, variable-length data: agent event streams, HTTP logs, scraped docs. This flag makes us handle the empty case.
+- `verbatimModuleSyntax` means imports used only as types must be written `import type { ... }`. The compiler then never has to guess what to erase, so other tools (Vitest, Vite) can compile one file at a time and get the same result.
+- `composite` + `declaration` + `declarationMap` are needed for `tsc -b` (project references, step 0.3). They also let your editor jump from `cli` code straight into `core`'s `.ts` source instead of a `.d.ts` file.
+
+**The corepack detour.** The usual way to get the right pnpm is `corepack enable`. On this machine, corepack 0.29.4 refused to download pnpm: npm rotated the keys it signs packages with, and that corepack version only knows the old key. The fix that keeps security on is to update corepack or install pnpm directly. Turning signature checks off would "work" but removes a supply-chain check, so we don't do that. For this step I ran the pinned pnpm through `npx pnpm@12.22.0`, which changes nothing global.
+
+### How to test it manually
+
+```bash
+npm install -g pnpm
+```
+
+```bash
+pnpm --version
+```
+
+That should print `12.22.0`. pnpm switches to the pinned version even if a newer one is installed globally.
+
+```bash
+pnpm install
+```
+
+That should print `Already up to date` (or install 4 packages on a fresh clone).
+
+```bash
+pnpm exec tsc --version
+```
+
+That should print `Version 7.0.2`.
+
+To see `noUncheckedIndexedAccess` do its job, create any `.ts` file in a project that extends `tsconfig.base.json` containing `const s: string = ["a"][0];`. Then `tsc -b` reports `Type 'string | undefined' is not assignable to type 'string'`. I verified this, and a clean ESM build that runs under `node`, in a throwaway project before committing.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Wrong pnpm major on a contributor machine | Lockfile churn in a PR | pnpm self-switches to the pinned version by default (verified: running pnpm 12.26.0 in this repo reports 12.22.0). If someone has turned that off, use the pinned version |
+| Node < 22.13 | Later: colors ignore `NO_COLOR`; `engines` warning at install | Use `.nvmrc` |
+| A tool needs the TypeScript JS compiler API and doesn't support TS 7 | That tool crashes or refuses to run | See ADR 0003: alias `typescript@6` for that tool, or supersede the ADR |
+| Missing `.js` extension in a relative import | `tsc` error `TS2835: Relative import paths need explicit file extensions` | Add `.js` |
+| A `.env` gets committed | — | `.gitignore` blocks `.env` and `.env.*`; only `.env.example` is allowed |
+
+### Interview question
+
+**Q: Why pnpm instead of npm or Yarn workspaces for a TypeScript monorepo that publishes to npm?**
+
+**Model answer:** The deciding factor is dependency strictness. npm and classic Yarn hoist everything into a shared root `node_modules`, so a package can import something it never declared. That's a "phantom dependency". It passes local tests and breaks for users once the package is installed on its own from npm. pnpm keeps each package's dependencies in a content-addressed store and symlinks only what that package declares, so those bugs show up on my machine instead of in a user's bug report. Two side benefits: installs are fast, and disk use is low because identical files are stored once and hard-linked. The `workspace:*` protocol links local packages during development, and pnpm rewrites it to real versions on publish. I'd add Turborepo only when build orchestration across many packages gets slow, which isn't the case with four.
+
+---
+
+## Step 0.2: Biome (lint + format)
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+**ADR:** [0004](decisions/0004-biome-lint-and-format.md)
+
+### What we built
+
+- `biome.json`: formatter, linter and import sorting for the whole repo.
+- Root scripts: `pnpm check` (read-only, what CI enforces), `pnpm check:fix`, `pnpm lint`, `pnpm format`.
+- Dev dependency: `@biomejs/biome@2.6.8`, pinned exactly.
+
+### Why it exists
+
+The engineering rules for this project include "TypeScript strict, no `any`". The compiler enforces strictness, but it doesn't forbid `any` or `x!`, and it doesn't care about import style or formatting. A linter turns those rules from intentions into failing checks. A formatter removes style debates and noise from code review: every diff shows only real changes.
+
+### How it works
+
+**One binary, three jobs.** `biome check` runs the formatter (would this file be printed differently?), the linter (does code break a rule?) and "assist" actions (are imports sorted?). It parses each file once and runs everything on the same syntax tree. That's why it checks the repo in a few milliseconds, where ESLint + Prettier would parse each file twice in JavaScript.
+
+**Presets plus overrides.** `"preset": "recommended"` turns on Biome's curated rules at their default severity. We then raise a few to `error`, because a warning that doesn't fail CI is a warning people learn to ignore:
+
+- `noExplicitAny`: `any` turns off type checking for everything it touches.
+- `noNonNullAssertion`: `xs[0]!` tells the compiler "trust me", which undoes `noUncheckedIndexedAccess`. Handle the `undefined` case instead (`xs[0] ?? fallback`, or a guard that throws a typed error).
+- `useImportType`: type-only imports must be written `import type`, which `verbatimModuleSyntax` requires anyway. Biome can auto-fix this.
+- `useNodejsImportProtocol`: `node:fs` instead of `fs`. The prefix guarantees the built-in module, never an npm package that happens to share the name.
+- `noFloatingPromises`: flags a promise that nobody awaits, returns or catches. In Shakedown, a forgotten `await container.remove()` means leaked containers on the user's machine.
+
+**What the floating-promise rule can't see.** TypeScript itself doesn't check for un-awaited promises. Biome does it with its own, newer type inference, and that inference doesn't read library type definitions in `node_modules`. I tested it: it flags an un-awaited call to our own `async function` and to `Promise.resolve()`, but not to `readFile()` from `node:fs/promises`. So it covers our own code, not dockerode or Node built-ins. Tests and review cover the rest (ADR 0004).
+
+**Two config choices that avoid future noise:**
+
+- **2-space indent instead of Biome's default tabs.** pnpm rewrites `package.json` with 2 spaces every time we add a dependency. With tabs, every `pnpm add` would produce a formatting diff, and `pnpm check` would fail until someone ran the formatter.
+- **Markdown formatting off.** Biome 2.6 formats Markdown and pads table columns to equal width. In docs full of tables, changing one cell would re-pad every row, and the review diff would hide the actual change.
+
+### How to test it manually
+
+```bash
+pnpm check
+```
+
+That should end with `No fixes applied.` and no errors. To see the rules fire, create a scratch file in the repo root:
+
+```ts
+import fs from "fs";
+export const f = (x: any, xs: string[]) => xs[0]!;
+```
+
+Run `pnpm check` again. You should see `useNodejsImportProtocol`, `noExplicitAny`, `noNonNullAssertion` and an unused-parameter error. Delete the file afterwards. `pnpm check:fix` repairs the auto-fixable ones; it won't touch `any` or `!`, because those need a human decision.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Someone adds a dependency and the formatter disagrees with pnpm's output | `pnpm check` fails on `package.json` | Shouldn't happen with 2 spaces. If it does, run `pnpm check:fix` |
+| An un-awaited library promise slips through | A leak or an unhandled rejection at runtime, not at lint time | Integration tests on cleanup; review; see ADR 0004 |
+| A Biome upgrade changes a `nursery` rule | New errors after upgrading | Upgrade deliberately (pinned version) and read the changelog |
+| Editor formats differently from CI | Changes appear on save that CI rejects | Install the Biome editor extension; it reads the same `biome.json` |
+
+### Interview question
+
+**Q: You chose Biome over ESLint + Prettier. What did you give up, and how did you compensate?**
+
+**Model answer:** I gave up rule breadth, mainly type-aware rules. typescript-eslint uses the real TypeScript type checker, so its `no-floating-promises` sees the return types of every library. Biome uses its own lighter inference, and I verified that its rule misses promises from `node_modules` types like `fs/promises`. In return I got one tool, one config, and checks that run in milliseconds. It also avoids depending on the TypeScript JS API, which matters because we're on the native TypeScript 7 compiler. I compensated where the gap hurts most: resource cleanup has integration tests that assert no Docker containers remain after normal exit, errors and Ctrl+C. And if a real bug slips through, I can add typescript-eslint for that single rule without giving up Biome for everything else.
+
+---
+
+## Step 0.3: Package skeletons and the build graph
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+**ADRs:** [0005](decisions/0005-package-layout-and-dependency-direction.md), [0006](decisions/0006-build-with-tsc-project-references.md)
+
+### What we built
+
+Five packages under `packages/`:
+
+| Package | Contains today | Why this one thing |
+|---|---|---|
+| `schemas` | `SCHEMA_VERSION = 1` | Every artifact file will carry `schemaVersion`, so readers can detect old data |
+| `runner` | `DOCKER_LABEL_PREFIX = "dev.shakedown"` | Phase 1 labels every container and network with it, so cleanup can find leftovers |
+| `core` | `SHAKEDOWN_VERSION` (read from its own `package.json`), and re-exports `schemas` | Every run's `meta.json` records the Shakedown version |
+| `cli` | `bin.ts`, which prints `shakedown 0.0.0 (schema v1)` | Proves the `cli → core → schemas` chain loads at runtime. Replaced by commander in step 0.5 |
+| `dashboard` | `package.json` + README only | Placeholder until Phase 4; private |
+
+Plus a root `tsconfig.json` that references the four library packages, and the scripts `pnpm build` (`tsc -b`) and `pnpm clean`.
+
+### Why it exists
+
+The spec had four packages with schemas inside `core`. But `core` calls `runner`, and `runner`'s adapters produce `core`'s `TrajectoryStep`, so the dependencies formed a loop. The dashboard and the future hosted share pages also need the report types in a browser, without dragging in Docker code. A small `schemas` package at the bottom of the graph fixes both problems. You approved this change; ADR 0005 records it.
+
+### How it works
+
+**The dependency graph is a one-way street.**
+
+```
+schemas  ◄── runner ◄── core ◄── cli
+   ▲
+   └────────── dashboard (Phase 4)
+```
+
+Arrows point at what a package depends on. Nothing points back up. That gives a clear build order (`schemas` first, `cli` last) and makes cycles impossible.
+
+**Three separate mechanisms enforce it, and I tested each:**
+
+1. **pnpm's strict `node_modules`.** A package can only import what its own `package.json` declares. Adding `import … from "@shakedown-dev/core"` to `runner` fails with `TS2307: Cannot find module`, because pnpm never linked `core` into `runner/node_modules`.
+2. **TypeScript project references.** Each package's `tsconfig.json` lists the packages it builds on. If someone adds a reference that closes a loop, `tsc -b` refuses with `TS6202: Project references may not form a circular graph`.
+3. **`types: []` in `schemas`.** The base config gives every package Node's type definitions. `schemas` turns them off. Writing `import { readFileSync } from "node:fs"` there fails to compile, so the package stays usable in a browser.
+
+**How `tsc -b` works.** "Build mode" treats each tsconfig as a project. It reads the `references`, sorts the projects so dependencies come first, and compiles each one into its `dist/`. It also writes a `tsconfig.tsbuildinfo`: a record of the inputs and output signatures from last time. On the next build, any project whose inputs haven't changed is skipped. That's why a no-change rebuild took 0.09s.
+
+**How packages find each other.** `"@shakedown-dev/schemas": "workspace:*"` makes pnpm symlink `packages/core/node_modules/@shakedown-dev/schemas → ../../../schemas`. Node and TypeScript then read that package's `exports` field, which points at `dist/index.js` and `dist/index.d.ts`. So a package needs building before others can use it, and that's exactly what `tsc -b`'s ordering guarantees. On publish, pnpm rewrites `workspace:*` to the real version number.
+
+**Reading our own version at runtime.** `core/src/version.ts` reads `../package.json` relative to `import.meta.url` (the URL of the running file). The compiled file sits at `core/dist/version.js`, so `../package.json` is `core/package.json`, both in this repo and inside a user's `node_modules`. The parsed JSON is typed `unknown` and narrowed with checks before use, because `JSON.parse` returns `any`. Biome's `noExplicitAny` doesn't catch that implicit `any`, so we have to handle it ourselves.
+
+**Shebang.** `cli/src/bin.ts` starts with `#!/usr/bin/env node`. TypeScript copies that line to the output. When npm installs the package, it links `dist/bin.js` as the `shakedown` command, and the shebang tells the OS to run it with Node.
+
+### How to test it manually
+
+```bash
+pnpm build
+```
+
+```bash
+node packages/cli/dist/bin.js
+```
+
+That prints `shakedown 0.0.0 (schema v1)`.
+
+```bash
+pnpm clean && pnpm build
+```
+
+That's a full rebuild from nothing; it should succeed. Running `pnpm build` again right after should finish in about 0.1s.
+
+To see what npm would publish for a package:
+
+```bash
+cd packages/core && pnpm pack --dry-run
+```
+
+It lists only `dist/*`, `src/*` and `package.json`. No tsconfig, no tsbuildinfo.
+
+To see the guards fire, try each of these, then undo it:
+- add `import "node:fs";` to `packages/schemas/src/index.ts`
+- add `export * from "@shakedown-dev/core";` to `packages/runner/src/index.ts`
+
+`pnpm build` fails for both.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A dependency is added to `package.json` but not to tsconfig `references` | Works on your machine (dist already built), fails on a clean checkout or in CI with "Cannot find module" | Keep both lists in sync. CI builds from scratch |
+| Stale `tsbuildinfo` after moving files | Odd "file not found" errors, or output that doesn't update | `pnpm clean && pnpm build` |
+| Something runs before `pnpm build` (e.g. a test importing another package) | `Cannot find module '…/dist/index.js'` | Build first. Step 0.4 decides how tests handle this |
+| `package.json` is missing from the published tarball | `SHAKEDOWN_VERSION` throws at import | npm always includes `package.json`; the throw makes the failure loud instead of silent |
+
+### Interview question
+
+**Q: Your packages had a circular dependency. How did you find it, how did you break it, and how do you stop it coming back?**
+
+**Model answer:** I found it on paper before writing code: the orchestrator in `core` needed to call `runner`, and `runner`'s adapters needed to produce `TrajectoryStep`, which was defined in `core`. The usual fixes are dependency inversion (define an interface in the high-level package and inject the implementation) or extracting the shared piece into a lower package. I extracted, because there was a second consumer: the browser dashboard needed the same types without any Node code. So a `schemas` package of pure data definitions sits at the bottom, and everything depends downward. Three checks keep it that way, and I tested each: pnpm's strict `node_modules` makes an undeclared import fail; TypeScript project references reject a cyclic graph with `TS6202`; and `schemas` compiles without Node type definitions, so it can't quietly start using Node APIs.
+
+---
+
+## Step 0.4: Vitest, one real test per package
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+**ADR:** [0007](decisions/0007-testing-with-vitest.md)
+
+### What we built
+
+- `vitest.config.ts` at the root: one test **project** per package.
+- `pnpm test` (build, then run all tests once) and `pnpm test:watch`.
+- Dev dependencies: `vitest@5.1.1` and `vite@8.3.8`. Vitest 5 requires Vite to be installed alongside it; Vite was already in the stack for the dashboard.
+- Four test files, 9 tests:
+
+| Package | What the test proves |
+|---|---|
+| `schemas` | `SCHEMA_VERSION` is a positive integer, so readers can compare versions with `<` and `>` |
+| `runner` | `DOCKER_LABEL_PREFIX` follows Docker's documented label-key rules: lowercase, `[a-z0-9.-]`, no `..` or `--`, namespaced, and not in Docker's reserved `com.docker` / `io.docker` / `org.dockerproject` namespaces |
+| `core` | `SHAKEDOWN_VERSION` equals the version in `core/package.json` and is valid semver; `core` re-exports `schemas` |
+| `cli` | The **compiled** `dist/bin.js`, started as a real Node process, prints the expected version line |
+
+### Why it exists
+
+"Tests are part of done" only works if running them is a single command that can't quietly test stale code. Each test checks something later phases depend on: run artifacts are tagged with the schema version, container cleanup filters by the label prefix, `meta.json` records the Shakedown version, and the `shakedown` binary has to start at all.
+
+### How it works
+
+**Vitest runs TypeScript without compiling it first.** It's built on Vite, which strips the types from each `.ts` file as it loads it. Stripping isn't checking: a test with a type error would still run. That's why our `tsc -b` build includes test files. `pnpm test` is `tsc -b && vitest run`, so a type error anywhere stops the run before any test executes.
+
+**Why build first.** `cli`'s test imports `@shakedown-dev/core`, which resolves to `packages/core/dist/index.js` (the `exports` field, ADR 0006). If `dist/` were stale, we'd be testing yesterday's code. `tsc -b` is incremental, so building first costs about 0.1s when nothing changed. The other option was a custom `exports` condition pointing tests at `src/`. It's faster in watch mode but has more edge cases. We chose the boring option.
+
+**Projects.** The root config defines four projects, one per package, each with an explicit `include` glob. The glob is required, not just tidy. I read Vitest 5's built-in defaults in `node_modules/vitest`: the default `exclude` is only `**/node_modules/**` and `**/.git/**`. Because our tests compile into `dist/`, a default config would also run `dist/*.test.js`, and every test would run twice. Projects also label each result with its package (`|runner|` in failure output), and `pnpm test --project core` runs one package.
+
+**Keeping tests out of the published package.** Each `package.json` lists `"files": ["dist", "src", "!**/*.test.*"]`. The `!` pattern excludes test files from the npm tarball. I checked with `pnpm pack --dry-run`: no `.test.` files in `core` or `cli`.
+
+**The CLI test runs the real binary.** It uses `execFileSync(process.execPath, [bin])`. `process.execPath` is the absolute path of the Node binary running the test, so the child uses the same Node version and doesn't depend on `PATH`. This exercises what unit tests can't: the shebang, ESM resolution across workspace symlinks, and `core` reading its `package.json` from disk at runtime.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+That should end with `Test Files 4 passed (4)` and `Tests 9 passed (9)`.
+
+```bash
+pnpm test --project runner
+```
+
+That runs only the 3 `runner` tests.
+
+To see a failure, change `DOCKER_LABEL_PREFIX` in `packages/runner/src/index.ts` to `"com.docker..Shakedown"` and run `pnpm test`. Three tests fail, each named by the rule it checks. Then undo the change.
+
+To see a type error stop the run, add `const n: number = "x";` to any test file and run `pnpm test`. `tsc` fails before Vitest starts.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A new package isn't added to the `packages` list in `vitest.config.ts` | Its tests silently never run | Add it to the list. Keep the package count in mind when reviewing the summary |
+| `pnpm test:watch` across packages | A test passes or fails against old code from another package's `dist/` | Run `pnpm build`, or `pnpm exec tsc -b --watch` in a second terminal |
+| Someone deletes the `include` globs | The test count doubles (dist copies run too) | Restore the globs |
+| The CLI output format changes in step 0.5 | `cli` test fails | Expected; the test changes with the CLI |
+
+### Interview question
+
+**Q: Vitest already runs TypeScript. Why do your tests also go through `tsc`?**
+
+**Model answer:** Vitest, like most fast TypeScript tools (esbuild, Vite, Node's type stripping), only *removes* type annotations. It never *checks* them, which is what makes it fast. So a test can pass while being type-incorrect, for example by calling a function with the wrong argument shape that happens to work at runtime. In a project where tests are part of "done", that's a gap. Our tests are part of each package's `tsc -b` build, and `pnpm test` runs that build first, so type errors in source or tests fail the run. The build is incremental, so this costs about a tenth of a second when nothing changed. It also guarantees cross-package imports, which go through each package's compiled `dist/`, are never stale.
+
+---
+
+## Step 0.5: The `shakedown` command (commander)
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+**ADR:** [0008](decisions/0008-cli-parsing-and-exit-codes.md)
+
+### What we built
+
+| File | Role |
+|---|---|
+| `packages/cli/src/exit-codes.ts` | The four exit codes (0 success, 1 tasks failed, 2 usage/config error, 3 environment error) |
+| `packages/cli/src/program.ts` | `createProgram(io)` builds the command tree; `run(argv, io)` parses, runs, and **returns** an exit code |
+| `packages/cli/src/bin.ts` | Three lines: `process.exitCode = await run(process.argv)` |
+| `program.test.ts`, `bin.test.ts` | 9 CLI tests: 7 in-process, 2 that spawn the real binary |
+| root `pnpm shakedown` | `tsc -b && node packages/cli/dist/bin.js`, so it always runs fresh code |
+
+New dependency: `commander@15.1.0` in `@shakedown-dev/cli` only.
+
+Behavior:
+
+```
+shakedown               → help, exit 0
+shakedown -h / --help   → help, exit 0
+shakedown -v / --version→ 0.0.0, exit 0
+shakedown --hepl        → error: unknown option '--hepl' (Did you mean --help?), exit 2
+shakedown frobnicate    → error: unknown command 'frobnicate', exit 2
+```
+
+### Why it exists
+
+It's the front door, and the spec asks for honest output, great errors and documented exit codes. The exit codes matter beyond politeness: CI jobs and the future GitHub Action will decide pass or fail by them, so they're a contract from day one.
+
+### How it works
+
+**Commander in one paragraph.** You describe the CLI declaratively (name, description, options, later subcommands), then call `parseAsync(argv)`. Commander matches the words against that description, generates `--help` from it, prints errors such as `unknown option`, and suggests corrections for typos. By default it then calls `process.exit()` itself. We turn that off.
+
+**`exitOverride()`: why we don't let commander exit.** `process.exit()` stops Node immediately, and anything still queued for stdout can be lost when output is piped (`shakedown --json | jq`). It also makes testing impossible: a test can't call a function that kills the test runner. With `exitOverride()`, commander *throws* a `CommanderError` with an `exitCode` instead. `run()` catches it and turns it into our code: 0 stays 0 (help and version), anything else becomes 2. `bin.ts` puts the result in `process.exitCode`, and Node exits with it once all output is flushed.
+
+**Dependency injection for output.** `createProgram(io)` takes `{ stdout, stderr }` functions and passes them to commander's `configureOutput`. In production they write to the real streams; in tests they append to strings. That's why 7 of the 9 tests run as plain function calls, with no process spawning.
+
+**Why still spawn a real process in two tests.** In-process tests can't prove that the shebang works, that `@shakedown-dev/core` resolves through the workspace symlink from compiled JavaScript, or that the OS really sees exit status 2. `spawnSync(process.execPath, [bin, …])` checks exactly that.
+
+**The unknown-command fix.** With no subcommands defined, commander reports `shakedown frobnicate` as "too many arguments. Expected 0 arguments but got 1". That's accurate, but it doesn't tell the user what went wrong. The root action now sees leftover words and calls `program.error("error: unknown command 'frobnicate'")` with exit code 2. Once real subcommands exist, commander matches them before the root action runs, so this only fires for words that aren't commands.
+
+**Why the exit codes live in the CLI package, not `core`.** Exit codes only make sense for a process. A library caller of `@shakedown-dev/core` gets a typed error or a report object, not a number. When core's typed errors arrive in Phase 1, they'll carry a category, and `run()` will map categories to codes in one place.
+
+### How to test it manually
+
+```bash
+pnpm shakedown --help
+```
+
+```bash
+pnpm shakedown --hepl; echo "exit=$?"
+```
+
+That should print the suggestion `Did you mean --help?` and `exit=2`.
+
+```bash
+pnpm shakedown frobnicate; echo "exit=$?"
+```
+
+That should print `unknown command 'frobnicate'` and `exit=2`.
+
+```bash
+pnpm test --project cli
+```
+
+That should report 9 tests passing (12 after the Phase 0 review added internal-error tests).
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Someone calls `process.exit()` deep in a command | Truncated piped output, tests killed mid-run | Return an exit code or throw a typed error; only `bin.ts` touches `process` |
+| A future command leaves a timer or socket open | The process hangs after printing its result | Close handles (Docker client, servers) in `finally` blocks; Phase 1 cleanup tests catch this |
+| A commander upgrade changes its error messages | `program.test.ts` string assertions fail | Expected. Update the test, or pin the old version |
+| Exit code semantics drift | CI scripts misbehave silently | Codes live in one file; changing a meaning is a breaking change (ADR 0008) |
+
+### Interview question
+
+**Q: Why does your CLI set `process.exitCode` instead of calling `process.exit()`?**
+
+**Model answer:** `process.exit()` terminates synchronously. When stdout is a pipe, writes are asynchronous, so data still in the buffer can be dropped. That's a real bug for a tool with a `--json` mode that people pipe into `jq`. Setting `process.exitCode` lets the event loop drain and Node exit naturally with that code. The design benefit is just as big: the entry point is a function, `run(argv, io)`, that returns a number, so I can unit-test every CLI path as a function call with injected output buffers, and keep only a couple of slower tests that spawn the real binary. The trade-off is that a leaked handle (an open socket or timer) keeps the process alive, so I have to close resources properly. In a tool that manages Docker containers, I need that discipline anyway.
+
+---
+
+## Step 0.6: Changesets (versions and changelogs)
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+**ADR:** [0009](decisions/0009-versioning-with-changesets.md)
+
+### What we built
+
+- `.changeset/config.json`: the four published packages are a **fixed group** (always the same version); the private dashboard isn't versioned.
+- `.changeset/README.md`: a short explanation for contributors.
+- Scripts: `pnpm changeset` and `pnpm version-packages`.
+- Dev dependency: `@changesets/cli@3.0.3`.
+
+### Why it exists
+
+From 20 December we release often, and from v0.1.0 users rely on semver: a minor release must not break them. With four interdependent packages, doing that by hand means remembering to bump four `package.json` files, update the ranges they use for each other, and write a changelog, every time. Changesets turns that into one small file per change, written while the change is fresh, plus one command at release time.
+
+### How it works
+
+**The flow.**
+
+1. In a PR that changes behavior, run `pnpm changeset`. It asks which packages changed and how (patch/minor/major), and for a one-line summary. It writes something like `.changeset/dull-rules-build.md`:
+   ```md
+   ---
+   "@shakedown-dev/core": minor
+   ---
+
+   Add the shakedown CLI entry point
+   ```
+2. That file is committed with the code and reviewed like code. The summary is written for users, not developers.
+3. At release, `pnpm version-packages` reads every pending changeset, works out the new versions, edits `package.json` files, prepends entries to each package's `CHANGELOG.md`, and deletes the changeset files.
+
+**Fixed group.** We said all four packages move together. A `minor` change to `core` alone therefore bumps `schemas`, `runner`, `core` and `cli` to the same new version. I verified this in a scratch copy of the repo: everything went from `0.0.0` to `0.1.0`, and the dashboard stayed at `0.0.0`.
+
+**`workspace:*` at publish time.** Inside the repo, packages depend on each other with `workspace:*` ("whatever is in this repo"). That isn't a real version, so npm can't install it. When pnpm packs a package for publishing, it rewrites `workspace:*` to the exact current version. I checked the packed `core` tarball: its dependencies became `"@shakedown-dev/schemas": "0.1.0"` and `"@shakedown-dev/runner": "0.1.0"`.
+
+**Why I wrote the config by hand.** `changeset init` asks questions interactively and has no non-interactive mode, so it can't run in this environment. I wrote `config.json` from the JSON schema and defaults inside the installed `@changesets/config` package. Reading them showed two things that changed the config:
+
+- `fixed` accepts glob patterns. We still list names explicitly, so the private dashboard isn't caught by `@shakedown-dev/*`.
+- The `format: "auto"` default only knows Prettier, oxfmt and Deno, not Biome. So we set `format: false` rather than leave the behavior to detection.
+
+### How to test it manually
+
+`pnpm changeset status` won't work until `main` has its first commit. It fails with *Failed to find where HEAD diverged from "main"* because it compares your branch to `main`. After Phase 0 merges, try it in a scratch branch:
+
+```bash
+pnpm changeset --minor @shakedown-dev/core -m "Try a release"
+```
+
+```bash
+pnpm changeset status
+```
+
+That lists all four packages under `minor`.
+
+```bash
+pnpm version-packages && git diff --stat
+```
+
+That shows four `package.json` files at `0.1.0` and four new `CHANGELOG.md` files. Then throw it away:
+
+```bash
+git checkout -- . && git clean -fd packages .changeset
+```
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A PR changes behavior without a changeset | The change ships without a changelog entry or version bump | In CI after `main` exists: `changeset status --since=origin/main` fails when nothing describes the change (Phase 0.7 or 6) |
+| A new published package isn't added to `fixed` | It gets its own version line and drifts | Add it to the list. ADR 0009 says all published packages are in the group |
+| Someone sets `commit: true` | Version commits appear without review | Keep `false` |
+| The changelog nests "Patch Changes" lines oddly | Cosmetic: the default generator indents dependency bumps one level too deep | Acceptable now; revisit with the GitHub generator in Phase 6 |
+
+### Interview question
+
+**Q: Why Changesets instead of generating releases from conventional commit messages?**
+
+**Model answer:** Commit messages are written for developers at the moment of committing. A release note is written for users, about the effect of a change. With conventional-commit tools (semantic-release, release-please), the changelog is literally the list of commit subjects, and the version bump depends on getting a prefix exactly right on every commit. Changesets separates the two. A small file in the PR states which packages change, the semver impact, and a user-facing summary. It goes through code review with the code, and the release step applies all pending changesets at once. In a monorepo it also handles internal dependency ranges and lets me declare a fixed group, so all my published packages share one version, which keeps compatibility simple for users. We still use conventional commits for history; the two do different jobs.
+
+---
+
+## Step 0.7: Continuous integration (GitHub Actions)
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+**ADR:** [0010](decisions/0010-continuous-integration.md)
+
+### What we built
+
+`.github/workflows/ci.yml`: on every pull request and every push to `main`, on Ubuntu 24.04 with Node 22.13.0 and Node 24 in parallel:
+
+1. check out the code
+2. install pnpm (the version in `packageManager`) and restore its cache
+3. install Node
+4. `pnpm install --frozen-lockfile`
+5. `biome ci --reporter=github .`
+6. `pnpm build`
+7. `pnpm test`
+
+### Why it exists
+
+Your laptop isn't a fair judge. It has a `dist/` folder from yesterday, packages installed by hand, and environment variables you forgot about. CI starts from nothing on every run, so it catches what "works on my machine" hides: a missing tsconfig reference, a dependency used but not declared, a lockfile out of sync with `package.json`. Since every PR is reviewed before merge, a green check means the reviewer can focus on design instead of re-running everything.
+
+### How it works
+
+**Triggers.** `pull_request` runs CI for every PR, on the merge of the PR into its target, so you see whether it will still work after merging. `push` to `main` runs it again on what actually landed.
+
+**The matrix.** `strategy.matrix.node: ["22.13.0", "24"]` makes GitHub start two copies of the job, one per Node version. 22.13.0 is the oldest version we claim to support in `engines`; testing it catches accidental use of newer Node APIs. `fail-fast: false` lets both finish, so you see whether a failure is version-specific.
+
+**`--frozen-lockfile`.** Normally `pnpm install` updates the lockfile if `package.json` asks for something new. In CI that would hide a mistake, a forgotten lockfile update, by quietly fixing it on the runner. Frozen mode fails instead.
+
+**Pinning actions to SHAs: the supply-chain idea.** `uses: actions/checkout@v7` runs whatever code the `v7` tag points to *today*. Tags can be moved, and if an action's repo is compromised, an attacker can point a tag at malicious code. Every workflow using the tag then runs it with access to that repository. A commit SHA can't be moved. So each `uses:` line names a full 40-character SHA, with the human-readable version in a comment:
+
+```yaml
+uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+```
+
+I looked up each SHA with `gh api repos/<owner>/<repo>/commits/<tag>` and read each action's `action.yml` at that tag, rather than relying on memory, because all three actions released new major versions in 2026.
+
+**Least privilege.** Every job gets an automatic `GITHUB_TOKEN`. `permissions: contents: read` limits it to reading the repo. `persist-credentials: false` stops `actions/checkout` from writing that token into `.git/config`, where any later step (including a compromised dependency's install script) could read it.
+
+**Concurrency.** If you push three commits to a PR in a minute, only the newest run matters. `concurrency.group: ci-<ref>` with `cancel-in-progress` true for PRs stops the older runs. On `main` it's false, so every merged commit keeps a complete result.
+
+### How to test it manually
+
+I checked two things before committing:
+
+1. The YAML parses, and the steps are in the intended order (Ruby's built-in YAML parser).
+2. The exact CI commands pass on a **fresh clone** of the branch: frozen install, `biome ci`, build, and all 17 tests.
+
+The real test needs GitHub. Push the branch and open a PR:
+
+```bash
+git push -u origin chore/phase-0-scaffold
+```
+
+On the PR's **Checks** tab you should see two jobs, `Lint, build, test (Node 22.13.0)` and `Lint, build, test (Node 24)`, both green, in under two minutes.
+
+To see CI catch a lint error, push a commit that adds `const x: any = 1;` to any `.ts` file. The Biome step fails, and an annotation appears on that line in the PR's **Files changed** tab.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Lockfile not committed after adding a dependency | `ERR_PNPM_OUTDATED_LOCKFILE` in the install step | Run `pnpm install` locally and commit `pnpm-lock.yaml` |
+| Code uses an API newer than Node 22.13 | Only the 22.13.0 job fails | Use an older API, or raise `engines` (a decision, with an ADR) |
+| A pinned action is deprecated (e.g. its Node runtime is retired) | Warnings, then failures, in the Actions log | Bump the SHA and comment deliberately |
+| Cache corruption | Odd install failures that disappear on re-run | Re-run without cache, or clear caches in the repo's Actions settings |
+| A job hangs (later: a Docker test that never exits) | Job killed at 15 minutes | Investigate; don't raise the timeout to hide it |
+
+### Interview question
+
+**Q: Why pin GitHub Actions to commit SHAs instead of version tags?**
+
+**Model answer:** A tag like `v7` is a mutable pointer. The action's maintainer, or an attacker who compromises their account, can move it to different code, and every workflow referencing the tag runs that code on its next run, with whatever token permissions the job has. That's happened in real supply-chain incidents where popular actions were retagged to steal CI secrets. A full commit SHA is content-addressed and can't change, so what I reviewed is what runs. The cost is that upgrades are manual, so I keep the version in a comment next to the SHA and let Dependabot or Renovate propose bumps. Pinning goes together with least privilege: `permissions: contents: read` and not persisting the checkout token. Even a bad action then gets a token that can only read a public repo.
+
+---
+
+## Step 0.8: Docs skeleton, README, LICENSE
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+**ADR:** [0011](decisions/0011-license-apache-2.md)
+
+### What we built
+
+| File | Content |
+|---|---|
+| `LICENSE` | The exact Apache-2.0 text, byte for byte |
+| `README.md` | The problem, how Shakedown will work, the name, the roadmap with current state, dev commands, repo layout |
+| `docs/architecture.md` | System diagram, package graph, components with their phase, planned data model, planned run lifecycle, engineering choices, each linked to its ADR |
+| `docs/cli.md` | Current options and errors, the exit-code contract, output conventions, planned commands |
+| `docs/report-format.md` | Draft: `schemaVersion` rules, the planned `.shakedown/` layout, the report bundle and redaction |
+| `"license": "Apache-2.0"` | Added to the root `package.json` (packages already had it) |
+
+### Why it exists
+
+These are the documents you'll point people to: a reviewer, an interviewer, a contributor in January. Each has one job. The README sells and orients, `architecture.md` explains the current shape, `cli.md` is the contract scripts rely on, and `report-format.md` is the contract the dashboard and the hosted share pages rely on. Writing them now, with "planned" marked clearly, means each later step updates a page instead of writing one from memory under deadline.
+
+### How it works
+
+**Separate what exists from what's planned.** Every doc states its status. The architecture components table has a phase column. `cli.md` lists a command under *Available* only once it works. `report-format.md` is marked *draft* until v0.1.0. A reader should never mistake design for code.
+
+**No unverified claims in the README.** The project brief cites figures (agent share of docs traffic, specific vendor results). They're left out until we can link a primary source. A README that states numbers nobody can check undermines a tool whose whole pitch is evidence.
+
+**The LICENSE file, and why its exact bytes matter.** GitHub and npm detect the license by comparing the file with known texts. An edited copy can be shown as "Other", and some companies' legal checks reject that. Every Apache-2.0 copy inside `node_modules` turned out to be modified: different indentation, `{}` instead of `[]` in the appendix, or the project's own copyright inserted. So I rebuilt the canonical file from the closest copy (`detect-libc`'s), restored the standard appendix, and compared its SHA-256 with the published hash of apache.org's `LICENSE-2.0.txt`, `cfc7749b…3d30`. It matched, so the file is exact and nothing had to be downloaded. You can re-check it any time:
+
+```bash
+shasum -a 256 LICENSE
+```
+
+**Why the appendix keeps `[yyyy] [name of copyright owner]`.** That appendix is instructions for applying the license to *source files*. It isn't where our copyright goes. The canonical `LICENSE` file is left untouched, which is what license detection expects.
+
+### How to test it manually
+
+- Open `README.md` and `docs/architecture.md` in GitHub's preview (after pushing) or your editor's Markdown preview. The tables and diagrams should render.
+- Run `shasum -a 256 LICENSE`. It should print `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`.
+- Every relative link in the docs resolves to a file in the repo. I checked all links in all Markdown files with a small script before committing.
+- After pushing, the GitHub repo sidebar should show **Apache-2.0 license**.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Docs drift from code | A command in `cli.md` behaves differently | Each step updates the docs it touches; the step checklist includes it |
+| A link breaks after a file rename | 404 on GitHub | Re-run the link check; add it to CI if this happens more than once |
+| Someone "personalizes" `LICENSE` | GitHub shows "Other" instead of Apache-2.0 | Restore the canonical file; the hash above verifies it |
+| README promises features that don't exist | Users try them and lose trust | The roadmap table states what's done; only "Done" phases are usable |
+
+### Interview question
+
+**Q: Why Apache-2.0 rather than MIT for an open-source developer tool?**
+
+**Model answer:** Both are permissive, so anyone can use, modify and embed the code, including commercially. That's what I want, because adoption in companies' CI pipelines is the goal. Apache-2.0 adds two things MIT lacks. First, an explicit patent license from every contributor, so a user can't later be sued by a contributor over patents covering what that contributor submitted. Second, a retaliation clause: anyone who brings a patent claim over the work loses their license. Larger companies' legal teams often prefer that clarity, which lowers friction to adopting the tool. The costs are small: a longer text, keeping a NOTICE file if we add one, and marking modified files. The hosted part of the product lives in a separate private repo, so the permissive license on the open-source core doesn't give that away.
+
+---
+
+## Phase 0 review
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+
+Before opening the Phase 0 PR, I re-read every tracked file looking for bugs and risks. Fixed:
+
+| Finding | Why it mattered | Fix |
+|---|---|---|
+| An unexpected crash exited with code **1** | Node's default for an uncaught error is 1, which our contract reserves for "tasks failed". CI would read a Shakedown bug as *your docs failed* | New exit code **70** (`InternalError`, BSD `EX_SOFTWARE`). `bin.ts` catches anything `run()` throws, prints "this is a bug in Shakedown" with the stack and the issues link, and exits 70. Verified by injecting a throw, building and running: exit 70 |
+| `spawnSync` in `bin.test.ts` had no timeout | `spawnSync` blocks the event loop, so Vitest's test timeout can't fire. A hung binary would hang the whole run and CI until the 15-minute job limit | `timeout: 10_000` kills the child |
+| `vitest.config.ts` listed packages by hand | A new package's tests would silently never run | Projects are discovered from `packages/*/src` |
+| Learning log said 8 CLI tests | There were 9 (7 in-process, 2 spawned) | Corrected |
+
+Checked and fine: a fresh clone installs with no warnings and no blocked build scripts; every relative doc link resolves; `LICENSE` matches the canonical hash.
+
+**Lesson:** exit codes are part of an API, and so is what happens when *nothing* handles an error. Decide the crash behavior explicitly; the runtime's default may collide with a meaning you've already assigned.
+
+Tests: 20 passing (5 files).
