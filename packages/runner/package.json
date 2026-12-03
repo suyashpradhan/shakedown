@@ -20,7 +20,9 @@
   "files": [
     "dist",
     "src",
-    "!**/*.test.*"
+    "images",
+    "!**/*.test.*",
+    "!images/**/test_*"
   ],
   "dependencies": {
     "@shakedown-dev/schemas": "workspace:*",

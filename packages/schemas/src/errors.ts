@@ -23,6 +23,7 @@ export const ERROR_CODES = {
   MISSING_SECRET: "environment",
   LIVE_KEY_REFUSED: "environment",
   DOCKER_UNAVAILABLE: "environment",
+  IMAGE_BUILD_FAILED: "environment",
   INTERNAL: "internal",
 } as const satisfies Record<string, ErrorCategory>;
 

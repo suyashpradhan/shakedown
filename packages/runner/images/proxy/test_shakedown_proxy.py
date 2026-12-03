@@ -1,0 +1,211 @@
+"""Unit tests for shakedown_proxy.py, run inside the proxy image so they use
+the exact mitmproxy version the proxy runs. Started from runner's Vitest
+suite (proxy-image.test.ts); run alone with:
+
+    docker run --rm --entrypoint python3 -v "$PWD:/tests:ro" <image> /tests/test_shakedown_proxy.py
+"""
+
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+from mitmproxy import http
+from mitmproxy.flow import Error
+from mitmproxy.test import tflow
+
+REAL = "sk_test_REALVALUE0123456789"
+PLACEHOLDER = "sk_test_shakedown_placeholder_0001"
+WORK = tempfile.mkdtemp()
+RECORDS = os.path.join(WORK, "http.jsonl")
+CONFIG = {
+    "allow": [
+        {"host": "api.stripe.com", "category": "target"},
+        {"host": "docs.stripe.com", "category": "target"},
+        {"host": "openrouter.ai", "category": "llm"},
+        {"host": "localhost", "ports": [8000], "category": "other"},
+    ],
+    "secrets": [
+        {"name": "STRIPE_SECRET_KEY", "placeholder": PLACEHOLDER, "value": REAL, "hosts": ["api.stripe.com"]},
+    ],
+    "bodyPreviewBytes": 32,
+    "recordPath": RECORDS,
+}
+config_path = os.path.join(WORK, "proxy.json")
+with open(config_path, "w") as f:
+    json.dump(CONFIG, f)
+os.environ["SHAKEDOWN_PROXY_CONFIG"] = config_path
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ADDON = os.environ.get("SHAKEDOWN_ADDON", os.path.join(HERE, "shakedown_proxy.py"))
+spec = importlib.util.spec_from_file_location("shakedown_proxy", ADDON)
+sp = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sp)
+proxy = sp.addons[0]
+
+
+def request_flow(host, path="/v1/charges", port=443, headers=None, content=b"", method="POST"):
+    req = http.Request.make(method, f"https://{host}:{port}{path}", content, headers or {})
+    return tflow.tflow(req=req)
+
+
+def records():
+    with open(RECORDS) as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def complete(flow, status=200, content=b"ok", headers=None):
+    proxy.request(flow)
+    if flow.response is None:
+        flow.response = http.Response.make(status, content, headers or {"Content-Type": "text/plain"})
+    proxy.response(flow)
+    return records()[-1]
+
+
+class Allowlist(unittest.TestCase):
+    def test_refuses_unknown_host_at_connect_time(self):
+        flow = tflow.tflow(req=http.Request.make("CONNECT", "https://evil.example:443/"))
+        flow.request.host, flow.request.port = "evil.example", 443
+        proxy.http_connect(flow)
+        self.assertEqual(flow.response.status_code, 403)
+        record = records()[-1]
+        self.assertEqual(record["blocked"]["rule"], "allowlist")
+        self.assertIn("evil.example is not in the allowlist", record["blocked"]["reason"])
+        self.assertEqual(record["request"]["method"], "CONNECT")
+
+    def test_allows_known_host_on_default_ports(self):
+        flow = tflow.tflow(req=http.Request.make("CONNECT", "https://api.stripe.com:443/"))
+        flow.request.host, flow.request.port = "api.stripe.com", 443
+        proxy.http_connect(flow)
+        self.assertIsNone(flow.response)
+
+    def test_refuses_known_host_on_other_port(self):
+        flow = request_flow("api.stripe.com", port=22)
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
+        self.assertIn("port 22 is not allowed", records()[-1]["blocked"]["reason"])
+
+    def test_refuses_host_header_pointing_elsewhere(self):
+        flow = request_flow("api.stripe.com")
+        # Set after construction: Request.make rewrites Host from the URL.
+        flow.request.headers["Host"] = "evil.example"
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
+
+    def test_host_matching_ignores_case(self):
+        flow = request_flow("API.Stripe.COM")
+        proxy.request(flow)
+        self.assertIsNone(flow.response)
+
+    def test_kills_raw_tcp(self):
+        flow = tflow.ttcpflow()
+        proxy.tcp_start(flow)
+        self.assertEqual(flow.error.msg, "Connection killed.")
+        self.assertEqual(records()[-1]["blocked"]["rule"], "non-http")
+
+
+class Keys(unittest.TestCase):
+    def test_swaps_placeholder_for_real_key_on_scoped_host(self):
+        flow = request_flow("api.stripe.com", headers={"Authorization": f"Bearer {PLACEHOLDER}"})
+        proxy.request(flow)
+        self.assertEqual(flow.request.headers["Authorization"], f"Bearer {REAL}")
+
+    def test_swaps_in_query_and_body_too(self):
+        flow = request_flow(
+            "api.stripe.com", path=f"/v1/x?key={PLACEHOLDER}", content=f"key={PLACEHOLDER}".encode()
+        )
+        proxy.request(flow)
+        self.assertIn(REAL, flow.request.path)
+        self.assertIn(REAL.encode(), flow.request.content)
+
+    def test_withholds_key_from_other_allowed_hosts(self):
+        flow = request_flow("docs.stripe.com", headers={"Authorization": f"Bearer {PLACEHOLDER}"})
+        record = complete(flow)
+        self.assertEqual(flow.request.headers["Authorization"], f"Bearer {PLACEHOLDER}")
+        self.assertEqual(record["secrets"], {"swapped": [], "withheld": ["STRIPE_SECRET_KEY"]})
+
+    def test_records_the_request_as_sent_by_the_agent(self):
+        flow = request_flow("api.stripe.com", headers={"Authorization": f"Bearer {PLACEHOLDER}"})
+        record = complete(flow)
+        self.assertEqual(record["request"]["headers"]["Authorization"], f"Bearer {PLACEHOLDER}")
+        self.assertEqual(record["secrets"], {"swapped": ["STRIPE_SECRET_KEY"], "withheld": []})
+
+    def test_hides_a_real_key_echoed_in_the_response(self):
+        flow = request_flow("api.stripe.com", headers={"Authorization": f"Bearer {PLACEHOLDER}"})
+        record = complete(flow, content=f'{{"echo":"{REAL}"}}'.encode(), headers={"X-Key": REAL})
+        self.assertNotIn(REAL.encode(), flow.response.content)
+        self.assertEqual(flow.response.headers["X-Key"], PLACEHOLDER)
+        self.assertNotIn(REAL, json.dumps(record))
+
+    def test_puts_placeholders_back_in_the_request_after_forwarding(self):
+        flow = request_flow("api.stripe.com", headers={"Authorization": f"Bearer {PLACEHOLDER}"})
+        complete(flow)
+        self.assertEqual(flow.request.headers["Authorization"], f"Bearer {PLACEHOLDER}")
+
+    def test_last_line_of_defense_redacts_whatever_reaches_the_writer(self):
+        # The layers above keep real values out of records; this one catches
+        # anything they miss, e.g. a value that arrived by some other path.
+        proxy._write({"id": "x", "note": f"leaked {REAL}"})
+        self.assertEqual(records()[-1]["note"], f"leaked {PLACEHOLDER}")
+
+    def test_no_real_key_anywhere_in_the_recording(self):
+        with open(RECORDS) as f:
+            self.assertNotIn(REAL, f.read())
+
+
+class Recording(unittest.TestCase):
+    def test_record_shape(self):
+        flow = request_flow("openrouter.ai", path="/api/v1/chat", content=b'{"model":"x"}',
+                            headers={"Content-Type": "application/json"})
+        record = complete(flow, status=201, content=b'{"id":"gen-1"}', headers={"Content-Type": "application/json"})
+        self.assertEqual(record["category"], "llm")
+        self.assertEqual(record["request"]["method"], "POST")
+        self.assertEqual(record["request"]["url"], "https://openrouter.ai/api/v1/chat")
+        self.assertEqual(record["request"]["body"]["text"], '{"model":"x"}')
+        self.assertEqual(record["response"]["status"], 201)
+        self.assertTrue(record["startedAt"].endswith("Z"))
+        self.assertIsInstance(record["durationMs"], int)
+
+    def test_truncates_large_bodies_and_keeps_the_real_size(self):
+        flow = request_flow("openrouter.ai", content=b"a" * 100)
+        body = complete(flow)["request"]["body"]
+        self.assertEqual((len(body["text"]), body["totalBytes"], body["truncated"]), (32, 100, True))
+
+    def test_cuts_multibyte_text_cleanly(self):
+        flow = request_flow("openrouter.ai", content=("é" * 40).encode())
+        self.assertEqual(complete(flow)["request"]["body"]["text"], "é" * 16)
+
+    def test_describes_binary_bodies_instead_of_dumping_them(self):
+        # The first 32 bytes are valid UTF-8 control characters: judge the whole body.
+        flow = request_flow("openrouter.ai", content=bytes(range(256)))
+        self.assertEqual(complete(flow)["request"]["body"]["text"], "<256 bytes of binary data>")
+
+    def test_treats_nul_bytes_as_binary(self):
+        flow = request_flow("openrouter.ai", content=b"PK\x00\x00zip")
+        self.assertEqual(complete(flow)["request"]["body"]["text"], "<7 bytes of binary data>")
+
+    def test_records_upstream_errors(self):
+        flow = request_flow("openrouter.ai")
+        proxy.request(flow)
+        flow.error = Error("connection refused")
+        proxy.error(flow)
+        record = records()[-1]
+        self.assertEqual(record["error"], "connection refused")
+        self.assertNotIn("response", record)
+
+
+class FailsClosed(unittest.TestCase):
+    def test_refuses_to_load_without_config(self):
+        with self.assertRaises(FileNotFoundError):
+            sp.ShakedownProxy.from_file(os.path.join(WORK, "missing.json"))
+
+    def test_refuses_a_placeholder_equal_to_the_value(self):
+        bad = dict(CONFIG, secrets=[{"name": "K", "placeholder": "same", "value": "same", "hosts": ["a.b"]}])
+        with self.assertRaises(ValueError):
+            sp.ShakedownProxy(bad)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

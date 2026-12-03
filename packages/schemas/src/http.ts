@@ -35,5 +35,11 @@ export const HttpExchangeSchema = z.object({
   blocked: z.object({ rule: z.string().min(1), reason: z.string().min(1) }).optional(),
   /** Transport-level failure (DNS, TLS, connection reset), if any. */
   error: z.string().optional(),
+  /**
+   * Keys whose placeholder appeared in the request, by variable name.
+   * `swapped`: the real value was sent (the host is in the key's scope).
+   * `withheld`: the placeholder was sent as-is (the host is not).
+   */
+  secrets: z.object({ swapped: z.array(z.string()), withheld: z.array(z.string()) }).optional(),
 });
 export type HttpExchange = z.infer<typeof HttpExchangeSchema>;
