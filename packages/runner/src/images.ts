@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ShakedownError } from "@shakedown-dev/schemas";
-import { type DockerCliOptions, runDocker } from "./docker.js";
+import { type DockerCliOptions, dockerVersion, runDocker } from "./docker.js";
 import { DOCKER_LABEL_PREFIX } from "./labels.js";
 
 /** A Docker image Shakedown builds from files shipped in this package. */
@@ -45,9 +45,28 @@ export function imageRef(spec: ImageSpec): string {
   return `${spec.name}:${hash.digest("hex").slice(0, 12)}`;
 }
 
+/** How the CLI says an image isn't there: Docker, and Podman's docker-compatible CLI. */
+const NO_SUCH_IMAGE = /no such image|image not known/i;
+
+/**
+ * Whether the image is present. Only "no such image" means no: any other
+ * failure (above all, an engine that isn't running) is an error, not a
+ * reason to start building.
+ *
+ * @throws ShakedownError `DOCKER_UNAVAILABLE` if the engine can't be reached
+ */
 export async function imageExists(ref: string, options: DockerCliOptions = {}): Promise<boolean> {
   const result = await runDocker(["image", "inspect", "--format", "{{.Id}}", ref], options);
-  return result.exitCode === 0;
+  if (result.exitCode === 0) return true;
+  if (NO_SUCH_IMAGE.test(result.stderr)) return false;
+  // Something else went wrong. dockerVersion explains an unreachable engine
+  // precisely (which context, and why); if the engine is fine, say what failed.
+  await dockerVersion(options);
+  throw new ShakedownError(
+    "DOCKER_UNAVAILABLE",
+    `\`docker image inspect ${ref}\` failed: ${result.stderr.trim().split("\n")[0] ?? `exit ${result.exitCode}`}`,
+    { hint: "Run `shakedown doctor` to check Docker, then retry." },
+  );
 }
 
 /**
