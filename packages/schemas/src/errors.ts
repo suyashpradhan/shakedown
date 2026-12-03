@@ -17,8 +17,11 @@ export type ErrorCategory = "usage" | "config" | "environment" | "internal";
  */
 export const ERROR_CODES = {
   INVALID_ARGUMENT: "usage",
+  CONFIG_NOT_FOUND: "config",
   INVALID_CONFIG: "config",
   INVALID_TASK: "config",
+  MISSING_SECRET: "environment",
+  LIVE_KEY_REFUSED: "environment",
   DOCKER_UNAVAILABLE: "environment",
   INTERNAL: "internal",
 } as const satisfies Record<string, ErrorCategory>;

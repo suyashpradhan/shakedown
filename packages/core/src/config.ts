@@ -1,0 +1,134 @@
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  parseOrThrow,
+  type ShakedownConfig,
+  type ShakedownConfigInput,
+  ShakedownConfigSchema,
+  ShakedownError,
+} from "@shakedown-dev/schemas";
+import { canonicalJson, sha256Hex } from "./hash.js";
+
+/** File names Shakedown looks for, in the directory it runs from. */
+export const CONFIG_FILE_NAMES = [
+  "shakedown.config.ts",
+  "shakedown.config.mts",
+  "shakedown.config.js",
+  "shakedown.config.mjs",
+] as const;
+
+/**
+ * Typed helper for `shakedown.config.ts`. It returns its argument unchanged;
+ * its only job is to give editors autocompletion and type errors.
+ *
+ *     import { defineConfig } from "@shakedown-dev/core";
+ *     export default defineConfig({ models: [{ provider: "openrouter", id: "…" }] });
+ */
+export function defineConfig(config: ShakedownConfigInput): ShakedownConfigInput {
+  return config;
+}
+
+export interface LoadedConfig {
+  /** Absolute path of the config file. */
+  path: string;
+  /** The validated config, defaults applied, paths as written. */
+  config: ShakedownConfig;
+  /** `tasksDir` and `outDir` resolved against the config file's folder. */
+  paths: { tasksDir: string; outDir: string };
+  /**
+   * SHA-256 of the validated config. Recorded with every run so results can be
+   * matched to the exact settings that produced them. Paths are hashed as
+   * written, so the hash is the same on every machine.
+   */
+  hash: string;
+}
+
+/**
+ * Finds, runs and validates the config file.
+ *
+ * `.ts` files run through Node's built-in type stripping (Node 22.18+), which
+ * removes type annotations without a compiler. TypeScript features that need
+ * code generation, such as enums, aren't supported (ADR 0015).
+ *
+ * @throws ShakedownError `CONFIG_NOT_FOUND` or `INVALID_CONFIG`
+ */
+export async function loadConfig(
+  options: { cwd?: string; configPath?: string } = {},
+): Promise<LoadedConfig> {
+  const cwd = options.cwd ?? process.cwd();
+  const path = findConfigFile(cwd, options.configPath);
+  const exported = await importConfig(path);
+  const config = parseOrThrow(ShakedownConfigSchema, exported, {
+    code: "INVALID_CONFIG",
+    source: path,
+  });
+  const dir = dirname(path);
+  return {
+    path,
+    config,
+    paths: { tasksDir: resolve(dir, config.tasksDir), outDir: resolve(dir, config.outDir) },
+    hash: sha256Hex(canonicalJson(config)),
+  };
+}
+
+function findConfigFile(cwd: string, configPath: string | undefined): string {
+  if (configPath !== undefined) {
+    const path = resolve(cwd, configPath);
+    if (!existsSync(path)) {
+      throw new ShakedownError("CONFIG_NOT_FOUND", `config file not found: ${path}`);
+    }
+    return path;
+  }
+  const found = CONFIG_FILE_NAMES.map((name) => join(cwd, name)).filter((path) => existsSync(path));
+  const [first, ...others] = found;
+  if (first === undefined) {
+    throw new ShakedownError("CONFIG_NOT_FOUND", `no shakedown.config.ts in ${cwd}`, {
+      hint: "Create shakedown.config.ts in this folder, or pass --config <path>.",
+    });
+  }
+  if (others.length > 0) {
+    throw new ShakedownError(
+      "INVALID_CONFIG",
+      `found more than one config file in ${cwd}: ${found.map((path) => path.slice(cwd.length + 1)).join(", ")}`,
+      { hint: "Keep one, or choose with --config <path>." },
+    );
+  }
+  return first;
+}
+
+async function importConfig(path: string): Promise<unknown> {
+  let module: { default?: unknown };
+  try {
+    module = (await import(pathToFileURL(path).href)) as { default?: unknown };
+  } catch (error) {
+    throw new ShakedownError("INVALID_CONFIG", `could not load ${path}: ${messageOf(error)}`, {
+      hint: hintForImportError(error),
+      cause: error,
+    });
+  }
+  if (module.default === undefined) {
+    throw new ShakedownError("INVALID_CONFIG", `${path} has no default export`, {
+      hint: "Export the config as the default: export default defineConfig({ … }).",
+    });
+  }
+  return module.default;
+}
+
+function hintForImportError(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX") {
+    return "Node runs the config by stripping types, so TypeScript syntax that generates code (enums, namespaces with values, parameter properties) isn't supported. Use a union of string literals instead of an enum.";
+  }
+  if (code === "ERR_UNKNOWN_FILE_EXTENSION") {
+    return "Running a .ts config needs Node 22.18 or newer. Check `node --version`.";
+  }
+  if (error instanceof SyntaxError && /export|import/.test(error.message)) {
+    return 'Node is treating the file as CommonJS. Rename it to shakedown.config.mts, or set "type": "module" in package.json.';
+  }
+  return undefined;
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
