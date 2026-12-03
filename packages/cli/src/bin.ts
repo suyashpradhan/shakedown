@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Temporary entry point: proves the cli -> core -> schemas chain resolves at
-// runtime. Step 0.5 replaces this with the commander-based CLI.
-import { SCHEMA_VERSION, SHAKEDOWN_VERSION } from "@shakedown-dev/core";
+import { run } from "./program.js";
 
-process.stdout.write(`shakedown ${SHAKEDOWN_VERSION} (schema v${SCHEMA_VERSION})\n`);
+// Set the exit code instead of calling process.exit(): Node then exits on its
+// own once pending output has been written, so piped output is never cut off.
+process.exitCode = await run(process.argv);

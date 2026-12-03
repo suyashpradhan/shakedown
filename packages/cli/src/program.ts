@@ -1,0 +1,66 @@
+import { SHAKEDOWN_VERSION } from "@shakedown-dev/core";
+import { Command, CommanderError } from "commander";
+import { ExitCode } from "./exit-codes.js";
+
+/** Where the CLI writes. Tests pass in buffers instead of the real streams. */
+export interface CliIo {
+  stdout: (text: string) => void;
+  stderr: (text: string) => void;
+}
+
+const processIo: CliIo = {
+  stdout: (text) => process.stdout.write(text),
+  stderr: (text) => process.stderr.write(text),
+};
+
+/**
+ * Builds the `shakedown` command tree. Commands are registered here only once
+ * they actually work, so `--help` never advertises something that doesn't exist.
+ */
+export function createProgram(io: CliIo = processIo): Command {
+  const program = new Command("shakedown")
+    .description("Send real coding agents through your docs and APIs before your users' agents do.")
+    .version(SHAKEDOWN_VERSION, "-v, --version", "print the Shakedown version")
+    .helpOption("-h, --help", "show help")
+    .showHelpAfterError("(run `shakedown --help` for usage)")
+    .configureOutput({ writeOut: io.stdout, writeErr: io.stderr })
+    .exitOverride()
+    .addHelpText("after", "\nDocs: https://github.com/suyashpradhan/shakedown");
+
+  // The root command runs only when no subcommand matched. With no arguments,
+  // show help instead of silently doing nothing. With leftover words, the user
+  // most likely mistyped a command, so say that (Commander's default here is
+  // "too many arguments", which is accurate but unhelpful).
+  program.allowExcessArguments(true).action(() => {
+    const [unknown] = program.args;
+    if (unknown === undefined) {
+      program.help();
+    }
+    program.error(`error: unknown command '${unknown}'`, {
+      code: "commander.unknownCommand",
+      exitCode: ExitCode.UsageOrConfigError,
+    });
+  });
+
+  return program;
+}
+
+/**
+ * Parses `argv` (in `process.argv` form), runs the matching command and returns
+ * the exit code. It never calls `process.exit()`, so output is always flushed
+ * and tests can call it directly.
+ */
+export async function run(argv: readonly string[], io: CliIo = processIo): Promise<ExitCode> {
+  const program = createProgram(io);
+  try {
+    await program.parseAsync([...argv]);
+    return ExitCode.Success;
+  } catch (error) {
+    if (error instanceof CommanderError) {
+      // Commander has already printed help, the version, or the error message.
+      // Help and version report exitCode 0; everything else is a usage error.
+      return error.exitCode === 0 ? ExitCode.Success : ExitCode.UsageOrConfigError;
+    }
+    throw error;
+  }
+}
