@@ -65,7 +65,8 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Config | core | Load and validate `shakedown.config.ts` with Node's type stripping ([ADR 0015](decisions/0015-config-loading-with-node-type-stripping.md)); see [configuration.md](configuration.md) | 1 ✓ |
 | Secrets | core | Read keys from the environment and `.env`, scope each to hosts, refuse live keys, keep values out of logs ([ADR 0016](decisions/0016-handling-secrets.md)) | 1 ✓ |
 | Docker access | runner | Run the `docker` CLI without a shell, parse its JSON ([ADR 0017](decisions/0017-docker-through-the-cli.md)) | 1 ✓ |
-| Doctor | core + cli | Check Node, Docker, config and keys; one line per check with a fix | 1 ✓ (grows with images in 1.4–1.5) |
+| Doctor | core + cli | Check Node, Docker, images, config and keys; one line per check with a fix | 1 ✓ |
+| Sandbox image | runner | Node 22 + OpenCode 1.19.6, non-root, trusts only the run's proxy CA, proxy variables preset ([ADR 0019](decisions/0019-sandbox-image.md)) | 1 ✓ |
 | Sandbox runner | runner | Network, containers, limits, timeouts, guaranteed cleanup | 1 |
 | Proxy | runner | Record all traffic; swap placeholder keys; allowlist; fail closed. mitmproxy + `shakedown_proxy.py` ([ADR 0018](decisions/0018-recording-proxy.md)). Later: rewrite pages to test fixes | 1 ✓ image (wired into runs in 1.6; rewrite: 3) |
 | Agent adapters | runner | Normalize each agent's events to `TrajectoryStep` | 1 (OpenCode) |
@@ -114,8 +115,8 @@ Report ─┬─ Target
 ## Run lifecycle (planned, Phase 1)
 
 1. **Prepare.** Create a per-run Docker network marked `internal` (no route to the internet), labeled `io.github.suyashpradhan.shakedown.run=<runId>` ([ADR 0012](decisions/0012-docker-label-namespace.md)).
-2. **Proxy.** Start the proxy container on both the internal network and the default network. Wait until it's healthy. It holds the real API keys; the sandbox never does.
-3. **Sandbox.** Start the sandbox on the internal network only, with `HTTP(S)_PROXY` pointing at the proxy, the proxy's CA trusted, placeholder keys in its environment, and the task's fixtures as the workspace (committed to git as a baseline).
+2. **Proxy.** Start the proxy container on both the internal network (as `shakedown-proxy`) and the default network. Wait for its ready line, which means its CA exists and its port accepts connections. It holds the real API keys; the sandbox never does.
+3. **Sandbox.** Create the sandbox on the internal network only. Copy in the proxy's CA certificate (the only CA it trusts; the image already points `HTTP(S)_PROXY` at `shakedown-proxy`) and the task's fixtures as the workspace (committed to git as a baseline). Start it with placeholder keys in its environment.
 4. **Agent.** Run the agent headless with the task prompt. Stream its events. Enforce the timeout and step limit.
 5. **Checks.** Stop the agent. Run shell checks inside the sandbox. Take `git diff` of the workspace.
 6. **Collect.** Read the proxy's HTTP log. Normalize agent events plus HTTP exchanges into one ordered trajectory.

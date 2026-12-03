@@ -50,4 +50,5 @@ Option 1, as `images/proxy/` in `@shakedown-dev/runner`. It uses `mitmproxy/mitm
 - Python appears in the repo. It runs only inside the image, so contributors don't need Python installed. Its tests run inside the image too, started from Vitest, so `pnpm test` covers them.
 - The image is about 380 MB. The first build downloads it; doctor warns while it's missing.
 - The config file briefly exists on the host (a 0700 folder, deleted right after `docker cp`). Step 1.6 may replace that with a tar stream on stdin so it never touches disk.
+- **Amended in step 1.5 ([ADR 0019](0019-sandbox-image.md)):** the ready line used to be printed from the addon's `running` hook. mitmproxy runs script addons' hooks *before* `TlsConfig`'s, and `TlsConfig` creates the CA in its own `running` hook, so "ready" came out before the CA existed. About 1 start in 8 lost the race. The addon now prints it from a task, once the CA certificate is fully written and the port accepts connections.
 - Every guard was tested by removing it and watching a test fail. Removing only the final redaction failed nothing at first (the other layers covered it), so a direct test was added.

@@ -25,7 +25,7 @@ It checks, in order:
 
 1. **Node.js** is 22.18 or newer.
 2. **Docker**: the `docker` CLI is on PATH and reaches its engine (whichever context is active, or `DOCKER_HOST`), and the engine runs Linux containers.
-3. **Images**: the recording proxy image is built. If not, that's a warning (`!`), not a failure: it's built before the first run.
+3. **Images**: the recording proxy and the sandbox (with its OpenCode version) are built, one line each. A missing image is a warning (`!`), not a failure: it's built before the first run.
 4. **Config**: the file loads and is valid. See [configuration.md](configuration.md).
 5. **Keys**: every variable the config needs is set, and none is a live key. Doctor prints the variable's name and where it was found (shell or `.env`), never its value.
 
@@ -33,7 +33,8 @@ It checks, in order:
 $ shakedown doctor
 ✓ Node.js 22.23.1
 ✓ Docker 29.9.3, context desktop-linux, engine 29.9.3 linux/arm64
-✓ Proxy image shakedown-proxy:b10544fca263
+✓ Proxy image shakedown-proxy:b27bc92fd3df
+✓ Sandbox image shakedown-sandbox:a75ac32f0408 (OpenCode 1.19.6)
 ✓ Config shakedown.config.ts: 1 model, 1 agent, 3 repeats
 ✗ OPENROUTER_API_KEY is not set
     hint: Add it to .env next to shakedown.config.ts (see .env.example), or export it in your shell.
@@ -42,11 +43,11 @@ $ shakedown doctor
 1 problem found. Fix it and run `shakedown doctor` again.
 ```
 
-Every check runs even after one fails, so you see all problems at once. If Docker is unreachable, the image check is skipped (`-`); if the config doesn't load, the key checks are. Warnings (`!`) don't affect the exit code. The exit code is 0 when everything passes; otherwise it's the code of the most serious failure, so Docker or keys (3) outrank a config problem (2).
+Every check runs even after one fails, so you see all problems at once. If Docker is unreachable, the image checks are skipped (`-`); if the config doesn't load, the key checks are. Warnings (`!`) don't affect the exit code. The exit code is 0 when everything passes; otherwise it's the code of the most serious failure, so Docker or keys (3) outrank a config problem (2).
 
 Colors are used only when stdout is a terminal; `NO_COLOR=1` turns them off.
 
-More checks join as features land: the sandbox image (step 1.5) and disk space.
+More checks join as features land, such as disk space.
 
 ### Errors
 

@@ -1015,3 +1015,108 @@ Two of the Python tests failed when first written, and both failures taught some
 **Q: Your proxy holds real API keys for an untrusted agent. Walk me through how a key could leak, and what stops each path.**
 
 **Model answer:** I list the exits. (1) **The agent reads the key**: it only ever has a placeholder. The real value exists only in the proxy container's memory and its config file. (2) **The agent sends the key to an attacker's server**: unknown hosts are refused at CONNECT, and even among allowed hosts, a key is swapped in only for the hosts it's scoped to. Anywhere else, the placeholder goes through. (3) **The API echoes the key back**: responses are scrubbed, real value back to placeholder, before the agent sees them. (4) **The recording**: requests are recorded before the swap, and each line is redacted again before writing. (5) **Logs**: mitmproxy's per-request logging is off, and a test checks the container logs. (6) **Misconfiguration**: without a config the proxy refuses to start, instead of running open. Then I prove each layer works by deleting it and watching a test fail. When deleting one layer broke nothing, because the others covered it, I wrote a test aimed at that layer alone. Defense in depth only helps if every layer is real.
+
+## Step 1.5: The sandbox image
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0019](decisions/0019-sandbox-image.md)
+**New dependencies:** no npm packages. One Docker base image, `node:22.23.5-bookworm-slim`, pinned by digest, with OpenCode 1.19.6 installed from npm inside it (both part of the approved plan).
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/images/sandbox/Dockerfile` | Node 22 + curl, git, ripgrep + OpenCode 1.19.6; non-root; trusts only the run's proxy CA; proxy variables preset |
+| `runner/src/sandbox.ts` | Facts about the image the runner relies on: OpenCode version, user, workdir, CA path, proxy URL |
+| `runner/src/proxy.ts` | `PROXY_HOSTNAME`: the proxy's name on a run's network |
+| `runner/src/images.ts` | `SANDBOX_IMAGE`, built and tagged like the proxy image |
+| `runner/src/sandbox-image.test.ts` | 5 tests: the real sandbox behind the real proxy, on an internal network |
+| `runner/src/images.test.ts` | Each image's file list covers its whole build folder, so the content tag can't miss a file |
+| `core/src/doctor.ts` | One line per image; a config outside the current folder is shown by its absolute path |
+| `runner/images/proxy/shakedown_proxy.py` | Fix: "ready" now means the CA exists and the port accepts connections (2 new Python tests) |
+
+Not done yet: creating the run's network and containers, copying the CA and the task files in, and cleanup. That's step 1.6.
+
+### Why it exists
+
+The agent needs somewhere to run that we control completely: a known OpenCode version, known tools, no route out except the proxy, and no root. If the sandbox gets something wrong, for example a tool that can't reach the network because of how we built it, the agent fails. The report would then blame the product's docs for our mistake. Most of this step is about avoiding that kind of false finding.
+
+### How it works
+
+**Verified, not assumed.** Before writing the Dockerfile I installed OpenCode in a throwaway container and read its binary. It's a compiled Bun program: `BUN_BE_BUN=1 opencode` turns it back into `bun`, which let me test the exact runtime OpenCode uses. Grepping the binary showed the environment flags it reads, and that it downloads ripgrep from GitHub when `rg` isn't on `PATH`. Then I ran curl, Node, Bun and git through the real proxy on an `--internal` network, with and without the CA. One result changed the design: **Node's `fetch` ignores `HTTPS_PROXY`** unless `NODE_USE_ENV_PROXY=1` is set. Any Node script an agent wrote would have failed with a DNS error, and we'd have blamed the docs.
+
+**One CA, per run.** Every HTTPS connection from the sandbox ends at the proxy, which presents certificates signed by its own CA. So the sandbox needs exactly one trusted CA, and the image trusts nothing else:
+
+- `/etc/ssl/certs/ca-certificates.crt` (where curl and git look) is a symlink to `/opt/shakedown/proxy-ca.pem`;
+- `NODE_EXTRA_CA_CERTS` (Node and Bun) points to the same file;
+- the `ca-certificates` package isn't installed.
+
+The file doesn't exist in the image. The runner copies in the CA of the run's own proxy before starting the sandbox. Each proxy generates a new CA, so a certificate from one run is useless in another, and the private key never leaves the proxy. If the runner forgets, the symlink dangles, nothing verifies, and the run fails visibly instead of quietly trusting something else.
+
+**Variables guide, the network enforces.** `HTTPS_PROXY` and friends point at `http://shakedown-proxy:8080`, and the runner names the proxy `shakedown-proxy` on each run's network. They make well-behaved tools use the proxy. They are not the security boundary. The sandbox's only network is internal and the proxy is the only other thing on it, so a tool that ignores the variables simply can't connect.
+
+**No surprises from OpenCode.** Autoupdate is off, because the image pins the version and a self-update would make runs irreproducible. LSP downloads are off. ripgrep is on `PATH`, so OpenCode never tries GitHub.
+
+**The image and the code can't drift.** `src/sandbox.ts` states what the runner relies on. The integration test runs the image and checks each fact: `opencode --version`, the uid, the workdir, the proxy URL in the image's environment, and the trust-store symlink.
+
+**Testing TLS offline.** The proxy allows `api.example.test`, which doesn't exist, so the proxy answers `502 Bad Gateway`. A client only gets that far if it accepted the proxy's certificate. So "every client printed 502" means "TLS through the proxy works for everyone", with no internet needed. The same script without the CA must fail for every client, which proves the CA is what makes it work. The proxy's recording then shows every request went through it.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 197 Vitest tests in 22 files (one of them runs the proxy's 24 Python tests). The first run builds the sandbox image (a few minutes; about 780 MB).
+
+Look inside the image, from the repo root:
+
+```bash
+pnpm build
+node --input-type=module -e 'import { ensureImage, SANDBOX_IMAGE } from "./packages/runner/dist/index.js"; console.log(await ensureImage(SANDBOX_IMAGE))'
+docker run --rm shakedown-sandbox:<tag from above> sh -c 'id; opencode --version; ls -l /etc/ssl/certs; env | grep -i proxy'
+```
+
+You'll see uid 1000, OpenCode 1.19.6, the trust store pointing at a file that isn't there yet, and the proxy variables. `curl https://example.com` inside fails: there is no proxy and no CA, which is the fail-closed state.
+
+`pnpm shakedown doctor` now shows a line for each image.
+
+Guard broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Remove `NODE_USE_ENV_PROXY=1` | 3 tests: Node resolves DNS itself (`EAI_AGAIN`), the env check fails, and the proxy records 2 requests instead of 3 |
+| Add a file to an image folder without listing it | `images.test.ts`: the tag would no longer cover everything the build reads |
+
+### What the tests found: "ready" wasn't ready
+
+The new test passed, then failed about one run in three in the full suite. The error: `docker cp` couldn't find the proxy's CA certificate, even though the proxy had already printed `shakedown-proxy: ready`. The runner in step 1.6 would have hit the same race, so a retry in the test would only have hidden it.
+
+A loop that started the proxy and listed its CA folder the moment "ready" appeared reproduced it: 1 start in 8 had an empty folder. mitmproxy's own source explained why:
+
+- The CA isn't created at configuration time. A `FIXME` in `tlsconfig.py` says that hook isn't reliably called at startup, so `TlsConfig.running()` creates it.
+- `running` hooks are awaited one addon at a time, in a fixed order, and script addons (ours) come before `TlsConfig`.
+
+So our "ready" was *always* printed before the CA existed. Whether anyone noticed depended on how quickly they looked. The fix changes what "ready" means: the addon starts a task that waits until the CA certificate is completely written (it ends in `-----END CERTIFICATE-----`) and the port accepts a connection, and only then prints the line. The readiness check's own connection leaves nothing in the recording or the logs (checked). After the fix, the same loop got 8 of 8 with the CA present, and four full runs were clean.
+
+**Lesson:** a readiness signal should describe a fact someone can check ("the file exists, the port answers"), not a moment in someone else's lifecycle ("my hook ran"). Hook order is the other library's implementation detail, and here it was literally marked FIXME.
+
+There's no test that reliably fails on the old behavior, since it was a race. The Python tests pin down the two conditions. The loop above is the evidence that the order is fixed.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| OpenCode adds another runtime download | A `403 Blocked` in `http.jsonl` for GitHub or similar, at agent start | Pre-install it in the image or set its disable flag |
+| A tool ignores proxy variables | Connection errors in the trajectory, nothing in `http.jsonl` | Set that tool's own proxy setting in the image |
+| A tool uses its own CA bundle (Python `certifi`, Java) | Certificate errors in the trajectory | Point its variable (`REQUESTS_CA_BUNDLE`, …) at the same file |
+| Agent needs npm packages | `403` for `registry.npmjs.org` | Allow the registry in the run's allowlist (steps 1.6 and 1.11) |
+| A newer Debian patch changes curl or git behavior | Differences between machines that built the image at different times | Pin apt to `snapshot.debian.org` if it ever matters |
+| OpenCode version bump | The version test fails until `OPENCODE_VERSION` matches | Bump both together, in their own commit |
+| A mitmproxy upgrade moves the CA file or renames it | The proxy never prints ready; the runner times out waiting | Update the path in the addon and `PROXY_CA_CERT_PATH` together |
+
+### Interview question
+
+**Q: Your sandbox goes through a TLS-intercepting proxy. How do you make the sandbox trust it, and why not just install your CA in the image?**
+
+**Model answer:** A CA baked into the image would be shared by every run on every machine, and its private key would have to live somewhere: on disk, in the repo, in a registry. Anyone who got the key could sign certificates the sandbox trusts. Instead, each run's proxy container generates a fresh CA at startup, and its private key never leaves that container. The runner copies only the CA certificate into the sandbox before starting it. The image already points the system trust store and `NODE_EXTRA_CA_CERTS` at that path. The sandbox trusts that one CA and nothing else, and doesn't even have public CAs installed, because every connection ends at the proxy anyway. If the certificate is missing, nothing verifies, so it fails closed. I didn't assume each runtime would honor this. I tested curl, Node, Bun and git through the real proxy, with and without the certificate. That's how I found that Node's `fetch` ignores `HTTPS_PROXY` unless `NODE_USE_ENV_PROXY=1` is set, which would otherwise have shown up as a false "docs failure".

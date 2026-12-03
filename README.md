@@ -32,7 +32,7 @@ A *shakedown run* is a new ship's first test voyage, taken to find every problem
 | Phase | Outcome | State |
 |---|---|---|
 | 0. Scaffold | Monorepo, build, lint, tests, CI, `shakedown --help` | Done |
-| 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | In progress: schemas, config, `shakedown doctor`, recording proxy |
+| 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | In progress: schemas, config, `shakedown doctor`, recording proxy, sandbox image |
 | 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | |
 | 3. Findings, fixes, verify | Root causes, patches, measured lift, Shakedown Score | |
 | 4. CLI + dashboard | Live terminal view, `--json`, local web dashboard | |
@@ -48,7 +48,7 @@ Requirements:
   ```bash
   npm install -g pnpm
   ```
-- Docker, running (the tests use the real engine and build the ~380 MB proxy image on first run). Python is not needed on your machine: the proxy's Python code is tested inside its image
+- Docker, running. The tests use the real engine and build two images on first run: the proxy (~380 MB) and the sandbox (~780 MB, with OpenCode). Python is not needed on your machine: the proxy's Python code is tested inside its image
 
 ```bash
 pnpm install
