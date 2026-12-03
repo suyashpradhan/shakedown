@@ -183,6 +183,15 @@ describe("sandbox image (real OpenCode, behind the real proxy)", () => {
     }
     expect(env).toContain(`NODE_EXTRA_CA_CERTS=${SANDBOX_CA_CERT_PATH}`);
     expect(env).toContain("NODE_USE_ENV_PROXY=1");
+    // OpenCode's own downloads, which would reach beyond the model provider.
+    for (const flag of [
+      "OPENCODE_DISABLE_AUTOUPDATE",
+      "OPENCODE_DISABLE_LSP_DOWNLOAD",
+      "OPENCODE_DISABLE_MODELS_FETCH",
+      "OPENCODE_DISABLE_DEFAULT_PLUGINS",
+    ]) {
+      expect(env).toContain(`${flag}=1`);
+    }
 
     // The system trust store is the proxy CA and nothing else.
     const out = await docker(
@@ -196,6 +205,20 @@ describe("sandbox image (real OpenCode, behind the real proxy)", () => {
       "ls /etc/ssl/certs; readlink /etc/ssl/certs/ca-certificates.crt",
     );
     expect(out.split("\n")).toEqual(["ca-certificates.crt", SANDBOX_CA_CERT_PATH]);
+  }, 60_000);
+
+  it("has OpenCode's plugin package installed already, at the matching version", async () => {
+    const out = await docker(
+      "run",
+      "--rm",
+      "--label",
+      LABEL,
+      sandboxRef,
+      "node",
+      "-p",
+      "require('/home/node/.config/opencode/node_modules/@opencode-ai/plugin/package.json').version",
+    );
+    expect(out).toBe(OPENCODE_VERSION);
   }, 60_000);
 
   it("with the run's CA, curl, Node, Bun and git all get through the proxy", async () => {

@@ -40,8 +40,20 @@ ENV NODE_EXTRA_CA_CERTS=/opt/shakedown/proxy-ca.pem \
     NO_PROXY=localhost,127.0.0.1,::1 \
     no_proxy=localhost,127.0.0.1,::1 \
     OPENCODE_DISABLE_AUTOUPDATE=1 \
-    OPENCODE_DISABLE_LSP_DOWNLOAD=1
+    OPENCODE_DISABLE_LSP_DOWNLOAD=1 \
+    OPENCODE_DISABLE_MODELS_FETCH=1 \
+    OPENCODE_DISABLE_DEFAULT_PLUGINS=1
 
 # The agent never runs as root.
 USER node
 WORKDIR /workspace
+
+# OpenCode installs @opencode-ai/plugin into its config folder on every run,
+# from npm. Already installed at the matching version, it doesn't reach the
+# network: runs contact only the model provider (ADR 0021). The proxy
+# variables are cleared because the proxy doesn't exist at build time.
+RUN mkdir -p /home/node/.config/opencode \
+ && cd /home/node/.config/opencode \
+ && HTTP_PROXY= HTTPS_PROXY= http_proxy= https_proxy= NODE_EXTRA_CA_CERTS= \
+    npm install --no-fund --no-audit @opencode-ai/plugin@1.19.6 \
+ && npm cache clean --force
