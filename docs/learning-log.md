@@ -563,3 +563,61 @@ To see CI catch a lint error, push a commit that adds `const x: any = 1;` to any
 **Q: Why pin GitHub Actions to commit SHAs instead of version tags?**
 
 **Model answer:** A tag like `v7` is a mutable pointer. The action's maintainer, or an attacker who compromises their account, can move it to different code, and every workflow referencing the tag runs that code on its next run, with whatever token permissions the job has. That's happened in real supply-chain incidents where popular actions were retagged to steal CI secrets. A full commit SHA is content-addressed and can't change, so what I reviewed is what runs. The cost is that upgrades are manual, so I keep the version in a comment next to the SHA and let Dependabot or Renovate propose bumps. Pinning goes together with least privilege: `permissions: contents: read` and not persisting the checkout token. Even a bad action then gets a token that can only read a public repo.
+
+---
+
+## Step 0.8: Docs skeleton, README, LICENSE
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+**ADR:** [0011](decisions/0011-license-apache-2.md)
+
+### What we built
+
+| File | Content |
+|---|---|
+| `LICENSE` | The exact Apache-2.0 text, byte for byte |
+| `README.md` | The problem, how Shakedown will work, the name, the roadmap with current state, dev commands, repo layout |
+| `docs/architecture.md` | System diagram, package graph, components with their phase, planned data model, planned run lifecycle, engineering choices, each linked to its ADR |
+| `docs/cli.md` | Current options and errors, the exit-code contract, output conventions, planned commands |
+| `docs/report-format.md` | Draft: `schemaVersion` rules, the planned `.shakedown/` layout, the report bundle and redaction |
+| `"license": "Apache-2.0"` | Added to the root `package.json` (packages already had it) |
+
+### Why it exists
+
+These are the documents you'll point people to: a reviewer, an interviewer, a contributor in January. Each has one job. The README sells and orients, `architecture.md` explains the current shape, `cli.md` is the contract scripts rely on, and `report-format.md` is the contract the dashboard and the hosted share pages rely on. Writing them now, with "planned" marked clearly, means each later step updates a page instead of writing one from memory under deadline.
+
+### How it works
+
+**Separate what exists from what's planned.** Every doc states its status. The architecture components table has a phase column. `cli.md` lists a command under *Available* only once it works. `report-format.md` is marked *draft* until v0.1.0. A reader should never mistake design for code.
+
+**No unverified claims in the README.** The project brief cites figures (agent share of docs traffic, specific vendor results). They're left out until we can link a primary source. A README that states numbers nobody can check undermines a tool whose whole pitch is evidence.
+
+**The LICENSE file, and why its exact bytes matter.** GitHub and npm detect the license by comparing the file with known texts. An edited copy can be shown as "Other", and some companies' legal checks reject that. Every Apache-2.0 copy inside `node_modules` turned out to be modified: different indentation, `{}` instead of `[]` in the appendix, or the project's own copyright inserted. So I rebuilt the canonical file from the closest copy (`detect-libc`'s), restored the standard appendix, and compared its SHA-256 with the published hash of apache.org's `LICENSE-2.0.txt`, `cfc7749b…3d30`. It matched, so the file is exact and nothing had to be downloaded. You can re-check it any time:
+
+```bash
+shasum -a 256 LICENSE
+```
+
+**Why the appendix keeps `[yyyy] [name of copyright owner]`.** That appendix is instructions for applying the license to *source files*. It isn't where our copyright goes. The canonical `LICENSE` file is left untouched, which is what license detection expects.
+
+### How to test it manually
+
+- Open `README.md` and `docs/architecture.md` in GitHub's preview (after pushing) or your editor's Markdown preview. The tables and diagrams should render.
+- Run `shasum -a 256 LICENSE`. It should print `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`.
+- Every relative link in the docs resolves to a file in the repo. I checked all links in all Markdown files with a small script before committing.
+- After pushing, the GitHub repo sidebar should show **Apache-2.0 license**.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Docs drift from code | A command in `cli.md` behaves differently | Each step updates the docs it touches; the step checklist includes it |
+| A link breaks after a file rename | 404 on GitHub | Re-run the link check; add it to CI if this happens more than once |
+| Someone "personalizes" `LICENSE` | GitHub shows "Other" instead of Apache-2.0 | Restore the canonical file; the hash above verifies it |
+| README promises features that don't exist | Users try them and lose trust | The roadmap table states what's done; only "Done" phases are usable |
+
+### Interview question
+
+**Q: Why Apache-2.0 rather than MIT for an open-source developer tool?**
+
+**Model answer:** Both are permissive, so anyone can use, modify and embed the code, including commercially. That's what I want, because adoption in companies' CI pipelines is the goal. Apache-2.0 adds two things MIT lacks. First, an explicit patent license from every contributor, so a user can't later be sued by a contributor over patents covering what that contributor submitted. Second, a retaliation clause: anyone who brings a patent claim over the work loses their license. Larger companies' legal teams often prefer that clarity, which lowers friction to adopting the tool. The costs are small: a longer text, keeping a NOTICE file if we add one, and marking modified files. The hosted part of the product lives in a separate private repo, so the permissive license on the open-source core doesn't give that away.
