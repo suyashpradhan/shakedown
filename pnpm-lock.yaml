@@ -211,6 +211,9 @@ importers:
       '@shakedown-dev/schemas':
         specifier: workspace:*
         version: link:../schemas
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
 
   packages/dashboard: {}
 

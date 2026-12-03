@@ -23,8 +23,9 @@
     "!**/*.test.*"
   ],
   "dependencies": {
+    "@shakedown-dev/runner": "workspace:*",
     "@shakedown-dev/schemas": "workspace:*",
-    "@shakedown-dev/runner": "workspace:*"
+    "yaml": "2.9.1"
   },
   "publishConfig": {
     "access": "public"
