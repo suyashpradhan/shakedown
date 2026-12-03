@@ -16,6 +16,14 @@ export interface DockerCliOptions {
   timeoutMs?: number;
 }
 
+export interface RunDockerOptions extends DockerCliOptions {
+  /**
+   * Written to the CLI's stdin, e.g. a tar archive for `docker cp -`. Data
+   * passed this way never touches the disk, which matters for real keys.
+   */
+  input?: Buffer;
+}
+
 export interface DockerResult {
   exitCode: number;
   stdout: string;
@@ -33,12 +41,12 @@ const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
  */
 export function runDocker(
   args: readonly string[],
-  options: DockerCliOptions = {},
+  options: RunDockerOptions = {},
 ): Promise<DockerResult> {
   const binary = options.binary ?? "docker";
   const timeoutMs = options.timeoutMs ?? 30_000;
   return new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       binary,
       [...args],
       { env: options.env ?? process.env, timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES },
@@ -76,6 +84,11 @@ export function runDocker(
         reject(error);
       },
     );
+    // Always close stdin, so a command that reads it never waits for more.
+    // A CLI that exits early closes its end; that shows up as its exit code,
+    // not as an EPIPE error here.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(options.input);
   });
 }
 
