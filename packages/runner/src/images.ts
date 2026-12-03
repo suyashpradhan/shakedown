@@ -27,7 +27,7 @@ export const PROXY_IMAGE: ImageSpec = {
 export const SANDBOX_IMAGE: ImageSpec = {
   name: "shakedown-sandbox",
   dir: join(imagesDir, "sandbox"),
-  files: ["Dockerfile"],
+  files: ["Dockerfile", "env-proxy.cjs"],
 };
 
 /**

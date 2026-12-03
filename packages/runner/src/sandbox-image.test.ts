@@ -88,6 +88,9 @@ const fetchFrom = (name: string) =>
 const CLIENTS = [
   `curl --silent --output /dev/null --write-out 'curl %{http_code}\\n' ${TARGET}/v1/ping`,
   `node -e "${fetchFrom("node")}"`,
+  // An agent a library makes for itself, as Stripe's SDK does. Without
+  // env-proxy.cjs it ignores the proxy variables and fails with EAI_AGAIN.
+  `node -e "const https = require('https'); const agent = new https.Agent({ keepAlive: true }); https.get('${TARGET}/v1/ping', { agent }, (r) => { console.log('node-agent', r.statusCode); r.resume(); agent.destroy(); }).on('error', (e) => console.log('node-agent', 'error', e.code))"`,
   // OpenCode is a compiled Bun program; BUN_BE_BUN=1 makes it act as `bun`,
   // so this tests the exact runtime OpenCode makes its requests with.
   `BUN_BE_BUN=1 opencode -e "${fetchFrom("bun")}"`,
@@ -183,6 +186,7 @@ describe("sandbox image (real OpenCode, behind the real proxy)", () => {
     }
     expect(env).toContain(`NODE_EXTRA_CA_CERTS=${SANDBOX_CA_CERT_PATH}`);
     expect(env).toContain("NODE_USE_ENV_PROXY=1");
+    expect(env).toContain("NODE_OPTIONS=--require /opt/shakedown/env-proxy.cjs");
     // OpenCode's own downloads, which would reach beyond the model provider.
     for (const flag of [
       "OPENCODE_DISABLE_AUTOUPDATE",
@@ -225,6 +229,7 @@ describe("sandbox image (real OpenCode, behind the real proxy)", () => {
     expect(results(await inSandbox(CLIENTS, { ca: true }))).toEqual({
       curl: "502",
       node: "502",
+      "node-agent": "502",
       bun: "502",
       git: "502",
     });
@@ -232,10 +237,11 @@ describe("sandbox image (real OpenCode, behind the real proxy)", () => {
 
   it("without it, nothing verifies: no client trusts a public CA, or anything else", async () => {
     const outcome = results(await inSandbox(CLIENTS, { ca: false }));
-    expect(Object.keys(outcome).sort()).toEqual(["bun", "curl", "git", "node"]);
+    expect(Object.keys(outcome).sort()).toEqual(["bun", "curl", "git", "node", "node-agent"]);
     expect(outcome.curl).toBe("000");
     expect(outcome.git).toBe("failed");
     expect(outcome.node).toMatch(/^error /);
+    expect(outcome["node-agent"]).toMatch(/^error /);
     expect(outcome.bun).toMatch(/^error /);
   }, 120_000);
 
@@ -247,9 +253,9 @@ describe("sandbox image (real OpenCode, behind the real proxy)", () => {
       .split("\n")
       .map((line) => HttpExchangeSchema.parse(JSON.parse(line)));
     const toTarget = records.filter((r) => r.request.host === "api.example.test");
-    // curl, node, bun and git from the run with the CA (git asks for /info/refs).
+    // curl, node, node-agent, bun and git from the run with the CA (git asks for /info/refs).
     const paths = toTarget.map((r) => new URL(r.request.url).pathname);
-    expect(paths.filter((p) => p === "/v1/ping")).toHaveLength(3);
+    expect(paths.filter((p) => p === "/v1/ping")).toHaveLength(4);
     expect(paths.some((p) => p.startsWith("/repo.git/"))).toBe(true);
   });
 });

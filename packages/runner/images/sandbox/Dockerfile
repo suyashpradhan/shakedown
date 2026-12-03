@@ -26,13 +26,19 @@ RUN mkdir -p /opt/shakedown /etc/ssl/certs /workspace \
  && ln -s /opt/shakedown/proxy-ca.pem /etc/ssl/certs/ca-certificates.crt \
  && chown node:node /workspace
 
+# Sends agents that libraries create for themselves (Stripe's SDK, for one)
+# through the proxy too; see the file. Owned by root, so the agent can't edit it.
+COPY env-proxy.cjs /opt/shakedown/env-proxy.cjs
+
 # The proxy is reachable as shakedown-proxy on the run's internal network.
 # These variables make tools use it; the network is what enforces it (there
 # is no other way out), so a tool that ignores them fails, it doesn't leak.
-# Node's own fetch ignores proxy variables unless NODE_USE_ENV_PROXY is set.
+# Node's own fetch ignores proxy variables unless NODE_USE_ENV_PROXY is set,
+# and agents a library creates ignore them even then: env-proxy.cjs covers those.
 # curl reads only the lowercase http_proxy, hence both spellings.
 ENV NODE_EXTRA_CA_CERTS=/opt/shakedown/proxy-ca.pem \
     NODE_USE_ENV_PROXY=1 \
+    NODE_OPTIONS="--require /opt/shakedown/env-proxy.cjs" \
     HTTP_PROXY=http://shakedown-proxy:8080 \
     HTTPS_PROXY=http://shakedown-proxy:8080 \
     http_proxy=http://shakedown-proxy:8080 \
