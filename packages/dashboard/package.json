@@ -8,7 +8,7 @@
     "url": "git+https://github.com/suyashpradhan/shakedown.git"
   },
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.18.0"
   },
   "private": true,
   "description": "Local Shakedown dashboard (React + Vite). Built into the CLI; not published on its own."
