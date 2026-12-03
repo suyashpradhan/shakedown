@@ -1690,6 +1690,29 @@ Guards broken on purpose:
 | A task without a solution | "has a valid config and valid tasks, each with a reference solution" |
 | Checkout sells two shirts | Only `sells-one-shirt-for-20-usd` fails |
 
+### First runs with a real agent
+
+All five tasks, once each, with Claude Haiku 5.5: **5 passed, for $0.012 in total.** The cost was the clue that something was off. Reading even one docs page should cost more than that.
+
+| Task | Time | Cost | Docs pages read | What the agent did |
+|---|---|---|---|---|
+| current-temperature | 15 s | $0.0020 | 0 | Used `current_weather=true`, the legacy parameter; the docs now teach `current=` |
+| historical-max-temperature | 17 s | $0.0022 | 0 | Went straight to the archive API with London's coordinates |
+| hourly-forecast-csv | 26 s | $0.0030 | 0 | Hard-coded Tokyo's coordinates, asked for 3 days, kept 24 rows |
+| create-customer | 39 s | $0.0024 | 0 | Checked the key was set (without printing it), installed `stripe@23.2.0` |
+| checkout-session | 33 s | $0.0024 | 0 | Product, price, session: three POSTs, all 200 |
+
+**No run opened the docs.** For APIs this popular, the model already knows enough to write working code from memory, so these passes measure the model's memory, not the docs. The first sign of the opposite problem showed up too: `current_weather` is deprecated, and the agent used it because that's what the model learned. The check accepted it, because the old parameter still works.
+
+What this means for Shakedown:
+
+- A pass with no docs read is "known from training", not "the docs work". Phase 3 counts docs pages read per run (requests to the target's docs hosts, which the proxy already records) and reports the two cases apart.
+- Using a deprecated parameter from memory is a finding in its own right: the docs and the model's knowledge disagree, and the docs should say plainly what replaced it.
+- Tasks that measure docs need things the model can't know: newer features, less popular APIs, product-specific details. That's Phase 2's task generator. The examples stay as they are: valid tasks with reference solutions, and a good smoke test.
+- Adding "read the docs at …" to prompts would force docs reads, but it tests a request no real developer makes. Not doing it.
+
+Two things worked for real: Stripe's SDK went through the proxy (the ADR 0025 fix), and Stripe accepted the requests, so the proxy swapped the real key in for the placeholder. The agent only ever had the placeholder.
+
 ### What could break and how we'd notice
 
 | Failure | Symptom | Fix |

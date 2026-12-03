@@ -21,11 +21,12 @@ Phase 1 ends with example projects people can run and copy: Open-Meteo (a free w
 - **Check the outcome, not the method.** "Prints a temperature" passes `fetch` or an SDK alike.
 - **Pair output with a recorded request.** Output alone can be hard-coded; a request the proxy recorded can't.
 - **Ask the API what was created when the request alone isn't enough.** The Checkout check reads the session's line items back from Stripe, so a wrong amount fails even when every request returned 200.
-- **Pin what the docs should teach.** `current=` on the forecast API, and the archive API for past weather: an agent that misses them failed to find something the docs should make findable.
+- **Pin what the docs should teach.** Current conditions rather than a forecast, and the archive API for past weather: an agent that misses them failed to find something the docs should make findable. The current-weather check accepts the legacy `current_weather=` as well as `current=`, because both work. Whether a deprecated parameter should fail is a scoring question for Phase 3, not a pass/fail one.
 
 ## Consequences
 
 - Building the examples this way found real bugs before any agent ran: a YAML quoting trap in a task file, Stripe's SDK bypassing the proxy ([ADR 0025](0025-proxying-library-agents.md)), and a wrong-solution test that Stripe itself rejects (it refuses a 20-cent payment). None of them would have been visible from failed agent runs.
 - Phase 2 generates tasks. The same rule applies there: a generated task needs evidence that it can be passed before it's used. Generating a reference solution with each task, and running it, is the obvious way.
 - Running the Stripe test creates test-mode customers, products and sessions in the account whose key is used.
+- The first real runs (5 tasks, Claude Haiku 5.5) all passed without opening a single docs page: the model knew both APIs from training. Each task is still a fair task, so the examples stay. But a pass now needs a second fact next to it, whether the docs were read, before it says anything about the docs. Phase 3 adds that count. Tasks that need the docs to pass are Phase 2's job.
 - Real APIs change. If the live test starts failing, the cause may be the API (a renamed parameter) rather than our code. That's useful too: our own examples went stale the way docs do.
