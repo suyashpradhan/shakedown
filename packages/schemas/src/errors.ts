@@ -26,6 +26,7 @@ export const ERROR_CODES = {
   IMAGE_BUILD_FAILED: "environment",
   SANDBOX_FAILED: "environment",
   CLEANUP_FAILED: "environment",
+  RUN_UNREADABLE: "environment",
   INTERNAL: "internal",
 } as const satisfies Record<string, ErrorCategory>;
 
