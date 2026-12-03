@@ -1,0 +1,26 @@
+{
+  "name": "@shakedown-dev/cli",
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/suyashpradhan/shakedown.git"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "description": "The shakedown command: send real coding agents through your docs and APIs before your users' agents do.",
+  "bin": {
+    "shakedown": "./dist/bin.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@shakedown-dev/core": "workspace:*"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

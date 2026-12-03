@@ -185,6 +185,31 @@ importers:
         specifier: 7.0.2
         version: 7.0.2
 
+  packages/cli:
+    dependencies:
+      '@shakedown-dev/core':
+        specifier: workspace:*
+        version: link:../core
+
+  packages/core:
+    dependencies:
+      '@shakedown-dev/runner':
+        specifier: workspace:*
+        version: link:../runner
+      '@shakedown-dev/schemas':
+        specifier: workspace:*
+        version: link:../schemas
+
+  packages/dashboard: {}
+
+  packages/runner:
+    dependencies:
+      '@shakedown-dev/schemas':
+        specifier: workspace:*
+        version: link:../schemas
+
+  packages/schemas: {}
+
 packages:
 
   '@biomejs/biome@2.6.8':
