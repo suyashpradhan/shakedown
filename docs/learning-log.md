@@ -335,7 +335,7 @@ To see a type error stop the run, add `const n: number = "x";` to any test file 
 | `packages/cli/src/exit-codes.ts` | The four exit codes (0 success, 1 tasks failed, 2 usage/config error, 3 environment error) |
 | `packages/cli/src/program.ts` | `createProgram(io)` builds the command tree; `run(argv, io)` parses, runs, and **returns** an exit code |
 | `packages/cli/src/bin.ts` | Three lines: `process.exitCode = await run(process.argv)` |
-| `program.test.ts`, `bin.test.ts` | 8 CLI tests: 6 in-process, 2 that spawn the real binary |
+| `program.test.ts`, `bin.test.ts` | 9 CLI tests: 7 in-process, 2 that spawn the real binary |
 | root `pnpm shakedown` | `tsc -b && node packages/cli/dist/bin.js`, so it always runs fresh code |
 
 New dependency: `commander@15.1.0` in `@shakedown-dev/cli` only.
@@ -360,7 +360,7 @@ It's the front door, and the spec asks for honest output, great errors and docum
 
 **`exitOverride()`: why we don't let commander exit.** `process.exit()` stops Node immediately, and anything still queued for stdout can be lost when output is piped (`shakedown --json | jq`). It also makes testing impossible: a test can't call a function that kills the test runner. With `exitOverride()`, commander *throws* a `CommanderError` with an `exitCode` instead. `run()` catches it and turns it into our code: 0 stays 0 (help and version), anything else becomes 2. `bin.ts` puts the result in `process.exitCode`, and Node exits with it once all output is flushed.
 
-**Dependency injection for output.** `createProgram(io)` takes `{ stdout, stderr }` functions and passes them to commander's `configureOutput`. In production they write to the real streams; in tests they append to strings. That's why 6 of the 8 tests run as plain function calls, with no process spawning.
+**Dependency injection for output.** `createProgram(io)` takes `{ stdout, stderr }` functions and passes them to commander's `configureOutput`. In production they write to the real streams; in tests they append to strings. That's why 7 of the 9 tests run as plain function calls, with no process spawning.
 
 **Why still spawn a real process in two tests.** In-process tests can't prove that the shebang works, that `@shakedown-dev/core` resolves through the workspace symlink from compiled JavaScript, or that the OS really sees exit status 2. `spawnSync(process.execPath, [bin, …])` checks exactly that.
 
@@ -390,7 +390,7 @@ That should print `unknown command 'frobnicate'` and `exit=2`.
 pnpm test --project cli
 ```
 
-That should report 8 tests passing.
+That should report 9 tests passing (12 after the Phase 0 review added internal-error tests).
 
 ### What could break and how we'd notice
 
@@ -621,3 +621,24 @@ shasum -a 256 LICENSE
 **Q: Why Apache-2.0 rather than MIT for an open-source developer tool?**
 
 **Model answer:** Both are permissive, so anyone can use, modify and embed the code, including commercially. That's what I want, because adoption in companies' CI pipelines is the goal. Apache-2.0 adds two things MIT lacks. First, an explicit patent license from every contributor, so a user can't later be sued by a contributor over patents covering what that contributor submitted. Second, a retaliation clause: anyone who brings a patent claim over the work loses their license. Larger companies' legal teams often prefer that clarity, which lowers friction to adopting the tool. The costs are small: a longer text, keeping a NOTICE file if we add one, and marking modified files. The hosted part of the product lives in a separate private repo, so the permissive license on the open-source core doesn't give that away.
+
+---
+
+## Phase 0 review
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+
+Before opening the Phase 0 PR, I re-read every tracked file looking for bugs and risks. Fixed:
+
+| Finding | Why it mattered | Fix |
+|---|---|---|
+| An unexpected crash exited with code **1** | Node's default for an uncaught error is 1, which our contract reserves for "tasks failed". CI would read a Shakedown bug as *your docs failed* | New exit code **70** (`InternalError`, BSD `EX_SOFTWARE`). `bin.ts` catches anything `run()` throws, prints "this is a bug in Shakedown" with the stack and the issues link, and exits 70. Verified by injecting a throw, building and running: exit 70 |
+| `spawnSync` in `bin.test.ts` had no timeout | `spawnSync` blocks the event loop, so Vitest's test timeout can't fire. A hung binary would hang the whole run and CI until the 15-minute job limit | `timeout: 10_000` kills the child |
+| `vitest.config.ts` listed packages by hand | A new package's tests would silently never run | Projects are discovered from `packages/*/src` |
+| Learning log said 8 CLI tests | There were 9 (7 in-process, 2 spawned) | Corrected |
+
+Checked and fine: a fresh clone installs with no warnings and no blocked build scripts; every relative doc link resolves; `LICENSE` matches the canonical hash.
+
+**Lesson:** exit codes are part of an API, and so is what happens when *nothing* handles an error. Decide the crash behavior explicitly; the runtime's default may collide with a meaning you've already assigned.
+
+Tests: 20 passing (5 files).
