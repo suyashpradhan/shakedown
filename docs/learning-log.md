@@ -1497,7 +1497,7 @@ Guards broken on purpose:
 | `docs/tasks.md` | The task format, for people writing tasks |
 | `core/src/tasks.test.ts` | 12 tests on real folders |
 | `core/src/orchestrator.test.ts` | 8 tests, end to end against real Docker with a scripted agent, offline |
-| `cli/src/commands/run.test.ts` | 13 tests with the loaders and `runAll` replaced by fakes |
+| `cli/src/commands/run.test.ts` | 14 tests with the loaders and `runAll` replaced by fakes |
 
 ### Why it exists
 
@@ -1541,7 +1541,7 @@ Three kinds of error stop everything: Docker gone, an image build failed, and a 
 pnpm test
 ```
 
-Expect 322 tests passing and 2 skipped in 33 files. The orchestrator tests take about 13 seconds.
+Expect 323 tests passing and 2 skipped in 33 files. The orchestrator tests take about 13 seconds.
 
 The error paths, offline. In an empty folder, put a `shakedown.config.mjs` containing `export default { models: [{ provider: "openrouter", id: "anthropic/claude-haiku-5.5" }] };` and a `tasks/greet/task.yaml` like the one in [tasks.md](tasks.md), without `prompt.md`. Then, from that folder:
 
@@ -1592,6 +1592,8 @@ Guards broken on purpose:
 
 One existing test broke along the way: the runner's sweep test. Its "stale" resources were sometimes removed by the orchestrator tests' own start-up sweep, running at the same time in another test file, before the sweep under test could report them. Two sweeps at once is a real situation (two `shakedown run` processes on one machine), and it's safe. The test now checks the outcome (the stale resources are gone, the others stay) rather than which sweep removed them.
 
+The first live run then turned up a trap in the guard-breaking itself. It passed, but its `workspace.diff` said `fatal: not a git repository`. The source was fine; the compiled `dist/` still had the "no baseline commit" break in it. The script restored each file from a copy, which put back an *older* modification time, so `tsc -b` judged the build output newer than the source and skipped it. Vitest runs the TypeScript sources, so every test passed; the CLI runs `dist/`, so it ran the broken code. A clean rebuild (`pnpm clean && pnpm build`) fixed it. Two lessons: after editing files behind a tool's back, rebuild from clean, and test the built CLI, not only the sources. If a manual run ever disagrees with the tests, suspect a stale build first.
+
 ### What could break and how we'd notice
 
 | Failure | Symptom | Fix |
@@ -1602,6 +1604,7 @@ One existing test broke along the way: the runner's sweep test. Its "stale" reso
 | A transient provider error | That run is `error`; the others continue | Rerun. Retries come if real runs show they're worth it |
 | A task's check calls the API | Its requests aren't counted as the agent's | By design: records are copied before checks |
 | Shakedown crashes mid-run | That run's folder has no verdict and no `endedAt` | Expected; the next start-up sweep removes its containers |
+| `dist/` older than the source it came from | The CLI behaves differently from the tests | `pnpm clean && pnpm build` |
 
 ### Interview question
 
