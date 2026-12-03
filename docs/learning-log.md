@@ -320,3 +320,89 @@ To see a type error stop the run, add `const n: number = "x";` to any test file 
 **Q: Vitest already runs TypeScript. Why do your tests also go through `tsc`?**
 
 **Model answer:** Vitest, like most fast TypeScript tools (esbuild, Vite, Node's type stripping), only *removes* type annotations. It never *checks* them, which is what makes it fast. So a test can pass while being type-incorrect, for example by calling a function with the wrong argument shape that happens to work at runtime. In a project where tests are part of "done", that's a gap. Our tests are part of each package's `tsc -b` build, and `pnpm test` runs that build first, so type errors in source or tests fail the run. The build is incremental, so this costs about a tenth of a second when nothing changed. It also guarantees cross-package imports, which go through each package's compiled `dist/`, are never stale.
+
+---
+
+## Step 0.5: The `shakedown` command (commander)
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+**ADR:** [0008](decisions/0008-cli-parsing-and-exit-codes.md)
+
+### What we built
+
+| File | Role |
+|---|---|
+| `packages/cli/src/exit-codes.ts` | The four exit codes (0 success, 1 tasks failed, 2 usage/config error, 3 environment error) |
+| `packages/cli/src/program.ts` | `createProgram(io)` builds the command tree; `run(argv, io)` parses, runs, and **returns** an exit code |
+| `packages/cli/src/bin.ts` | Three lines: `process.exitCode = await run(process.argv)` |
+| `program.test.ts`, `bin.test.ts` | 8 CLI tests: 6 in-process, 2 that spawn the real binary |
+| root `pnpm shakedown` | `tsc -b && node packages/cli/dist/bin.js`, so it always runs fresh code |
+
+New dependency: `commander@15.1.0` in `@shakedown-dev/cli` only.
+
+Behavior:
+
+```
+shakedown               → help, exit 0
+shakedown -h / --help   → help, exit 0
+shakedown -v / --version→ 0.0.0, exit 0
+shakedown --hepl        → error: unknown option '--hepl' (Did you mean --help?), exit 2
+shakedown frobnicate    → error: unknown command 'frobnicate', exit 2
+```
+
+### Why it exists
+
+It's the front door, and the spec asks for honest output, great errors and documented exit codes. The exit codes matter beyond politeness: CI jobs and the future GitHub Action will decide pass or fail by them, so they're a contract from day one.
+
+### How it works
+
+**Commander in one paragraph.** You describe the CLI declaratively (name, description, options, later subcommands), then call `parseAsync(argv)`. Commander matches the words against that description, generates `--help` from it, prints errors such as `unknown option`, and suggests corrections for typos. By default it then calls `process.exit()` itself. We turn that off.
+
+**`exitOverride()`: why we don't let commander exit.** `process.exit()` stops Node immediately, and anything still queued for stdout can be lost when output is piped (`shakedown --json | jq`). It also makes testing impossible: a test can't call a function that kills the test runner. With `exitOverride()`, commander *throws* a `CommanderError` with an `exitCode` instead. `run()` catches it and turns it into our code: 0 stays 0 (help and version), anything else becomes 2. `bin.ts` puts the result in `process.exitCode`, and Node exits with it once all output is flushed.
+
+**Dependency injection for output.** `createProgram(io)` takes `{ stdout, stderr }` functions and passes them to commander's `configureOutput`. In production they write to the real streams; in tests they append to strings. That's why 6 of the 8 tests run as plain function calls, with no process spawning.
+
+**Why still spawn a real process in two tests.** In-process tests can't prove that the shebang works, that `@shakedown-dev/core` resolves through the workspace symlink from compiled JavaScript, or that the OS really sees exit status 2. `spawnSync(process.execPath, [bin, …])` checks exactly that.
+
+**The unknown-command fix.** With no subcommands defined, commander reports `shakedown frobnicate` as "too many arguments. Expected 0 arguments but got 1". That's accurate, but it doesn't tell the user what went wrong. The root action now sees leftover words and calls `program.error("error: unknown command 'frobnicate'")` with exit code 2. Once real subcommands exist, commander matches them before the root action runs, so this only fires for words that aren't commands.
+
+**Why the exit codes live in the CLI package, not `core`.** Exit codes only make sense for a process. A library caller of `@shakedown-dev/core` gets a typed error or a report object, not a number. When core's typed errors arrive in Phase 1, they'll carry a category, and `run()` will map categories to codes in one place.
+
+### How to test it manually
+
+```bash
+pnpm shakedown --help
+```
+
+```bash
+pnpm shakedown --hepl; echo "exit=$?"
+```
+
+That should print the suggestion `Did you mean --help?` and `exit=2`.
+
+```bash
+pnpm shakedown frobnicate; echo "exit=$?"
+```
+
+That should print `unknown command 'frobnicate'` and `exit=2`.
+
+```bash
+pnpm test --project cli
+```
+
+That should report 8 tests passing.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Someone calls `process.exit()` deep in a command | Truncated piped output, tests killed mid-run | Return an exit code or throw a typed error; only `bin.ts` touches `process` |
+| A future command leaves a timer or socket open | The process hangs after printing its result | Close handles (Docker client, servers) in `finally` blocks; Phase 1 cleanup tests catch this |
+| A commander upgrade changes its error messages | `program.test.ts` string assertions fail | Expected. Update the test, or pin the old version |
+| Exit code semantics drift | CI scripts misbehave silently | Codes live in one file; changing a meaning is a breaking change (ADR 0008) |
+
+### Interview question
+
+**Q: Why does your CLI set `process.exitCode` instead of calling `process.exit()`?**
+
+**Model answer:** `process.exit()` terminates synchronously. When stdout is a pipe, writes are asynchronous, so data still in the buffer can be dropped. That's a real bug for a tool with a `--json` mode that people pipe into `jq`. Setting `process.exitCode` lets the event loop drain and Node exit naturally with that code. The design benefit is just as big: the entry point is a function, `run(argv, io)`, that returns a number, so I can unit-test every CLI path as a function call with injected output buffers, and keep only a couple of slower tests that spawn the real binary. The trade-off is that a leaked handle (an open socket or timer) keeps the process alive, so I have to close resources properly. In a tool that manages Docker containers, I need that discipline anyway.
