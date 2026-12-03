@@ -658,3 +658,91 @@ Tests: 20 passing (5 files).
 
 **Interview question.** *Q: Why does a CLI tool care which domain its Docker labels use?*
 **A:** Labels are how the tool finds its own resources later. Our cleanup runs `docker ps --filter label=<prefix>.run` and removes what matches, including after a crash. If two tools share a namespace, one tool's cleanup can destroy the other's containers. Reverse DNS of a domain you control is a cheap global uniqueness guarantee, the same idea as Java package names. With no domain of my own yet, I used `io.github.<username>`, which GitHub assigns to my account, rather than a domain I don't own.
+
+---
+
+## Step 1.1: Data schemas and typed errors
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADRs:** [0013](decisions/0013-data-schemas-with-zod.md), [0014](decisions/0014-typed-errors.md)
+**New dependency:** `zod@4.6.7` in `@shakedown-dev/schemas` (approved before install)
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/common.ts` | Shared building blocks: `SCHEMA_VERSION`, slugs, timestamps, hostnames, workspace paths, regex sources, text previews |
+| `schemas/src/task.ts` | `TargetSchema`, `TaskManifestSchema` (the contents of `task.yaml`) |
+| `schemas/src/check.ts` | `CheckSpecSchema` (six check types) and `CheckResultSchema` |
+| `schemas/src/trajectory.ts` | `TrajectoryStepSchema`: nine step kinds every agent adapter maps onto |
+| `schemas/src/http.ts` | `HttpExchangeSchema`: one line of the proxy's `http.jsonl` |
+| `schemas/src/run.ts` | `RunMetaSchema` (`meta.json`), `VerdictSchema` (`verdict.json`) |
+| `schemas/src/errors.ts` | `ShakedownError`, the `ERROR_CODES` table, `parseOrThrow` |
+| `cli/src/exit-codes.ts` | `exitCodeFor(category)`: the one place categories become exit codes |
+| `cli/src/program.ts` | `handleError` prints `error [CODE]: …` and a hint, and returns the exit code |
+
+### Why it exists
+
+Everything later in Phase 1 reads or writes one of these shapes. The checks engine reads `CheckSpec`, the OpenCode adapter emits `TrajectoryStep`, the proxy writes `HttpExchange`, and storage writes `RunMeta` and `Verdict`. Defining them first means each later step is written against a fixed contract instead of inventing its own format.
+
+Typed errors exist because of the exit-code contract. "Your config is wrong" (2), "Docker isn't running" (3) and "Shakedown has a bug" (70) need different reactions from a person or a CI script. The CLI can only tell them apart if the error says which kind it is.
+
+### How it works
+
+**One definition, two uses.** `TaskManifestSchema` is a runtime validator. `z.infer<typeof TaskManifestSchema>` is the matching TypeScript type. Because the type is derived from the validator, they can't drift apart.
+
+**Strict for people, tolerant for machines.** `task.yaml` is written by people, so it uses `z.strictObject`: an unknown key like `timeout` (instead of `timeoutSec`) is an error. Without this, the typo is silently ignored and the task runs with the default, which is a bug you'd spend an hour finding. `meta.json` is written by Shakedown, so it uses `z.object`, which drops unknown keys. A future Shakedown can then add an optional field without breaking older readers.
+
+**Discriminated unions.** A check is one of six shapes, told apart by its `type` field. zod reads `type` first and validates against just that shape, so the error says "expected 'fileExists' | 'fileContains' | …" instead of six failures at once. TypeScript does the same: inside `if (check.type === "httpRequestMade")`, it knows `check.host` exists.
+
+**Guards against hostile input.** In Phase 2 an LLM writes tasks, so task files are untrusted:
+
+- Workspace paths reject `/etc/passwd`, `C:\…` and any `..` segment.
+- Regex fields must compile, so a broken pattern fails at load time, not mid-run.
+- Docs URLs must be `http(s)`. We checked: zod's `z.url()` accepts `file:///etc/passwd`, so we use `z.httpUrl()`.
+- There is no "run this code" check type. Command checks run inside the sandbox, never on the host.
+
+**Errors.** `new ShakedownError("DOCKER_UNAVAILABLE", "Docker is not running", { hint })` looks up the category (`environment`) from the code. You can't pass the wrong category because you can't pass one at all. The CLI's `exitCodeFor` is a `switch` whose `default` branch assigns the category to `never`. If someone adds a category and forgets to map it, TypeScript reports that the new value isn't assignable to `never`, and the build fails.
+
+**Why errors live in `schemas`, not `core`.** I had planned `core`. But `runner` must throw `DOCKER_UNAVAILABLE`, and `runner` can't import from `core` (dependencies only point one way). `schemas` is the package everyone depends on, and the error class needs no Node APIs.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 100 passing tests in 11 files. To see a real validation message:
+
+```bash
+pnpm build && node --input-type=module -e '
+import { TaskManifestSchema, parseOrThrow } from "./packages/schemas/dist/index.js";
+parseOrThrow(TaskManifestSchema, { id: "Bad Id", timeoutSec: "60" }, { code: "INVALID_TASK", source: "task.yaml" });
+'
+```
+
+It throws a `ShakedownError` listing every problem with its path (`→ at id`, `→ at timeoutSec`, …).
+
+Guards I broke on purpose to check they bite:
+
+| Break | Caught by |
+|---|---|
+| Add an error category with no exit code | Build: `Type '"network"' is not assignable to type 'never'` |
+| Use `z.url()` for `docsUrl` | 4 tests: `file:`, `javascript:` and `ftp:` URLs accepted |
+| Remove the `..` check on workspace paths | 4 tests, including a check pointing at `../../.env` |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A schema rejects real agent output | Runs end with a parse error in the adapter (step 1.7) | Loosen the field, add the real sample as a test fixture |
+| A schema is too loose | Bad data reaches the checks engine and fails confusingly | Tighten the field; add a rejection test |
+| A breaking change ships without bumping `SCHEMA_VERSION` | Old run folders fail to load or load wrong | The version literal makes old files fail loudly; review schema diffs in PRs |
+| Two copies of `schemas` installed | `instanceof ShakedownError` is false, so config errors exit 70 | pnpm workspace linking keeps one copy; the fixed version group keeps versions aligned |
+| A new trajectory kind without an example | Test "has an example for every kind" fails | Add the example |
+
+### Interview question
+
+**Q: Why validate at runtime when you already have TypeScript types?**
+
+**Model answer:** TypeScript types are erased at compile time, so they only describe what the code *assumes*. Data that crosses a boundary (a YAML file someone wrote, JSON from disk, an agent's event stream, output from an LLM) can be anything. Without runtime validation, a wrong shape doesn't fail where it enters. It fails three functions later as `undefined is not a function`, far from the cause. So I validate at every boundary and trust the types inside. zod lets me write the shape once and derive the type from it, so the validator and the type can't disagree. I also choose the strictness per source: files people write reject unknown keys to catch typos, and files the tool writes drop unknown keys so newer versions can add fields without breaking older readers.

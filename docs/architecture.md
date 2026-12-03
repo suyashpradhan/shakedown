@@ -47,7 +47,7 @@ schemas  ◄── runner ◄── core ◄── cli
 
 | Package | npm | Responsibility | Status |
 |---|---|---|---|
-| `@shakedown-dev/schemas` | public | Data shapes for every concept; `SCHEMA_VERSION` | Skeleton |
+| `@shakedown-dev/schemas` | public | Data shapes for every concept; `SCHEMA_VERSION`; `ShakedownError` | Task, check, run, trajectory, HTTP schemas; typed errors |
 | `@shakedown-dev/runner` | public | Docker sandbox, proxy, agent adapters, cleanup | Skeleton |
 | `@shakedown-dev/core` | public, **the** API | Everything else; re-exports `schemas` | Skeleton (`SHAKEDOWN_VERSION`) |
 | `@shakedown-dev/cli` | public, `bin: shakedown` | Commands, prompts, output, exit codes. Thin: no domain logic | `--help`, `--version`, exit codes |
@@ -60,7 +60,8 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Component | Package | Responsibility | Phase |
 |---|---|---|---|
 | CLI | cli | Parse commands, render output, map errors to exit codes ([ADR 0008](decisions/0008-cli-parsing-and-exit-codes.md)) | 0 ✓, grows every phase |
-| Schemas | schemas | zod schemas, inferred TS types, `schemaVersion` on every artifact | 1 |
+| Schemas | schemas | zod schemas, inferred TS types, `schemaVersion` on every artifact ([ADR 0013](decisions/0013-data-schemas-with-zod.md)) | 1 ✓ |
+| Typed errors | schemas | `ShakedownError`: stable code, category, hint; the CLI maps category to exit code ([ADR 0014](decisions/0014-typed-errors.md)) | 1 ✓ |
 | Config | core | Load and validate `shakedown.config.ts` | 1 |
 | Sandbox runner | runner | Network, containers, limits, timeouts, guaranteed cleanup | 1 |
 | Proxy | runner | Record all traffic; swap placeholder keys; guards; later rewrite | 1 (rewrite: 3) |
@@ -79,9 +80,9 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Dashboard | dashboard | Overview, runs, findings, fixes, experiments | 4 |
 | Report bundler + redactor | core | Portable, secret-free report bundle | 5 |
 
-## Data model (planned)
+## Data model
 
-The concepts, named the same everywhere. They become zod schemas in `schemas` from Phase 1, each file carrying `schemaVersion` (currently `1`).
+The concepts, named the same everywhere. `Target`, `Task`, `Check`, `Run`, `Trajectory` and `Verdict` are zod schemas in `schemas` ([ADR 0013](decisions/0013-data-schemas-with-zod.md)); the rest arrive with the phases that need them. Every top-level file carries `schemaVersion` (currently `1`). [`report-format.md`](report-format.md) maps files to schemas.
 
 | Concept | One line |
 |---|---|

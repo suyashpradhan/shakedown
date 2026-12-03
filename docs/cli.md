@@ -30,6 +30,25 @@ error: unknown command 'frobnicate'
 (run `shakedown --help` for usage)
 ```
 
+Shakedown's own errors print a stable code, the message and, when there is one, a hint. The code says what kind of failure it is, and that decides the exit code ([ADR 0014](decisions/0014-typed-errors.md)):
+
+```
+error [INVALID_TASK]: tasks/current-temperature/task.yaml is invalid:
+✖ Invalid input: expected number, received string
+  → at timeoutSec
+hint: See the task format in docs/report-format.md.
+```
+
+| Code | Category | Exit code | Meaning |
+|---|---|---|---|
+| `INVALID_ARGUMENT` | usage | 2 | A command-line value is out of range or malformed |
+| `INVALID_CONFIG` | config | 2 | The config file failed validation |
+| `INVALID_TASK` | config | 2 | A task file failed validation |
+| `DOCKER_UNAVAILABLE` | environment | 3 | Docker isn't installed, isn't running, or can't be reached |
+| `INTERNAL` | internal | 70 | Shakedown detected a state that should be impossible: a bug |
+
+Codes are stable once released; new ones are added as features need them. No command raises them yet: they arrive with `run` and `doctor` later in Phase 1.
+
 ## Exit codes
 
 Scripts and CI can rely on these. Adding a code is allowed; changing what an existing code means is a breaking change ([ADR 0008](decisions/0008-cli-parsing-and-exit-codes.md)).
