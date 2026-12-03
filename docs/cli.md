@@ -42,8 +42,11 @@ hint: See the task format in docs/report-format.md.
 | Code | Category | Exit code | Meaning |
 |---|---|---|---|
 | `INVALID_ARGUMENT` | usage | 2 | A command-line value is out of range or malformed |
-| `INVALID_CONFIG` | config | 2 | The config file failed validation |
+| `CONFIG_NOT_FOUND` | config | 2 | No `shakedown.config.ts` in the current folder, or the `--config` path doesn't exist |
+| `INVALID_CONFIG` | config | 2 | The config file failed to load or validate, or there is more than one |
 | `INVALID_TASK` | config | 2 | A task file failed validation |
+| `MISSING_SECRET` | environment | 3 | A key the config needs isn't set in the environment or `.env` |
+| `LIVE_KEY_REFUSED` | environment | 3 | A key is a live (production) key; use a test-mode key |
 | `DOCKER_UNAVAILABLE` | environment | 3 | Docker isn't installed, isn't running, or can't be reached |
 | `INTERNAL` | internal | 70 | Shakedown detected a state that should be impossible: a bug |
 

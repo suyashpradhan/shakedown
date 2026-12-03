@@ -746,3 +746,89 @@ Guards I broke on purpose to check they bite:
 **Q: Why validate at runtime when you already have TypeScript types?**
 
 **Model answer:** TypeScript types are erased at compile time, so they only describe what the code *assumes*. Data that crosses a boundary (a YAML file someone wrote, JSON from disk, an agent's event stream, output from an LLM) can be anything. Without runtime validation, a wrong shape doesn't fail where it enters. It fails three functions later as `undefined is not a function`, far from the cause. So I validate at every boundary and trust the types inside. zod lets me write the shape once and derive the type from it, so the validator and the type can't disagree. I also choose the strictness per source: files people write reject unknown keys to catch typos, and files the tool writes drop unknown keys so newer versions can add fields without breaking older readers.
+
+---
+
+## Step 1.2: Config, `.env` and secrets
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADRs:** [0015](decisions/0015-config-loading-with-node-type-stripping.md), [0016](decisions/0016-handling-secrets.md)
+**New dependencies:** none. Node's minimum went from 22.13.0 to 22.18.0 instead (your choice over adding jiti).
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/config.ts` | `ShakedownConfigSchema`: models, agents, repeats, budget, allowed hosts, secrets |
+| `core/src/config.ts` | `defineConfig`, `loadConfig`: find the file, run it, validate it, hash it |
+| `core/src/secrets.ts` | `Secret`, `readEnvFile`, `resolveSecrets`: keys from the shell or `.env`, scoped to hosts, live keys refused |
+| `core/src/hash.ts` | `canonicalJson` and `sha256Hex`, for the config hash every run records |
+| `.env.example` | The variables to fill in, with what each is for |
+| `docs/configuration.md` | User-facing reference for every field and how keys are handled |
+
+Three new error codes: `CONFIG_NOT_FOUND`, `MISSING_SECRET` and `LIVE_KEY_REFUSED`. `INVALID_CONFIG` now also covers a config file that fails to load.
+
+### Why it exists
+
+Every later step needs to know which models to use, how many repeats, the budget, and which keys exist. The config is that single source. The config hash lets a run say exactly which settings produced it, which is half of "runs are reproducible from `meta.json`". Secrets need care now because step 1.4 (the proxy) is where real keys start moving.
+
+### How it works
+
+**Running a `.ts` file without a compiler.** Since Node 22.18, `import("./shakedown.config.ts")` just works: Node replaces type annotations with spaces and runs the rest. Spaces rather than deletion means line and column numbers stay correct, so no source maps are needed. The catch is that some TypeScript features *generate* JavaScript (an `enum` becomes an object), and Node won't do that. The loader catches that error and says "use a union of string literals instead".
+
+**Defaults in nested objects (a zod 4 gotcha).** `budget: BudgetSchema.default({})` looks right but yields `budget: {}`. In zod 4, `.default(x)` returns `x` as-is without parsing it, so the inner defaults never run. `.prefault({})` feeds `{}` through the schema, so `maxUsdPerRun: 2` and `maxUsdTotal: 10` appear. A test fails if someone "simplifies" it back.
+
+**A hash that doesn't depend on key order.** `JSON.stringify({a:1,b:2})` and `JSON.stringify({b:2,a:1})` differ, so hashing raw JSON would give two hashes for the same settings. `canonicalJson` sorts object keys at every level first. Paths are hashed as written (`"tasks"`), not resolved (`/Users/you/…/tasks`), so the same config gives the same hash on every machine.
+
+**Secrets.**
+
+- The config holds variable *names*. Values come from the shell or `.env`, and the shell wins. That's the dotenv convention, and it lets CI set real variables without a file.
+- `.env` is parsed with `util.parseEnv` into a plain object rather than loaded into `process.env`. Docker and the agent are child processes, and child processes inherit `process.env`. Keeping keys out of it means nothing inherits them by accident.
+- Each secret lists the hosts it may go to. The proxy (step 1.4) will inject the real value only there. If a malicious docs page convinces the agent to send its key to `evil.example`, what leaves is a placeholder.
+- Live Stripe keys (`sk_live_`, `rk_live_`, `pk_live_`) are refused before anything runs.
+- A value is held in a `Secret` object. Its `#value` is a real private field (JavaScript, not just TypeScript), so `JSON.stringify`, `console.log` and `{ ...secret }` can't see it. You have to call `reveal()`. I first also added a custom `console.log` hook. Breaking guards on purpose showed the tests still passed without it, because the private field was already doing the work. So I removed the hook and kept only what a test proves.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 137 passing tests in 15 files. The 12 loader tests each start a real `node` process. That's deliberate: inside Vitest, `import()` goes through Vite, which compiles TypeScript itself. I checked: Vite happily ran an enum config that real Node rejects. So in-process tests would pass while users fail.
+
+Try the loader yourself:
+
+```bash
+mkdir -p /tmp/sd && cd /tmp/sd
+printf 'export default { models: [{ provider: "openrouter", id: "x" }], repeat: 3 };\n' > shakedown.config.ts
+node --input-type=module -e 'import { loadConfig } from "'"$OLDPWD"'/packages/core/dist/index.js"; try { await loadConfig() } catch (e) { console.log(e.code, e.message) }'
+```
+
+It prints `INVALID_CONFIG` with `Unrecognized key: "repeat"`. Fix the typo and run it again to see the resolved config.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| `budget: …default({})` instead of `prefault({})` | 2 tests: budget defaults missing |
+| `Secret.value` as a public field | Redaction test: the key appears in `JSON.stringify` and `console.log` |
+| Remove `toString`/`toJSON` | Placeholder test: shows `[object Object]` |
+| Skip the live-key check | 4 tests, one per live prefix plus "no value in error messages" |
+| Hash without sorting keys | Key-order test |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| User on Node < 22.18 | `INVALID_CONFIG` with "needs Node 22.18 or newer"; `engines` warns at install | Upgrade Node |
+| User's project is CommonJS | `INVALID_CONFIG` with the `.mts` hint | Rename the file |
+| A key leaks through `reveal()` | Only visible in review | Each `reveal()` call is a review point; there are none outside tests yet |
+| A product's live keys have no known prefix | A live key is accepted | Add its pattern to `LIVE_KEY_PATTERNS` |
+| Config import has side effects (network, files) | Slow or surprising startup | It's the user's code, like any `*.config.ts`; documented as such |
+| Same process loads the config twice | Node caches the module, so edits aren't seen | Not an issue for a one-shot CLI; the dashboard (Phase 4) must restart or load in a child process |
+
+### Interview question
+
+**Q: Your tool needs real API keys, but runs untrusted code (a coding agent following third-party docs). How do you keep the keys safe?**
+
+**Model answer:** I never give the untrusted code the keys. The agent runs in a sandbox that only has placeholders, and its only network route is through a proxy I control. The proxy swaps placeholders for real values, but only on requests to hosts allowed for that key. So even if a prompt injection makes the agent exfiltrate its credentials, what leaves is the placeholder. Around that I add cheap defenses in depth. Keys come from the environment, so they never sit in committed config. They're read into a plain object, not `process.env`, so child processes don't inherit them. Live production keys are refused outright. In-process, keys sit in an object with a private field that doesn't serialize or log, so a stray `console.log(config)` can't leak one. And I tested each guard by removing it and watching a test fail.

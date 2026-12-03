@@ -43,7 +43,7 @@ A *shakedown run* is a new ship's first test voyage, taken to find every problem
 
 Requirements:
 
-- Node.js 22.13 or newer
+- Node.js 22.18 or newer
 - pnpm. Any version works, because pnpm switches to the version pinned in `package.json`:
   ```bash
   npm install -g pnpm
@@ -64,7 +64,7 @@ pnpm install
 | `pnpm shakedown --help` | Build and run the CLI from source |
 | `pnpm changeset` | Describe a user-visible change for the next release |
 
-CI runs install, Biome, build and tests on every pull request, with Node 22.13 and 24.
+CI runs install, Biome, build and tests on every pull request, with Node 22.18 and 24.
 
 ## Repository layout
 
@@ -78,6 +78,7 @@ packages/
 docs/
   architecture.md   How it fits together
   cli.md            Commands, flags, exit codes
+  configuration.md  shakedown.config.ts, keys and secrets
   report-format.md  On-disk and report formats
   decisions/        Architecture decision records (ADRs)
   learning-log.md   What each build step does and why
@@ -87,6 +88,7 @@ docs/
 
 - [Architecture](docs/architecture.md)
 - [CLI reference](docs/cli.md)
+- [Configuration](docs/configuration.md)
 - [Report and artifact formats](docs/report-format.md)
 - [Decision records](docs/decisions/)
 - [Learning log](docs/learning-log.md)
