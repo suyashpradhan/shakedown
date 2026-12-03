@@ -250,3 +250,73 @@ To see the guards fire, try each of these, then undo it:
 **Q: Your packages had a circular dependency. How did you find it, how did you break it, and how do you stop it coming back?**
 
 **Model answer:** I found it on paper before writing code: the orchestrator in `core` needed to call `runner`, and `runner`'s adapters needed to produce `TrajectoryStep`, which was defined in `core`. The usual fixes are dependency inversion (define an interface in the high-level package and inject the implementation) or extracting the shared piece into a lower package. I extracted, because there was a second consumer: the browser dashboard needed the same types without any Node code. So a `schemas` package of pure data definitions sits at the bottom, and everything depends downward. Three checks keep it that way, and I tested each: pnpm's strict `node_modules` makes an undeclared import fail; TypeScript project references reject a cyclic graph with `TS6202`; and `schemas` compiles without Node type definitions, so it can't quietly start using Node APIs.
+
+---
+
+## Step 0.4: Vitest, one real test per package
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+**ADR:** [0007](decisions/0007-testing-with-vitest.md)
+
+### What we built
+
+- `vitest.config.ts` at the root: one test **project** per package.
+- `pnpm test` (build, then run all tests once) and `pnpm test:watch`.
+- Dev dependencies: `vitest@5.1.1` and `vite@8.3.8`. Vitest 5 requires Vite to be installed alongside it; Vite was already in the stack for the dashboard.
+- Four test files, 9 tests:
+
+| Package | What the test proves |
+|---|---|
+| `schemas` | `SCHEMA_VERSION` is a positive integer, so readers can compare versions with `<` and `>` |
+| `runner` | `DOCKER_LABEL_PREFIX` follows Docker's documented label-key rules: lowercase, `[a-z0-9.-]`, no `..` or `--`, namespaced, and not in Docker's reserved `com.docker` / `io.docker` / `org.dockerproject` namespaces |
+| `core` | `SHAKEDOWN_VERSION` equals the version in `core/package.json` and is valid semver; `core` re-exports `schemas` |
+| `cli` | The **compiled** `dist/bin.js`, started as a real Node process, prints the expected version line |
+
+### Why it exists
+
+"Tests are part of done" only works if running them is a single command that can't quietly test stale code. Each test checks something later phases depend on: run artifacts are tagged with the schema version, container cleanup filters by the label prefix, `meta.json` records the Shakedown version, and the `shakedown` binary has to start at all.
+
+### How it works
+
+**Vitest runs TypeScript without compiling it first.** It's built on Vite, which strips the types from each `.ts` file as it loads it. Stripping isn't checking: a test with a type error would still run. That's why our `tsc -b` build includes test files. `pnpm test` is `tsc -b && vitest run`, so a type error anywhere stops the run before any test executes.
+
+**Why build first.** `cli`'s test imports `@shakedown-dev/core`, which resolves to `packages/core/dist/index.js` (the `exports` field, ADR 0006). If `dist/` were stale, we'd be testing yesterday's code. `tsc -b` is incremental, so building first costs about 0.1s when nothing changed. The other option was a custom `exports` condition pointing tests at `src/`. It's faster in watch mode but has more edge cases. We chose the boring option.
+
+**Projects.** The root config defines four projects, one per package, each with an explicit `include` glob. The glob is required, not just tidy. I read Vitest 5's built-in defaults in `node_modules/vitest`: the default `exclude` is only `**/node_modules/**` and `**/.git/**`. Because our tests compile into `dist/`, a default config would also run `dist/*.test.js`, and every test would run twice. Projects also label each result with its package (`|runner|` in failure output), and `pnpm test --project core` runs one package.
+
+**Keeping tests out of the published package.** Each `package.json` lists `"files": ["dist", "src", "!**/*.test.*"]`. The `!` pattern excludes test files from the npm tarball. I checked with `pnpm pack --dry-run`: no `.test.` files in `core` or `cli`.
+
+**The CLI test runs the real binary.** It uses `execFileSync(process.execPath, [bin])`. `process.execPath` is the absolute path of the Node binary running the test, so the child uses the same Node version and doesn't depend on `PATH`. This exercises what unit tests can't: the shebang, ESM resolution across workspace symlinks, and `core` reading its `package.json` from disk at runtime.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+That should end with `Test Files 4 passed (4)` and `Tests 9 passed (9)`.
+
+```bash
+pnpm test --project runner
+```
+
+That runs only the 3 `runner` tests.
+
+To see a failure, change `DOCKER_LABEL_PREFIX` in `packages/runner/src/index.ts` to `"com.docker..Shakedown"` and run `pnpm test`. Three tests fail, each named by the rule it checks. Then undo the change.
+
+To see a type error stop the run, add `const n: number = "x";` to any test file and run `pnpm test`. `tsc` fails before Vitest starts.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A new package isn't added to the `packages` list in `vitest.config.ts` | Its tests silently never run | Add it to the list. Keep the package count in mind when reviewing the summary |
+| `pnpm test:watch` across packages | A test passes or fails against old code from another package's `dist/` | Run `pnpm build`, or `pnpm exec tsc -b --watch` in a second terminal |
+| Someone deletes the `include` globs | The test count doubles (dist copies run too) | Restore the globs |
+| The CLI output format changes in step 0.5 | `cli` test fails | Expected; the test changes with the CLI |
+
+### Interview question
+
+**Q: Vitest already runs TypeScript. Why do your tests also go through `tsc`?**
+
+**Model answer:** Vitest, like most fast TypeScript tools (esbuild, Vite, Node's type stripping), only *removes* type annotations. It never *checks* them, which is what makes it fast. So a test can pass while being type-incorrect, for example by calling a function with the wrong argument shape that happens to work at runtime. In a project where tests are part of "done", that's a gap. Our tests are part of each package's `tsc -b` build, and `pnpm test` runs that build first, so type errors in source or tests fail the run. The build is incremental, so this costs about a tenth of a second when nothing changed. It also guarantees cross-package imports, which go through each package's compiled `dist/`, are never stale.
