@@ -1,7 +1,7 @@
 import { SHAKEDOWN_VERSION } from "@shakedown-dev/core";
 import { describe, expect, it } from "vitest";
 import { ExitCode } from "./exit-codes.js";
-import { type CliIo, run } from "./program.js";
+import { type CliIo, formatInternalError, run } from "./program.js";
 
 function capture(): CliIo & { out: () => string; err: () => string } {
   let out = "";
@@ -60,5 +60,29 @@ describe("shakedown CLI", () => {
     const io = capture();
     expect(await run(argv("frobnicate"), io)).toBe(ExitCode.UsageOrConfigError);
     expect(io.err()).toContain("unknown command 'frobnicate'");
+  });
+});
+
+describe("internal errors", () => {
+  it("use a code distinct from every user-facing outcome", () => {
+    const others: number[] = [
+      ExitCode.Success,
+      ExitCode.TasksFailed,
+      ExitCode.UsageOrConfigError,
+      ExitCode.EnvironmentError,
+    ];
+    expect(others).not.toContain(ExitCode.InternalError);
+  });
+
+  it("say it's a bug, where to report it, and include the stack", () => {
+    const message = formatInternalError(new Error("kaboom"));
+    expect(message).toContain("bug in Shakedown");
+    expect(message).toContain("github.com/suyashpradhan/shakedown/issues");
+    expect(message).toContain("Error: kaboom");
+    expect(message).toMatch(/at .+program\.test\.ts/); // a stack frame
+  });
+
+  it("handle thrown values that aren't Error objects", () => {
+    expect(formatInternalError("just a string")).toContain("just a string");
   });
 });

@@ -40,6 +40,7 @@ Scripts and CI can rely on these. Adding a code is allowed; changing what an exi
 | 1 | Tasks failed | Runs completed, but the pass rate is below the configured threshold |
 | 2 | Usage or config error | Unknown command or option, missing argument, invalid `shakedown.config.ts` |
 | 3 | Environment error | Docker not running, image missing, required API key not set |
+| 70 | Internal error | A bug in Shakedown. The error and stack trace go to stderr with a link to report it |
 
 ## Output conventions
 

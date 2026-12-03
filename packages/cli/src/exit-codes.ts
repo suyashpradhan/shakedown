@@ -11,6 +11,12 @@ export const ExitCode = {
   UsageOrConfigError: 2,
   /** The machine isn't ready: Docker not running, image missing, key not set, etc. */
   EnvironmentError: 3,
+  /**
+   * A bug in Shakedown itself (an error nothing anticipated). Kept apart from 1 so
+   * CI never reads a crash as "your tasks failed". 70 is EX_SOFTWARE from BSD
+   * sysexits.h, the conventional code for an internal software error.
+   */
+  InternalError: 70,
 } as const;
 
 export type ExitCode = (typeof ExitCode)[keyof typeof ExitCode];

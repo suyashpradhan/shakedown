@@ -30,6 +30,9 @@
   | 1 | `TasksFailed` | Runs completed, but the pass rate is below the threshold |
   | 2 | `UsageOrConfigError` | Bad command line or bad config: the user must change their input |
   | 3 | `EnvironmentError` | The machine isn't ready: Docker down, missing image or key |
+  | 70 | `InternalError` | A bug in Shakedown: an error no handler anticipated |
+
+  Code 70 was added during the Phase 0 review, before this ADR was merged. Without it, an uncaught error makes Node exit with 1, which this contract reserves for "tasks failed", so CI would read a Shakedown crash as a docs failure. 70 is `EX_SOFTWARE` from BSD `sysexits.h`. `bin.ts` catches anything `run()` throws, prints a "this is a bug, please report it" message with the stack trace, and exits 70.
 
   Code 2 covers both usage errors (unknown option or command, missing argument) and config errors. Both mean "your input is wrong", and 2 is the conventional code for command-line misuse in POSIX shells.
 - **`run(argv, io)` returns an exit code and never calls `process.exit()`.** `bin.ts` sets `process.exitCode = await run(process.argv)`. Commander's `exitOverride()` makes it throw a `CommanderError` instead of exiting. `run()` maps its `exitCode` (0 for help/version, 1 for everything else) to our codes.

@@ -45,6 +45,20 @@ export function createProgram(io: CliIo = processIo): Command {
   return program;
 }
 
+const ISSUES_URL = "https://github.com/suyashpradhan/shakedown/issues";
+
+/** The message printed when an error escapes every handler: a bug, not a user mistake. */
+export function formatInternalError(error: unknown): string {
+  const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  return [
+    "shakedown: internal error. This is a bug in Shakedown, not in your setup.",
+    `Please report it with the details below: ${ISSUES_URL}`,
+    "",
+    detail,
+    "",
+  ].join("\n");
+}
+
 /**
  * Parses `argv` (in `process.argv` form), runs the matching command and returns
  * the exit code. It never calls `process.exit()`, so output is always flushed
