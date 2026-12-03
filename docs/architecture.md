@@ -70,7 +70,7 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Run environment | runner | Per-run networks, hardened proxy and sandbox, tar-on-stdin copies, `exec` with in-container timeouts, three-layer cleanup ([ADR 0020](decisions/0020-run-environment.md)) | 1 ✓ |
 | Proxy | runner | Record all traffic; swap placeholder keys; allowlist; fail closed. mitmproxy + `shakedown_proxy.py` ([ADR 0018](decisions/0018-recording-proxy.md)). Later: rewrite pages to test fixes | 1 ✓ image (wired into runs in 1.6; rewrite: 3) |
 | Agent adapters | runner | Run the agent headless and normalize its events to `TrajectoryStep`. OpenCode: prompt on stdin, only the model provider contacted, provider errors are `infra_error` ([ADR 0021](decisions/0021-opencode-adapter.md)) | 1 ✓ (OpenCode) |
-| Checks engine | core | Deterministic checks against workspace, shell, HTTP log | 1 |
+| Checks engine | core | Deterministic checks run inside the sandbox and against the agent's HTTP records; evidence per check; the run's verdict ([ADR 0022](decisions/0022-checks-engine.md)) | 1 ✓ |
 | Storage | core | Run artifacts on disk; SQLite index | 1 |
 | Orchestrator | core | Expand task × agent × model × repeat into runs; retries on infra errors only; events; abort | 1 |
 | Docs reader | core | `llms.txt`, sitemap, pages → markdown page map | 2 |
@@ -118,9 +118,9 @@ Report ─┬─ Target
 2. **Proxy.** Start the proxy container on the internal network (as `shakedown-proxy`) and the egress network, with its config (real keys) piped in on stdin. Wait for its ready line, which means its CA exists and its port accepts connections. It holds the real API keys; the sandbox never does.
 3. **Sandbox.** Create the sandbox on the internal network only. Copy in the proxy's CA certificate (the only CA it trusts; the image already points `HTTP(S)_PROXY` at `shakedown-proxy`) and the task's fixtures as the workspace (committed to git as a baseline). Start it with placeholder keys in its environment.
 4. **Agent.** Run the agent headless with the task prompt on stdin, its output capped per model call. Enforce the timeout inside the sandbox. Map its events to trajectory steps and keep the raw events ([ADR 0021](decisions/0021-opencode-adapter.md)). Streaming events and the step limit come with the orchestrator.
-5. **Checks.** Stop the agent. Run shell checks inside the sandbox. Take `git diff` of the workspace.
+5. **Checks.** Stop the agent. Copy the proxy's records first, so HTTP checks see only the agent's requests. Run every check inside the sandbox, in order; a check that can't run is `error`, not `fail`. Take `git diff` of the workspace.
 6. **Collect.** Read the proxy's HTTP log. Normalize agent events plus HTTP exchanges into one ordered trajectory.
-7. **Judge.** Evaluate checks to a verdict. Write artifacts to `.shakedown/runs/<runId>/`.
+7. **Judge.** Turn the exit reason and check results into a verdict: `error` if our side failed or there are no checks, then `incomplete`, `fail`, `pass` ([ADR 0022](decisions/0022-checks-engine.md)). Write artifacts to `.shakedown/runs/<runId>/`.
 8. **Clean up.** Remove containers and networks. This always runs: on success and error (`finally`), and on Ctrl+C, SIGTERM and SIGHUP (signal handlers). A sweep at start-up removes anything a crash or SIGKILL left behind, but only if its owning process is gone.
 
 Why the sandbox can't bypass the proxy: it has no route out except through the proxy container. A tool that ignores `HTTP_PROXY` simply fails, which we can see in the trajectory, rather than silently going unrecorded.

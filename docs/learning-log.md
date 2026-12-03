@@ -1310,3 +1310,87 @@ Guards broken on purpose:
 - one opt-in live test against a real model.
 
 And the parser counts what it doesn't recognize rather than failing, because the agent will change under us.
+
+## Step 1.8: The checks engine
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0022](decisions/0022-checks-engine.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/checks.ts` | `runChecks` (every check, in order, to a result with evidence), `decideVerdict` (exit reason + results → verdict), `parseHttpRecords` (reads `http.jsonl`) |
+| `core/src/checks.test.ts` | 25 unit tests with a stand-in sandbox and hand-made HTTP records |
+| `core/src/checks-sandbox.test.ts` | 7 tests against a real sandbox: real files, symlinks, a hostile file name, a hanging command, the proxy's real records |
+
+### Why it exists
+
+A run is worth nothing until something decides whether the agent succeeded. Checks are that decision, and their evidence is what a person reads when a run fails: not "fail" but "None of 3 requests to api.stripe.com matched: … POST /v1/customers → 400". Phase 3 analyses failures, and it starts from this evidence.
+
+### How it works
+
+**Nothing runs on the host.** File checks run `stat` and `head` inside the sandbox, as the agent's user. That matters because the agent controls the workspace. It could leave a symlink called `result.txt` that points at `/Users/you/.ssh/id_ed25519`. Read on the host, that link would expose a key. Read in the sandbox, it points at a path that doesn't exist there. The test makes exactly such a link, to a real file on the host, and the check finds nothing.
+
+**Paths are arguments, not code.** The file-reading script is fixed text, `if [ -f "$1" ]; then head -c "$2" -- "$1"; …`, and the path is passed after it as `$1`. The shell never parses the path as code, so a file called `my file $(touch pwned).txt` is just a name. I broke this on purpose, putting the path into the script text, and the sandbox test found a file called `pwned` in the workspace.
+
+**HTTP checks read a snapshot.** Command checks can make API calls too (`node verify.js` creating a test customer), and the proxy records those. If HTTP checks read the records after command checks ran, a check's own request could make `httpRequestMade` pass for an agent that never called the API. So the caller copies the records when the agent stops and hands them in. The engine's job is to read them. The orchestrator's job (1.10) is to take them at the right moment.
+
+**Error is not fail.** If the sandbox disappears mid-check, the check is `error`: we don't know what the agent did. Any `error` makes the verdict `error`, which says "this run tells you nothing about the docs", so it isn't counted against them.
+
+**No vacuous pass.** "Every check passed" is true of zero checks. A task with no checks gets `error`. Phase 2 will generate tasks, and a generator bug that drops the checks must not show up as a 100% pass rate.
+
+**The tests found two things.** First, with `stream: "both"`, I joined stdout and stderr with a newline even when stdout already ended with one, which made a blank line that broke a multi-line pattern. Second, the proxy records a request to a host that doesn't resolve as a transport `error`, not as the 502 page it showed the client. I'd expected 502. The record is the more honest of the two, since no server ever answered, so the test now expects it.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 273 tests passing and 2 skipped in 29 files. The sandbox checks tests take about 4 seconds.
+
+Try a check by hand against a running sandbox (from the repo root, after `pnpm build`):
+
+```bash
+node --input-type=module -e '
+import { RunEnvironment } from "./packages/runner/dist/index.js";
+import { CheckSpecSchema, decideVerdict, runChecks } from "./packages/core/dist/index.js";
+const run = await RunEnvironment.start({ runId: "manual-checks", proxy: { allow: [{ host: "example.com", category: "target" }], secrets: [] } });
+try {
+  await run.exec(["sh", "-c", "echo total: 42 > out.txt"], { timeoutMs: 10000 });
+  const checks = [
+    { id: "out-written", description: "out.txt has the total.", type: "fileContains", path: "out.txt", pattern: "^total: \\d+$", regex: true },
+    { id: "tests-pass", description: "The tests pass.", type: "commandSucceeds", command: "npm test" },
+  ].map((c) => CheckSpecSchema.parse(c));
+  const results = await runChecks(checks, { sandbox: run, http: [] });
+  console.log(decideVerdict({ runId: "manual-checks", exitReason: "completed", checks, results }));
+} finally { await run.close(); }'
+```
+
+The first check passes. The second fails, quoting npm's complaint that there's no `package.json`, so the verdict is `fail`.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Path put into the shell script's text | Unit test sees it in the script; sandbox test finds `pwned` created |
+| Zero checks allowed to pass | "never passes a task with no checks" |
+| Blocked requests counted as sent | "a request the proxy blocked wasn't made" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A regex that backtracks badly | A check takes seconds on a large file | Simplify the pattern; Phase 2 validates generated ones |
+| The string is past the first 1 MB | `fail` with "first 1 MB searched" | Point the check at a smaller file, or use a command check |
+| Records taken after command checks | `httpRequestMade` passes on the check's own request | The orchestrator copies records first (1.10) |
+| The agent left a server holding a port | A command check fails to start its own | Stop the agent's processes before checks, or use another port |
+| The sandbox dies during checks | Those checks are `error`, the verdict is `error` | Retried as an infrastructure failure |
+
+### Interview question
+
+**Q: Your tool runs assertions on files an untrusted process wrote. What can go wrong, and how do you design for it?**
+
+**Model answer:** The files are input from an adversary, even if the agent is only careless. The obvious risk is symlinks. If I read `result.txt` on the host and it links to the user's SSH key, my evidence now quotes a private key. So I never read on the host. Every file check runs inside the sandbox the agent ran in, where a link can only reach what the agent could already read. The second risk is names. A file called `$(touch pwned)` executes if the name is ever spliced into shell text. So the script is fixed, and names go in as positional arguments. I proved both with tests that do the attack, and I broke the guard to see the test fail. The third is size and time. A 2 GB log or a catastrophic regex shouldn't hang the run, so reads stop at 1 MB and the evidence says so. Finally, I keep "couldn't check" apart from "failed": if the sandbox dies, the result is `error`, and the verdict says the run tells us nothing about the docs, rather than blaming them.
