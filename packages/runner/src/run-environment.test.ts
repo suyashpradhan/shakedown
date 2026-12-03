@@ -131,6 +131,13 @@ describe("a run environment, from start to close", () => {
     });
   });
 
+  it("passes input to the command's stdin, unchanged", async () => {
+    const input = '-starts with a dash, has "quotes"\nand a second line\n';
+    expect((await run.exec(["cat"], { timeoutMs: 30_000, input })).stdout).toBe(input);
+    // Without input, stdin is empty rather than left open.
+    expect((await run.exec(["cat"], { timeoutMs: 30_000 })).stdout).toBe("");
+  });
+
   it("stops a command at its time limit, inside the sandbox", async () => {
     const started = Date.now();
     const result = await run.exec(["sleep", "60"], { timeoutMs: 1000 });

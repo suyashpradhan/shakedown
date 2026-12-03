@@ -57,6 +57,8 @@ export interface ExecOptions {
   env?: Readonly<Record<string, string>>;
   /** Default: the workspace. */
   cwd?: string;
+  /** Written to the command's stdin. Without it, stdin is empty. */
+  input?: string;
 }
 
 export interface ExecResult {
@@ -286,6 +288,7 @@ export class RunEnvironment {
     const result = await this.#run(
       [
         "exec",
+        ...(options.input === undefined ? [] : ["--interactive"]),
         "--workdir",
         options.cwd ?? SANDBOX_WORKDIR,
         ...Object.entries(options.env ?? {}).flatMap(([key, value]) => [
@@ -300,8 +303,11 @@ export class RunEnvironment {
         `${seconds}s`,
         ...command,
       ],
-      // A backstop in case the engine itself hangs.
-      { timeoutMs: seconds * 1000 + 15_000 },
+      {
+        // A backstop in case the engine itself hangs.
+        timeoutMs: seconds * 1000 + 15_000,
+        ...(options.input === undefined ? {} : { input: Buffer.from(options.input, "utf8") }),
+      },
     );
     if (result.exitCode !== 0 && /^Error response from daemon:/m.test(result.stderr)) {
       throw new ShakedownError(
