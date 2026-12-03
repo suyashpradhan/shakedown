@@ -406,3 +406,84 @@ That should report 8 tests passing.
 **Q: Why does your CLI set `process.exitCode` instead of calling `process.exit()`?**
 
 **Model answer:** `process.exit()` terminates synchronously. When stdout is a pipe, writes are asynchronous, so data still in the buffer can be dropped. That's a real bug for a tool with a `--json` mode that people pipe into `jq`. Setting `process.exitCode` lets the event loop drain and Node exit naturally with that code. The design benefit is just as big: the entry point is a function, `run(argv, io)`, that returns a number, so I can unit-test every CLI path as a function call with injected output buffers, and keep only a couple of slower tests that spawn the real binary. The trade-off is that a leaked handle (an open socket or timer) keeps the process alive, so I have to close resources properly. In a tool that manages Docker containers, I need that discipline anyway.
+
+---
+
+## Step 0.6: Changesets (versions and changelogs)
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+**ADR:** [0009](decisions/0009-versioning-with-changesets.md)
+
+### What we built
+
+- `.changeset/config.json`: the four published packages are a **fixed group** (always the same version); the private dashboard isn't versioned.
+- `.changeset/README.md`: a short explanation for contributors.
+- Scripts: `pnpm changeset` and `pnpm version-packages`.
+- Dev dependency: `@changesets/cli@3.0.3`.
+
+### Why it exists
+
+From 20 December we release often, and from v0.1.0 users rely on semver: a minor release must not break them. With four interdependent packages, doing that by hand means remembering to bump four `package.json` files, update the ranges they use for each other, and write a changelog, every time. Changesets turns that into one small file per change, written while the change is fresh, plus one command at release time.
+
+### How it works
+
+**The flow.**
+
+1. In a PR that changes behavior, run `pnpm changeset`. It asks which packages changed and how (patch/minor/major), and for a one-line summary. It writes something like `.changeset/dull-rules-build.md`:
+   ```md
+   ---
+   "@shakedown-dev/core": minor
+   ---
+
+   Add the shakedown CLI entry point
+   ```
+2. That file is committed with the code and reviewed like code. The summary is written for users, not developers.
+3. At release, `pnpm version-packages` reads every pending changeset, works out the new versions, edits `package.json` files, prepends entries to each package's `CHANGELOG.md`, and deletes the changeset files.
+
+**Fixed group.** We said all four packages move together. A `minor` change to `core` alone therefore bumps `schemas`, `runner`, `core` and `cli` to the same new version. I verified this in a scratch copy of the repo: everything went from `0.0.0` to `0.1.0`, and the dashboard stayed at `0.0.0`.
+
+**`workspace:*` at publish time.** Inside the repo, packages depend on each other with `workspace:*` ("whatever is in this repo"). That isn't a real version, so npm can't install it. When pnpm packs a package for publishing, it rewrites `workspace:*` to the exact current version. I checked the packed `core` tarball: its dependencies became `"@shakedown-dev/schemas": "0.1.0"` and `"@shakedown-dev/runner": "0.1.0"`.
+
+**Why I wrote the config by hand.** `changeset init` asks questions interactively and has no non-interactive mode, so it can't run in this environment. I wrote `config.json` from the JSON schema and defaults inside the installed `@changesets/config` package. Reading them showed two things that changed the config:
+
+- `fixed` accepts glob patterns. We still list names explicitly, so the private dashboard isn't caught by `@shakedown-dev/*`.
+- The `format: "auto"` default only knows Prettier, oxfmt and Deno, not Biome. So we set `format: false` rather than leave the behavior to detection.
+
+### How to test it manually
+
+`pnpm changeset status` won't work until `main` has its first commit. It fails with *Failed to find where HEAD diverged from "main"* because it compares your branch to `main`. After Phase 0 merges, try it in a scratch branch:
+
+```bash
+pnpm changeset --minor @shakedown-dev/core -m "Try a release"
+```
+
+```bash
+pnpm changeset status
+```
+
+That lists all four packages under `minor`.
+
+```bash
+pnpm version-packages && git diff --stat
+```
+
+That shows four `package.json` files at `0.1.0` and four new `CHANGELOG.md` files. Then throw it away:
+
+```bash
+git checkout -- . && git clean -fd packages .changeset
+```
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A PR changes behavior without a changeset | The change ships without a changelog entry or version bump | In CI after `main` exists: `changeset status --since=origin/main` fails when nothing describes the change (Phase 0.7 or 6) |
+| A new published package isn't added to `fixed` | It gets its own version line and drifts | Add it to the list. ADR 0009 says all published packages are in the group |
+| Someone sets `commit: true` | Version commits appear without review | Keep `false` |
+| The changelog nests "Patch Changes" lines oddly | Cosmetic: the default generator indents dependency bumps one level too deep | Acceptable now; revisit with the GitHub generator in Phase 6 |
+
+### Interview question
+
+**Q: Why Changesets instead of generating releases from conventional commit messages?**
+
+**Model answer:** Commit messages are written for developers at the moment of committing. A release note is written for users, about the effect of a change. With conventional-commit tools (semantic-release, release-please), the changelog is literally the list of commit subjects, and the version bump depends on getting a prefix exactly right on every commit. Changesets separates the two. A small file in the PR states which packages change, the semver impact, and a user-facing summary. It goes through code review with the code, and the release step applies all pending changesets at once. In a monorepo it also handles internal dependency ranges and lets me declare a fixed group, so all my published packages share one version, which keeps compatibility simple for users. We still use conventional commits for history; the two do different jobs.
