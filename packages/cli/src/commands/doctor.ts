@@ -18,6 +18,7 @@ export function registerDoctor(program: Command, ctx: CliContext): void {
 
 const MARKS = {
   pass: { mark: "✓", style: "green" },
+  warn: { mark: "!", style: "yellow" },
   fail: { mark: "✗", style: "red" },
   skip: { mark: "-", style: "dim" },
 } as const;
@@ -31,7 +32,7 @@ export function formatDoctorReport(checks: readonly DoctorCheck[], color: boolea
   for (const check of checks) {
     const { mark, style } = MARKS[check.status];
     lines.push(`${paint(style, mark)} ${check.summary}`);
-    if (check.status === "fail" && check.hint !== undefined) {
+    if ((check.status === "fail" || check.status === "warn") && check.hint !== undefined) {
       lines.push(`    ${paint("dim", `hint: ${check.hint}`)}`);
     }
   }

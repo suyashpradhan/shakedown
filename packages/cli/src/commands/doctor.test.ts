@@ -41,6 +41,15 @@ describe("formatDoctorReport", () => {
     );
   });
 
+  it("marks warnings with ! and shows their hint", () => {
+    const text = formatDoctorReport(
+      [{ status: "warn", summary: "Proxy image x is not built yet", hint: "Built on first run." }],
+      false,
+    );
+    expect(text).toContain("! Proxy image x is not built yet\n    hint: Built on first run.");
+    expect(text).toContain("Ready: all checks passed.");
+  });
+
   it("says so when everything passed", () => {
     expect(formatDoctorReport([pass("Node.js 24.0.0")], false)).toContain(
       "Ready: all checks passed.",
@@ -54,8 +63,13 @@ describe("formatDoctorReport", () => {
 });
 
 describe("doctorExitCode", () => {
-  it("is 0 when nothing failed, even with skipped checks", () => {
-    expect(doctorExitCode([pass("a"), { status: "skip", summary: "b" }])).toBe(ExitCode.Success);
+  it("is 0 when nothing failed, even with warnings and skipped checks", () => {
+    const checks: DoctorCheck[] = [
+      pass("a"),
+      { status: "warn", summary: "image not built", hint: "built on first run" },
+      { status: "skip", summary: "b" },
+    ];
+    expect(doctorExitCode(checks)).toBe(ExitCode.Success);
   });
 
   it("uses the most serious failure: environment (3) outranks config (2)", () => {

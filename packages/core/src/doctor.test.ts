@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DockerVersion } from "@shakedown-dev/runner";
+import { type DockerVersion, imageRef, PROXY_IMAGE } from "@shakedown-dev/runner";
 import { ShakedownError } from "@shakedown-dev/schemas";
 import { afterAll, describe, expect, it } from "vitest";
 import { compareVersions, runDoctor } from "./doctor.js";
@@ -26,6 +26,8 @@ const linuxEngine = async (): Promise<DockerVersion> => ({
   server: { version: "29.9.3", apiVersion: "1.56", os: "linux", arch: "arm64" },
 });
 
+const imagePresent = async () => true;
+
 const goodEnv = { OPENROUTER_API_KEY: "sk-or-fake", STRIPE_SECRET_KEY: "sk_test_fake" };
 
 describe("runDoctor", () => {
@@ -39,10 +41,12 @@ describe("runDoctor", () => {
       env: { OPENROUTER_API_KEY: "sk-or-fake" },
       nodeVersion: "22.18.0",
       probeDocker: linuxEngine,
+      probeImage: imagePresent,
     });
     expect(checks.map((c) => [c.status, c.summary])).toEqual([
       ["pass", "Node.js 22.18.0"],
       ["pass", "Docker 29.9.3, context desktop-linux, engine 29.9.3 linux/arm64"],
+      ["pass", `Proxy image ${imageRef(PROXY_IMAGE)}`],
       ["pass", "Config shakedown.config.mjs: 1 model, 1 agent, 1 repeat"],
       ["pass", "OPENROUTER_API_KEY is set (from shell), scoped to openrouter.ai"],
       ["pass", "STRIPE_SECRET_KEY is set (from .env), scoped to api.stripe.com"],
@@ -73,7 +77,11 @@ describe("runDoctor", () => {
       hint: "Start Docker",
       category: "environment",
     });
-    expect(checks.slice(2).every((c) => c.status === "pass")).toBe(true);
+    expect(checks[2]).toMatchObject({
+      status: "skip",
+      summary: "Images: checked once Docker is reachable",
+    });
+    expect(checks.slice(3).every((c) => c.status === "pass")).toBe(true);
   });
 
   it("lets unexpected errors through: they are bugs, not findings", async () => {
@@ -81,6 +89,19 @@ describe("runDoctor", () => {
       throw new TypeError("undefined is not a function");
     };
     await expect(runDoctor({ cwd: project({}), probeDocker: broken })).rejects.toThrow(TypeError);
+  });
+
+  it("warns, without failing, when the proxy image isn't built yet", async () => {
+    const checks = await runDoctor({
+      cwd: project({}),
+      probeDocker: linuxEngine,
+      probeImage: async () => false,
+    });
+    expect(checks[2]).toMatchObject({
+      status: "warn",
+      summary: expect.stringContaining("not built yet"),
+    });
+    expect(checks[2]?.category).toBeUndefined();
   });
 
   it("fails on an engine running Windows containers", async () => {
@@ -94,9 +115,13 @@ describe("runDoctor", () => {
   });
 
   it("skips the key checks when there is no config", async () => {
-    const checks = await runDoctor({ cwd: project({}), probeDocker: linuxEngine });
-    expect(checks.slice(2).map((c) => c.status)).toEqual(["fail", "skip"]);
-    expect(checks[2]?.category).toBe("config");
+    const checks = await runDoctor({
+      cwd: project({}),
+      probeDocker: linuxEngine,
+      probeImage: imagePresent,
+    });
+    expect(checks.slice(3).map((c) => c.status)).toEqual(["fail", "skip"]);
+    expect(checks[3]?.category).toBe("config");
   });
 
   it("reports each missing or live key on its own line, never showing a value", async () => {
@@ -107,7 +132,7 @@ describe("runDoctor", () => {
       env: { STRIPE_SECRET_KEY: live },
       probeDocker: linuxEngine,
     });
-    const keys = checks.slice(3);
+    const keys = checks.slice(4);
     expect(keys.map((c) => [c.status, c.summary])).toEqual([
       ["fail", "OPENROUTER_API_KEY is not set"],
       ["fail", "STRIPE_SECRET_KEY holds a live Stripe key (from shell)"],

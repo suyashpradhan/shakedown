@@ -1,5 +1,11 @@
 import { dirname, relative } from "node:path";
-import { type DockerVersion, dockerVersion } from "@shakedown-dev/runner";
+import {
+  type DockerVersion,
+  dockerVersion,
+  imageExists,
+  imageRef,
+  PROXY_IMAGE,
+} from "@shakedown-dev/runner";
 import { type ErrorCategory, ShakedownError } from "@shakedown-dev/schemas";
 import { type LoadedConfig, loadConfig } from "./config.js";
 import { inspectSecrets, liveKeyHint, MISSING_SECRET_HINT, readEnvFile } from "./secrets.js";
@@ -7,7 +13,8 @@ import { inspectSecrets, liveKeyHint, MISSING_SECRET_HINT, readEnvFile } from ".
 /** The lowest Node version Shakedown supports (`engines` in package.json, ADR 0015). */
 export const MIN_NODE_VERSION = "22.18.0";
 
-export type DoctorStatus = "pass" | "fail" | "skip";
+/** `warn`: worth knowing, but doesn't stop a run and doesn't change the exit code. */
+export type DoctorStatus = "pass" | "warn" | "fail" | "skip";
 
 /** One line of `shakedown doctor`. */
 export interface DoctorCheck {
@@ -29,6 +36,8 @@ export interface DoctorOptions {
   nodeVersion?: string;
   /** Default: asks the docker CLI. Tests pass a stand-in. */
   probeDocker?: () => Promise<DockerVersion>;
+  /** Default: `docker image inspect`. Tests pass a stand-in. */
+  probeImage?: (ref: string) => Promise<boolean>;
 }
 
 /**
@@ -41,7 +50,13 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorChec
   const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
   const checks: DoctorCheck[] = [checkNode(options.nodeVersion ?? process.versions.node)];
-  checks.push(await checkDocker(options.probeDocker ?? (() => dockerVersion())));
+  const docker = await checkDocker(options.probeDocker ?? (() => dockerVersion()));
+  checks.push(docker);
+  checks.push(
+    docker.status === "pass"
+      ? await checkImage(options.probeImage ?? ((ref) => imageExists(ref)))
+      : { status: "skip", summary: "Images: checked once Docker is reachable" },
+  );
 
   let loaded: LoadedConfig;
   try {
@@ -90,6 +105,18 @@ async function checkDocker(probe: () => Promise<DockerVersion>): Promise<DoctorC
     };
   }
   return { status: "pass", summary };
+}
+
+async function checkImage(probe: (ref: string) => Promise<boolean>): Promise<DoctorCheck> {
+  const ref = imageRef(PROXY_IMAGE);
+  if (await probe(ref)) {
+    return { status: "pass", summary: `Proxy image ${ref}` };
+  }
+  return {
+    status: "warn",
+    summary: `Proxy image ${ref} is not built yet`,
+    hint: "It's built before the first run (about a minute the first time: the mitmproxy base image is ~380 MB).",
+  };
 }
 
 function checkSecrets(
