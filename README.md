@@ -15,7 +15,7 @@ Tools that tell you *that* agents fail exist. Shakedown aims to tell you **why**
 ## How it will work
 
 1. **Generate tasks** from your docs: realistic requests like "send an email with an attachment using the Node SDK", each with deterministic checks.
-2. **Run real agents** on each task several times, in a throwaway Docker sandbox. Every network request goes through a recording proxy, so we see what the agent *did*, not what it *claimed*. The sandbox only ever holds placeholder keys; the proxy swaps in real ones for allowed hosts.
+2. **Run real agents** on each task several times, in a throwaway Docker sandbox. Every network request goes through a recording proxy, so we see what the agent *did*, not what it *claimed*. The sandbox only ever holds placeholder keys; the proxy swaps in real ones for allowed hosts, over HTTPS only.
 3. **Judge** each run: checks in code first, an LLM judge only for what code can't verify.
 4. **Find root causes:** the step where things went wrong and why (docs gap, stale example, misleading error, SDK bug, missing capability, agent limitation, our own sandbox).
 5. **Propose fixes** grounded in the exact page or step that caused the failure.

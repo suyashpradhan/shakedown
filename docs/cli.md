@@ -33,7 +33,7 @@ It checks, in order:
 $ shakedown doctor
 ✓ Node.js 22.23.1
 ✓ Docker 29.9.3, context desktop-linux, engine 29.9.3 linux/arm64
-✓ Proxy image shakedown-proxy:a56c00ce01a8
+✓ Proxy image shakedown-proxy:477c543e01ff
 ✓ Sandbox image shakedown-sandbox:f0180fd9585d (OpenCode 1.19.6)
 ✓ Config shakedown.config.ts: 1 model, 1 agent, 3 repeats
 ✗ OPENROUTER_API_KEY is not set

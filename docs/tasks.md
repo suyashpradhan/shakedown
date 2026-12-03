@@ -95,7 +95,7 @@ Nothing, except through the recording proxy, which allows only:
 - the task's `hosts`;
 - the config's `allowHosts`.
 
-Everything else is blocked and recorded as blocked. Keys from the config's `secrets` reach the sandbox only as placeholders. The proxy swaps in the real value only on requests to that key's own hosts ([ADR 0016](decisions/0016-handling-secrets.md), [ADR 0018](decisions/0018-recording-proxy.md)).
+Everything else is blocked and recorded as blocked. Keys from the config's `secrets` reach the sandbox only as placeholders. The proxy swaps in the real value only on HTTPS requests to that key's own hosts ([ADR 0027](decisions/0027-keys-only-over-https.md), [ADR 0016](decisions/0016-handling-secrets.md), [ADR 0018](decisions/0018-recording-proxy.md)).
 
 ## Checks
 

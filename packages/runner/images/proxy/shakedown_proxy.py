@@ -5,8 +5,8 @@ Every request from the sandbox passes through here. For each one:
 1. Refuse hosts and ports that aren't allowed (at CONNECT time for HTTPS, so
    no TLS connection is ever made to a refused host).
 2. Record the request exactly as the agent sent it, with placeholder keys.
-3. Swap placeholders for real keys, but only on requests to the hosts each
-   key is scoped to.
+3. Swap placeholders for real keys, but only on HTTPS requests to the hosts
+   each key is scoped to.
 4. On the way back, swap any real key in the response back to its
    placeholder, so neither the agent nor the recording ever holds one.
 
@@ -170,14 +170,19 @@ class ShakedownProxy:
     # ── keys ───────────────────────────────────────────────────────────────
 
     def _swap_in(self, req: http.Request) -> dict[str, list[str]]:
-        """Placeholder → real value, only for hosts the key is scoped to."""
+        """Placeholder → real value, only over HTTPS to hosts the key is scoped to."""
         host = req.host.lower()
+        # Over plain HTTP the real key would cross the internet unencrypted,
+        # even to its own host (`http://api.stripe.com`). The agent gets the
+        # API's answer to a placeholder instead, which is the honest result of
+        # using http://.
+        encrypted = req.scheme == "https"
         swapped: list[str] = []
         withheld: list[str] = []
         for secret in self.secrets:
             if not _contains(req, secret.placeholder):
                 continue
-            if host in secret.hosts:
+            if encrypted and host in secret.hosts:
                 _replace(req, secret.placeholder, secret.value)
                 swapped.append(secret.name)
             else:

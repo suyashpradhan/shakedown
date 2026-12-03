@@ -59,6 +59,6 @@ Shakedown reports every missing variable in one message (`MISSING_SECRET`, exit 
 
 How keys are protected ([ADR 0016](decisions/0016-handling-secrets.md)):
 
-- **The sandbox never holds a real key.** The agent sees a placeholder. The recording proxy swaps in the real value, and only on requests to that key's `hosts`. An agent tricked into sending the key elsewhere sends the placeholder.
+- **The sandbox never holds a real key.** The agent sees a placeholder. The recording proxy swaps in the real value, and only on HTTPS requests to that key's `hosts` ([ADR 0027](decisions/0027-keys-only-over-https.md)). An agent tricked into sending the key elsewhere, or using `http://`, sends the placeholder.
 - **Live keys are refused.** Agents under test make real API calls, so Stripe keys must be test-mode (`sk_test_…`). `sk_live_`, `rk_live_` and `pk_live_` keys fail with `LIVE_KEY_REFUSED`.
 - **Keys don't print.** Inside Shakedown a key is held in a `Secret` object that shows as `[secret NAME]` in logs, errors and JSON. Error messages name variables, never values.

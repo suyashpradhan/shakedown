@@ -28,7 +28,7 @@ Option 1, as `images/proxy/` in `@shakedown-dev/runner`. It uses `mitmproxy/mitm
 
 1. **Allowlist.** Hosts (case-insensitive) and ports (default 80 and 443) are refused at `http_connect`, before any TLS handshake. Inside a tunnel the `Host` header is checked too, so an allowed tunnel can't reach a different virtual host. Raw non-HTTP TCP is killed, since it can't be recorded. A refusal returns `403 Blocked by Shakedown: <reason>` and is recorded.
 2. **Record** the request as the agent sent it, with placeholders.
-3. **Swap** placeholder → real value in headers, path and body, only for hosts in that key's scope. A placeholder sent anywhere else stays a placeholder and is recorded as `withheld`.
+3. **Swap** placeholder → real value in headers, path and body, only for hosts in that key's scope, and only over HTTPS ([ADR 0027](0027-keys-only-over-https.md)). A placeholder sent anywhere else, or over plain HTTP, stays a placeholder and is recorded as `withheld`.
 4. **Scrub** on the way back: real value → placeholder in the response (headers and body) before the agent sees it, and in the request after forwarding.
 5. **Final redaction**: every line is checked for real values just before it's written.
 

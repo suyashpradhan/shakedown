@@ -37,8 +37,8 @@ export const HttpExchangeSchema = z.object({
   error: z.string().optional(),
   /**
    * Keys whose placeholder appeared in the request, by variable name.
-   * `swapped`: the real value was sent (the host is in the key's scope).
-   * `withheld`: the placeholder was sent as-is (the host is not).
+   * `swapped`: the real value was sent (an HTTPS request to a host in the key's scope).
+   * `withheld`: the placeholder was sent as-is (the host is not, or the request was plain HTTP).
    */
   secrets: z.object({ swapped: z.array(z.string()), withheld: z.array(z.string()) }).optional(),
 });

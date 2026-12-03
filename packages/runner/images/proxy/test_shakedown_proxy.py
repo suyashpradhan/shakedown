@@ -127,6 +127,15 @@ class Keys(unittest.TestCase):
         self.assertEqual(flow.request.headers["Authorization"], f"Bearer {PLACEHOLDER}")
         self.assertEqual(record["secrets"], {"swapped": [], "withheld": ["STRIPE_SECRET_KEY"]})
 
+    def test_withholds_key_over_plain_http_even_from_its_own_host(self):
+        req = http.Request.make(
+            "POST", "http://api.stripe.com/v1/charges", b"", {"Authorization": f"Bearer {PLACEHOLDER}"}
+        )
+        flow = tflow.tflow(req=req)
+        record = complete(flow)
+        self.assertEqual(flow.request.headers["Authorization"], f"Bearer {PLACEHOLDER}")
+        self.assertEqual(record["secrets"], {"swapped": [], "withheld": ["STRIPE_SECRET_KEY"]})
+
     def test_records_the_request_as_sent_by_the_agent(self):
         flow = request_flow("api.stripe.com", headers={"Authorization": f"Bearer {PLACEHOLDER}"})
         record = complete(flow)

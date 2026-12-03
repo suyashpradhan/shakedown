@@ -1,8 +1,17 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type IncomingMessage, request, type Server } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type RequestListener,
+  request,
+  type Server,
+} from "node:http";
+import { createServer as createHttpsServer, request as httpsRequest } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { connect as tlsConnect } from "node:tls";
 import { HttpExchangeSchema } from "@shakedown-dev/schemas";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runDocker } from "./docker.js";
@@ -19,9 +28,11 @@ import {
 } from "./proxy.js";
 
 // Integration tests against the real proxy image: build it, run it, and send
-// traffic through it to a small echo server on this machine. The proxy
-// reaches that server as host.docker.internal (and other.test, a second name
-// for the same server, to test key scoping).
+// traffic through it to a small echo server on this machine, over HTTPS and
+// plain HTTP. The proxy reaches it as host.docker.internal (and other.test, a
+// second name for the same server, to test key scoping). The HTTPS server's
+// certificate is made with `openssl` for each run, and the proxy is told to
+// trust it, so the proxy verifies the upstream as it does in real runs.
 
 const REAL = "sk_test_fake_real_value_for_proxy_tests_0042";
 const PLACEHOLDER = makePlaceholder(REAL);
@@ -30,9 +41,16 @@ const LABEL = `${DOCKER_LABEL_PREFIX}.test=proxy-image`;
 let ref: string;
 let container: string;
 let proxyPort: number;
-let upstream: Server;
-let upstreamPort: number;
-const received: Array<{ host: string | undefined; authorization: string | undefined }> = [];
+let proxyCa: string;
+let plain: Server;
+let plainPort: number;
+let secure: Server;
+let securePort: number;
+const received: Array<{
+  host: string | undefined;
+  authorization: string | undefined;
+  encrypted: boolean;
+}> = [];
 const work = mkdtempSync(join(tmpdir(), "shakedown-proxy-"));
 
 async function docker(...args: string[]) {
@@ -59,6 +77,15 @@ interface Reply {
   body: string;
 }
 
+function collect(res: IncomingMessage, resolve: (reply: Reply) => void): void {
+  let body = "";
+  res.setEncoding("utf8");
+  res.on("data", (chunk: string) => {
+    body += chunk;
+  });
+  res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+}
+
 /** A plain-HTTP request through the proxy, the way an HTTP_PROXY-aware client sends it. */
 function viaProxy(url: string, headers: Record<string, string> = {}): Promise<Reply> {
   return new Promise((resolve, reject) => {
@@ -70,17 +97,48 @@ function viaProxy(url: string, headers: Record<string, string> = {}): Promise<Re
         path: url,
         headers: { host: new URL(url).host, ...headers },
       },
-      (res) => {
-        let body = "";
-        res.setEncoding("utf8");
-        res.on("data", (chunk: string) => {
-          body += chunk;
-        });
-        res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
-      },
+      (res) => collect(res, resolve),
     );
     req.on("error", reject);
     req.end();
+  });
+}
+
+/**
+ * An HTTPS request through the proxy, the way the sandbox makes one: CONNECT,
+ * then TLS inside the tunnel, trusting only the proxy's CA.
+ */
+function viaProxyTls(url: string, headers: Record<string, string> = {}): Promise<Reply> {
+  const { hostname, port, pathname, search } = new URL(url);
+  return new Promise((resolve, reject) => {
+    const tunnel = request({
+      host: "127.0.0.1",
+      port: proxyPort,
+      method: "CONNECT",
+      path: `${hostname}:${port}`,
+    });
+    tunnel.on("connect", (res, socket) => {
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        reject(new Error(`CONNECT ${hostname}:${port} answered ${res.statusCode}`));
+        return;
+      }
+      const req = httpsRequest(
+        {
+          host: hostname,
+          port,
+          path: `${pathname}${search}`,
+          method: "GET",
+          headers,
+          createConnection: () => tlsConnect({ socket, servername: hostname, ca: proxyCa }),
+        },
+        (reply) => collect(reply, resolve),
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    tunnel.on("error", reject);
+    tunnel.end();
   });
 }
 
@@ -100,21 +158,61 @@ function connectVia(target: string): Promise<number> {
 beforeAll(async () => {
   ({ ref } = await ensureImage(PROXY_IMAGE));
 
-  upstream = createServer((req, res) => {
-    received.push({ host: req.headers.host, authorization: req.headers.authorization });
-    // Echo the credential back, like a misbehaving API might: the proxy must
-    // not let the real value reach the agent.
-    res.setHeader("content-type", "application/json");
-    res.setHeader("x-echo-authorization", req.headers.authorization ?? "");
-    res.end(JSON.stringify({ path: req.url, authorization: req.headers.authorization ?? null }));
-  });
-  await new Promise<void>((resolve) => upstream.listen(0, "0.0.0.0", resolve));
-  upstreamPort = (upstream.address() as AddressInfo).port;
+  // A self-signed certificate for the HTTPS echo server, valid for both names.
+  const tls = join(work, "tls");
+  mkdirSync(tls);
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      join(tls, "key.pem"),
+      "-out",
+      join(tls, "cert.pem"),
+      "-days",
+      "1",
+      "-subj",
+      "/CN=shakedown-proxy-test",
+      "-addext",
+      "subjectAltName=DNS:host.docker.internal,DNS:other.test",
+    ],
+    { stdio: "ignore" },
+  );
+  chmodSync(join(tls, "cert.pem"), 0o644);
 
+  const echo =
+    (encrypted: boolean): RequestListener =>
+    (req, res) => {
+      received.push({
+        host: req.headers.host,
+        authorization: req.headers.authorization,
+        encrypted,
+      });
+      // Echo the credential back, like a misbehaving API might: the proxy must
+      // not let the real value reach the agent.
+      res.setHeader("content-type", "application/json");
+      res.setHeader("x-echo-authorization", req.headers.authorization ?? "");
+      res.end(JSON.stringify({ path: req.url, authorization: req.headers.authorization ?? null }));
+    };
+  plain = createServer(echo(false));
+  secure = createHttpsServer(
+    { key: readFileSync(join(tls, "key.pem")), cert: readFileSync(join(tls, "cert.pem")) },
+    echo(true),
+  );
+  await new Promise<void>((resolve) => plain.listen(0, "0.0.0.0", resolve));
+  await new Promise<void>((resolve) => secure.listen(0, "0.0.0.0", resolve));
+  plainPort = (plain.address() as AddressInfo).port;
+  securePort = (secure.address() as AddressInfo).port;
+
+  const ports = [plainPort, securePort];
   const config = ProxyConfigSchema.parse({
     allow: [
-      { host: "host.docker.internal", ports: [upstreamPort], category: "target" },
-      { host: "other.test", ports: [upstreamPort], category: "other" },
+      { host: "host.docker.internal", ports, category: "target" },
+      { host: "other.test", ports, category: "other" },
     ],
     secrets: [
       {
@@ -133,6 +231,10 @@ beforeAll(async () => {
   writeFileSync(configFile, JSON.stringify(config));
   chmodSync(configFile, 0o644);
 
+  // The image's own command, plus trust in the echo server's certificate.
+  const command = JSON.parse(
+    await docker("image", "inspect", "--format", "{{json .Config.Cmd}}", ref),
+  ) as string[];
   container = await docker(
     "create",
     "--label",
@@ -144,18 +246,24 @@ beforeAll(async () => {
     "--publish",
     `127.0.0.1::${PROXY_PORT}`,
     ref,
+    ...command,
+    "--set",
+    "ssl_verify_upstream_trusted_ca=/config/upstream-ca.pem",
   );
   await docker("cp", configFile, `${container}:${PROXY_CONFIG_PATH}`);
+  await docker("cp", join(tls, "cert.pem"), `${container}:/config/upstream-ca.pem`);
   rmSync(secretDir, { recursive: true, force: true });
   await docker("start", container);
   await waitForReady(container);
   const mapping = await docker("port", container, `${PROXY_PORT}/tcp`);
   proxyPort = Number(mapping.split("\n")[0]?.split(":").pop());
+  proxyCa = await docker("exec", container, "cat", PROXY_CA_CERT_PATH);
 }, 600_000);
 
 afterAll(async () => {
   if (container) await runDocker(["rm", "--force", container]);
-  await new Promise((resolve) => upstream?.close(resolve));
+  await new Promise((resolve) => plain?.close(resolve));
+  await new Promise((resolve) => secure?.close(resolve));
   rmSync(work, { recursive: true, force: true });
 });
 
@@ -179,22 +287,34 @@ describe("proxy image (real mitmproxy)", () => {
     expect(result.exitCode).toBe(0);
   }, 60_000);
 
-  it("sends the real key upstream but hands the agent only the placeholder", async () => {
-    const reply = await viaProxy(`http://host.docker.internal:${upstreamPort}/v1/charges`, {
+  it("sends the real key upstream over HTTPS but hands the agent only the placeholder", async () => {
+    const reply = await viaProxyTls(`https://host.docker.internal:${securePort}/v1/charges`, {
       authorization: `Bearer ${PLACEHOLDER}`,
     });
     expect(reply.status).toBe(200);
-    expect(received.at(-1)?.authorization).toBe(`Bearer ${REAL}`);
+    expect(received.at(-1)).toMatchObject({ encrypted: true, authorization: `Bearer ${REAL}` });
     expect(reply.headers["x-echo-authorization"]).toBe(`Bearer ${PLACEHOLDER}`);
     expect(reply.body).toContain(PLACEHOLDER);
     expect(reply.body).not.toContain(REAL);
   });
 
   it("withholds the key from an allowed host outside its scope", async () => {
-    await viaProxy(`http://other.test:${upstreamPort}/collect`, {
+    await viaProxyTls(`https://other.test:${securePort}/collect`, {
       authorization: `Bearer ${PLACEHOLDER}`,
     });
     expect(received.at(-1)).toMatchObject({ authorization: `Bearer ${PLACEHOLDER}` });
+  });
+
+  it("withholds the key over plain HTTP, even from its own host", async () => {
+    // http:// would send the real key across the internet unencrypted.
+    const reply = await viaProxy(`http://host.docker.internal:${plainPort}/v1/plain`, {
+      authorization: `Bearer ${PLACEHOLDER}`,
+    });
+    expect(reply.status).toBe(200);
+    expect(received.at(-1)).toMatchObject({
+      encrypted: false,
+      authorization: `Bearer ${PLACEHOLDER}`,
+    });
   });
 
   it("refuses hosts that aren't allowed, without contacting them", async () => {
@@ -234,9 +354,12 @@ describe("proxy image (real mitmproxy)", () => {
     );
     expect(swapped?.secrets).toEqual({ swapped: ["STRIPE_SECRET_KEY"], withheld: [] });
     expect(swapped?.category).toBe("target");
-    expect(records.find((r) => r.request.url.endsWith("/collect"))?.secrets?.withheld).toEqual([
-      "STRIPE_SECRET_KEY",
-    ]);
+    for (const path of ["/collect", "/v1/plain"]) {
+      expect(records.find((r) => r.request.url.endsWith(path))?.secrets).toEqual({
+        swapped: [],
+        withheld: ["STRIPE_SECRET_KEY"],
+      });
+    }
     const blocked = records.filter((r) => r.blocked !== undefined).map((r) => r.request.host);
     expect(blocked).toEqual(expect.arrayContaining(["evil.example"]));
   });
