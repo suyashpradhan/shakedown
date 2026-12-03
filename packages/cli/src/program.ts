@@ -1,6 +1,6 @@
-import { SHAKEDOWN_VERSION } from "@shakedown-dev/core";
+import { SHAKEDOWN_VERSION, ShakedownError } from "@shakedown-dev/core";
 import { Command, CommanderError } from "commander";
-import { ExitCode } from "./exit-codes.js";
+import { ExitCode, exitCodeFor } from "./exit-codes.js";
 
 /** Where the CLI writes. Tests pass in buffers instead of the real streams. */
 export interface CliIo {
@@ -60,6 +60,35 @@ export function formatInternalError(error: unknown): string {
 }
 
 /**
+ * The message for an expected failure: what went wrong, what to do, and the
+ * stable code to search for in docs/cli.md.
+ */
+export function formatError(error: ShakedownError): string {
+  const lines = [`error [${error.code}]: ${error.message}`];
+  if (error.hint !== undefined) {
+    lines.push(`hint: ${error.hint}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Prints an error the CLI knows how to explain and returns its exit code.
+ * Anything else is rethrown: `bin.ts` reports it as an internal error.
+ */
+export function handleError(error: unknown, io: CliIo): ExitCode {
+  if (error instanceof CommanderError) {
+    // Commander has already printed help, the version, or the error message.
+    // Help and version report exitCode 0; everything else is a usage error.
+    return error.exitCode === 0 ? ExitCode.Success : ExitCode.UsageOrConfigError;
+  }
+  if (error instanceof ShakedownError) {
+    io.stderr(error.category === "internal" ? formatInternalError(error) : formatError(error));
+    return exitCodeFor(error.category);
+  }
+  throw error;
+}
+
+/**
  * Parses `argv` (in `process.argv` form), runs the matching command and returns
  * the exit code. It never calls `process.exit()`, so output is always flushed
  * and tests can call it directly.
@@ -70,11 +99,6 @@ export async function run(argv: readonly string[], io: CliIo = processIo): Promi
     await program.parseAsync([...argv]);
     return ExitCode.Success;
   } catch (error) {
-    if (error instanceof CommanderError) {
-      // Commander has already printed help, the version, or the error message.
-      // Help and version report exitCode 0; everything else is a usage error.
-      return error.exitCode === 0 ? ExitCode.Success : ExitCode.UsageOrConfigError;
-    }
-    throw error;
+    return handleError(error, io);
   }
 }
