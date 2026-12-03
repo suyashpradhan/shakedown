@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ShakedownConfigSchema } from "./index.js";
 
-const models = [{ provider: "openrouter", id: "anthropic/claude-sonnet-5-5" }];
+const models = [{ provider: "openrouter", id: "anthropic/claude-sonnet-5.5" }];
 
 describe("ShakedownConfigSchema", () => {
   it("fills nested defaults when the whole budget block is omitted", () => {

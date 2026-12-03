@@ -51,7 +51,7 @@ function project(files: Record<string, string>): string {
   return dir;
 }
 
-const MODEL = `{ provider: "openrouter", id: "anthropic/claude-sonnet-5-5" }`;
+const MODEL = `{ provider: "openrouter", id: "anthropic/claude-sonnet-5.5" }`;
 
 describe("loadConfig (real Node)", () => {
   it("runs a TypeScript config with type annotations and applies defaults", () => {

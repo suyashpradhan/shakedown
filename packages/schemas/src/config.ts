@@ -12,7 +12,7 @@ export type ModelProvider = z.infer<typeof ModelProviderSchema>;
 
 export const ModelSchema = z.strictObject({
   provider: ModelProviderSchema,
-  /** The provider's model id, e.g. `anthropic/claude-sonnet-5-5` on OpenRouter. */
+  /** The provider's model id, e.g. `anthropic/claude-sonnet-5.5` on OpenRouter. */
   id: z.string().min(1),
 });
 export type Model = z.infer<typeof ModelSchema>;

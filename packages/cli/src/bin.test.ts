@@ -36,7 +36,7 @@ describe("shakedown binary", () => {
     const dir = mkdtempSync(join(tmpdir(), "shakedown-bin-"));
     writeFileSync(
       join(dir, "shakedown.config.mjs"),
-      'export default { models: [{ provider: "openrouter", id: "anthropic/claude-sonnet-5-5" }] };\n',
+      'export default { models: [{ provider: "openrouter", id: "anthropic/claude-sonnet-5.5" }] };\n',
     );
     writeFileSync(join(dir, ".env"), "OPENROUTER_API_KEY=sk-or-fake-for-tests\n");
     // An empty value in the shell counts as unset, so the .env value is used.

@@ -6,7 +6,7 @@ Shakedown reads `shakedown.config.ts` from the folder you run it in. `shakedown.
 import { defineConfig } from "@shakedown-dev/core";
 
 export default defineConfig({
-  models: [{ provider: "openrouter", id: "anthropic/claude-sonnet-5-5" }],
+  models: [{ provider: "openrouter", id: "anthropic/claude-sonnet-5.5" }],
   repeats: 3,
   secrets: [{ env: "STRIPE_SECRET_KEY", hosts: ["api.stripe.com"] }],
 });

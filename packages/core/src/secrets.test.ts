@@ -12,7 +12,7 @@ const FAKE_STRIPE_TEST = "sk_test_fakeForTests";
 const FAKE_STRIPE_LIVE = "sk_live_fakeForTests";
 
 const config = ShakedownConfigSchema.parse({
-  models: [{ provider: "openrouter", id: "anthropic/claude-sonnet-5-5" }],
+  models: [{ provider: "openrouter", id: "anthropic/claude-sonnet-5.5" }],
   secrets: [{ env: "STRIPE_SECRET_KEY", hosts: ["api.stripe.com"] }],
 });
 

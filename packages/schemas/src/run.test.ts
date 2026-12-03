@@ -9,7 +9,7 @@ const meta = {
   taskVersion: 1,
   taskHash: sha,
   agent: { name: "opencode", version: "1.0.0" },
-  model: { provider: "openrouter", id: "anthropic/claude-sonnet-5-5" },
+  model: { provider: "openrouter", id: "anthropic/claude-sonnet-5.5" },
   repeatIndex: 0,
   configHash: sha,
   shakedownVersion: "0.0.0",
