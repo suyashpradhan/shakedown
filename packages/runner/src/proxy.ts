@@ -4,6 +4,8 @@ import { z } from "zod";
 
 // Paths and names inside the proxy image (images/proxy). Change them together.
 export const PROXY_PORT = 8080;
+/** The proxy's name on a run's internal network; the sandbox image's proxy variables use it. */
+export const PROXY_HOSTNAME = "shakedown-proxy";
 /** Where the runner copies the config before starting the container. */
 export const PROXY_CONFIG_PATH = "/config/proxy.json";
 /** Where the addon writes the recording; the runner copies it out. */

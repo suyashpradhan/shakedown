@@ -24,6 +24,12 @@ export const PROXY_IMAGE: ImageSpec = {
   files: ["Dockerfile", ".dockerignore", "shakedown_proxy.py"],
 };
 
+export const SANDBOX_IMAGE: ImageSpec = {
+  name: "shakedown-sandbox",
+  dir: join(imagesDir, "sandbox"),
+  files: ["Dockerfile"],
+};
+
 /**
  * `name:<hash of the build files>`. Changing the Dockerfile or the addon
  * changes the tag, so a stale image is never mistaken for the current one,
