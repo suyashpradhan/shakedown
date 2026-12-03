@@ -487,3 +487,79 @@ git checkout -- . && git clean -fd packages .changeset
 **Q: Why Changesets instead of generating releases from conventional commit messages?**
 
 **Model answer:** Commit messages are written for developers at the moment of committing. A release note is written for users, about the effect of a change. With conventional-commit tools (semantic-release, release-please), the changelog is literally the list of commit subjects, and the version bump depends on getting a prefix exactly right on every commit. Changesets separates the two. A small file in the PR states which packages change, the semver impact, and a user-facing summary. It goes through code review with the code, and the release step applies all pending changesets at once. In a monorepo it also handles internal dependency ranges and lets me declare a fixed group, so all my published packages share one version, which keeps compatibility simple for users. We still use conventional commits for history; the two do different jobs.
+
+---
+
+## Step 0.7: Continuous integration (GitHub Actions)
+
+**Date:** 2026-12-03 · **Branch:** `chore/phase-0-scaffold`
+**ADR:** [0010](decisions/0010-continuous-integration.md)
+
+### What we built
+
+`.github/workflows/ci.yml`: on every pull request and every push to `main`, on Ubuntu 24.04 with Node 22.13.0 and Node 24 in parallel:
+
+1. check out the code
+2. install pnpm (the version in `packageManager`) and restore its cache
+3. install Node
+4. `pnpm install --frozen-lockfile`
+5. `biome ci --reporter=github .`
+6. `pnpm build`
+7. `pnpm test`
+
+### Why it exists
+
+Your laptop isn't a fair judge. It has a `dist/` folder from yesterday, packages installed by hand, and environment variables you forgot about. CI starts from nothing on every run, so it catches what "works on my machine" hides: a missing tsconfig reference, a dependency used but not declared, a lockfile out of sync with `package.json`. Since every PR is reviewed before merge, a green check means the reviewer can focus on design instead of re-running everything.
+
+### How it works
+
+**Triggers.** `pull_request` runs CI for every PR, on the merge of the PR into its target, so you see whether it will still work after merging. `push` to `main` runs it again on what actually landed.
+
+**The matrix.** `strategy.matrix.node: ["22.13.0", "24"]` makes GitHub start two copies of the job, one per Node version. 22.13.0 is the oldest version we claim to support in `engines`; testing it catches accidental use of newer Node APIs. `fail-fast: false` lets both finish, so you see whether a failure is version-specific.
+
+**`--frozen-lockfile`.** Normally `pnpm install` updates the lockfile if `package.json` asks for something new. In CI that would hide a mistake, a forgotten lockfile update, by quietly fixing it on the runner. Frozen mode fails instead.
+
+**Pinning actions to SHAs: the supply-chain idea.** `uses: actions/checkout@v7` runs whatever code the `v7` tag points to *today*. Tags can be moved, and if an action's repo is compromised, an attacker can point a tag at malicious code. Every workflow using the tag then runs it with access to that repository. A commit SHA can't be moved. So each `uses:` line names a full 40-character SHA, with the human-readable version in a comment:
+
+```yaml
+uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+```
+
+I looked up each SHA with `gh api repos/<owner>/<repo>/commits/<tag>` and read each action's `action.yml` at that tag, rather than relying on memory, because all three actions released new major versions in 2026.
+
+**Least privilege.** Every job gets an automatic `GITHUB_TOKEN`. `permissions: contents: read` limits it to reading the repo. `persist-credentials: false` stops `actions/checkout` from writing that token into `.git/config`, where any later step (including a compromised dependency's install script) could read it.
+
+**Concurrency.** If you push three commits to a PR in a minute, only the newest run matters. `concurrency.group: ci-<ref>` with `cancel-in-progress` true for PRs stops the older runs. On `main` it's false, so every merged commit keeps a complete result.
+
+### How to test it manually
+
+I checked two things before committing:
+
+1. The YAML parses, and the steps are in the intended order (Ruby's built-in YAML parser).
+2. The exact CI commands pass on a **fresh clone** of the branch: frozen install, `biome ci`, build, and all 17 tests.
+
+The real test needs GitHub. Push the branch and open a PR:
+
+```bash
+git push -u origin chore/phase-0-scaffold
+```
+
+On the PR's **Checks** tab you should see two jobs, `Lint, build, test (Node 22.13.0)` and `Lint, build, test (Node 24)`, both green, in under two minutes.
+
+To see CI catch a lint error, push a commit that adds `const x: any = 1;` to any `.ts` file. The Biome step fails, and an annotation appears on that line in the PR's **Files changed** tab.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Lockfile not committed after adding a dependency | `ERR_PNPM_OUTDATED_LOCKFILE` in the install step | Run `pnpm install` locally and commit `pnpm-lock.yaml` |
+| Code uses an API newer than Node 22.13 | Only the 22.13.0 job fails | Use an older API, or raise `engines` (a decision, with an ADR) |
+| A pinned action is deprecated (e.g. its Node runtime is retired) | Warnings, then failures, in the Actions log | Bump the SHA and comment deliberately |
+| Cache corruption | Odd install failures that disappear on re-run | Re-run without cache, or clear caches in the repo's Actions settings |
+| A job hangs (later: a Docker test that never exits) | Job killed at 15 minutes | Investigate; don't raise the timeout to hide it |
+
+### Interview question
+
+**Q: Why pin GitHub Actions to commit SHAs instead of version tags?**
+
+**Model answer:** A tag like `v7` is a mutable pointer. The action's maintainer, or an attacker who compromises their account, can move it to different code, and every workflow referencing the tag runs that code on its next run, with whatever token permissions the job has. That's happened in real supply-chain incidents where popular actions were retagged to steal CI secrets. A full commit SHA is content-addressed and can't change, so what I reviewed is what runs. The cost is that upgrades are manual, so I keep the version in a comment next to the SHA and let Dependabot or Renovate propose bumps. Pinning goes together with least privilege: `permissions: contents: read` and not persisting the checkout token. Even a bad action then gets a token that can only read a public repo.
