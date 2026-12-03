@@ -7,3 +7,11 @@
  * `suyashpradhan.github.io` is controlled by the project owner (see ADR 0012).
  */
 export const DOCKER_LABEL_PREFIX = "io.github.suyashpradhan.shakedown";
+
+export {
+  type DockerCliOptions,
+  type DockerResult,
+  type DockerVersion,
+  dockerVersion,
+  runDocker,
+} from "./docker.js";

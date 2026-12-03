@@ -23,7 +23,8 @@
     "!**/*.test.*"
   ],
   "dependencies": {
-    "@shakedown-dev/schemas": "workspace:*"
+    "@shakedown-dev/schemas": "workspace:*",
+    "zod": "4.6.7"
   },
   "publishConfig": {
     "access": "public"
