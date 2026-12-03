@@ -24,6 +24,8 @@ export const ERROR_CODES = {
   LIVE_KEY_REFUSED: "environment",
   DOCKER_UNAVAILABLE: "environment",
   IMAGE_BUILD_FAILED: "environment",
+  SANDBOX_FAILED: "environment",
+  CLEANUP_FAILED: "environment",
   INTERNAL: "internal",
 } as const satisfies Record<string, ErrorCategory>;
 
