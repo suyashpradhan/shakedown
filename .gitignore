@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.tsbuildinfo
+coverage/
+
+# Secrets: never commit. Use .env.example to document variable names.
+.env
+.env.*
+!.env.example
+
+# Shakedown local data (runs, tasks, cache, SQLite index)
+.shakedown/
+
+# OS and editor noise
+.DS_Store
+*.log

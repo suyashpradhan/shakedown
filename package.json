@@ -1,0 +1,14 @@
+{
+  "name": "shakedown-monorepo",
+  "private": true,
+  "description": "Shakedown sends real coding agents through your docs and APIs, finds why they fail, and proves which fixes work.",
+  "type": "module",
+  "packageManager": "pnpm@12.22.0",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "7.0.2"
+  }
+}
