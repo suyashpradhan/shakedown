@@ -85,6 +85,8 @@ hint: See the task format in docs/report-format.md.
 | `LIVE_KEY_REFUSED` | environment | 3 | A key is a live (production) key; use a test-mode key |
 | `DOCKER_UNAVAILABLE` | environment | 3 | Docker isn't installed, isn't running, or can't be reached |
 | `IMAGE_BUILD_FAILED` | environment | 3 | Building one of Shakedown's Docker images failed (usually the network) |
+| `SANDBOX_FAILED` | environment | 3 | A run's proxy or sandbox couldn't be started, or the sandbox went away mid-run |
+| `CLEANUP_FAILED` | environment | 3 | A run's containers or networks couldn't be removed; the next run sweeps them |
 | `INTERNAL` | internal | 70 | Shakedown detected a state that should be impossible: a bug |
 
 Codes are stable once released; new ones are added as features need them. `shakedown doctor` reports them as failed checks; `shakedown run` (later in Phase 1) will stop on them.

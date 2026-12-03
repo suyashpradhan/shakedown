@@ -1120,3 +1120,104 @@ There's no test that reliably fails on the old behavior, since it was a race. Th
 **Q: Your sandbox goes through a TLS-intercepting proxy. How do you make the sandbox trust it, and why not just install your CA in the image?**
 
 **Model answer:** A CA baked into the image would be shared by every run on every machine, and its private key would have to live somewhere: on disk, in the repo, in a registry. Anyone who got the key could sign certificates the sandbox trusts. Instead, each run's proxy container generates a fresh CA at startup, and its private key never leaves that container. The runner copies only the CA certificate into the sandbox before starting it. The image already points the system trust store and `NODE_EXTRA_CA_CERTS` at that path. The sandbox trusts that one CA and nothing else, and doesn't even have public CAs installed, because every connection ends at the proxy anyway. If the certificate is missing, nothing verifies, so it fails closed. I didn't assume each runtime would honor this. I tested curl, Node, Bun and git through the real proxy, with and without the certificate. That's how I found that Node's `fetch` ignores `HTTPS_PROXY` unless `NODE_USE_ENV_PROXY=1` is set, which would otherwise have shown up as a false "docs failure".
+
+## Step 1.6: The run environment
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0020](decisions/0020-run-environment.md)
+**New dependencies:** none. The tar writer is ours (about 80 lines) rather than a package.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/src/run-environment.ts` | `RunEnvironment`: start (networks, proxy, sandbox), `exec`, `copyRecords`, `close`; `withRunEnvironment` |
+| `runner/src/cleanup.ts` | `installSignalCleanup` (Ctrl+C, SIGTERM, SIGHUP) and `sweepStaleResources` (leftovers of dead processes) |
+| `runner/src/tar.ts` | A minimal ustar writer, and a directory walker that refuses symlinks |
+| `runner/src/docker.ts` | `runDocker` can write to the CLI's stdin (`input`), and always closes it |
+| `runner/images/proxy/Dockerfile` | The proxy runs as `mitmproxy` from the start, so it can drop every capability |
+| `schemas/src/errors.ts` | `SANDBOX_FAILED`, `CLEANUP_FAILED` |
+| `runner/src/tar.test.ts` | 12 tests, judged by the system's own `tar` |
+| `runner/src/run-environment.test.ts` | 14 tests against real Docker, including signals sent to a real child process |
+
+Not done yet: anything that runs the agent (step 1.7) or decides what to allow for a task (step 1.10).
+
+### Why it exists
+
+Steps 1.4 and 1.5 built the two images. This step makes them a run: wired so the agent can't get around the proxy, the real keys can't get into the sandbox, and nothing is left behind, whether the run succeeds, fails, or someone presses Ctrl+C halfway through.
+
+### How it works
+
+**Two networks per run.** The sandbox is only on `shakedown-<run>-internal`, which Docker creates with `--internal`: no route to anywhere. The proxy is on that network as `shakedown-proxy`, and also on `shakedown-<run>-egress`, which is its alone. Why not the shared default bridge? Every other container on your machine is on it, and could use our proxy (with its allowlist and swappable keys) as a way out.
+
+**Least privilege for both containers.** `--cap-drop ALL` removes every Linux capability, so even root inside couldn't change network settings, load modules or bypass file permissions. `no-new-privileges` stops a setuid binary from regaining them. The sandbox runs as `node`; the test reads `CapEff` from `/proc` and expects all zeros. The proxy needed one change: mitmproxy's own entrypoint starts as root to run `usermod` and `gosu`, so our image now starts `mitmdump` directly as `mitmproxy`.
+
+**Files go in as tar on stdin.** `docker cp - container:/dir` extracts a tar archive read from stdin. That gives us two things:
+
+1. The proxy config, which contains the real keys, goes from memory to the container. It is never written to the host.
+2. A tar entry carries an owner, and `docker cp --archive` keeps it. So the workspace arrives owned by uid 1000, and the agent can edit its own files. Plain `docker cp` makes everything root's.
+
+We first tried the system `tar`. On macOS it adds an extended attribute (`com.apple.provenance`) that Docker refuses to extract. Writing ustar ourselves is about 80 lines: a 512-byte header per entry (name, mode, owner, size, mtime in octal, a checksum), the data padded to 512 bytes, and two zero blocks at the end. The tests extract every archive with the real `tar`, which rejects a bad checksum; I broke the checksum on purpose to confirm.
+
+**Timeouts inside the sandbox.** `exec` runs `timeout --kill-after=5s <n>s <command>` *in* the container. A timeout on the host would only kill the `docker exec` client, and the process would keep running in the sandbox. The test runs `sleep 60` with a 1-second limit, then checks with `pgrep` that no `sleep` is left.
+
+**Three layers of cleanup**, because each covers what the one before can't:
+
+1. `close()` in `finally`, via `withRunEnvironment`. It covers returns and thrown errors. A failed start-up closes too, so a half-built run doesn't leak.
+2. Signal handlers. A Ctrl+C doesn't run `finally` blocks: Node just exits. Once you listen for SIGINT, Node stops exiting on its own, so the handler closes everything and then exits with the conventional 130 (SIGINT) or 143 (SIGTERM). A second Ctrl+C exits immediately.
+3. A sweep at start-up, for SIGKILL, crashes and power cuts, where no code runs at all. Every resource is labelled with the owner's hostname and pid. A resource is stale if its owner was on this machine and that process no longer exists (`process.kill(pid, 0)` throws `ESRCH`). Resources owned by a live process, such as a second `shakedown run` in another terminal, are left alone.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 223 tests in 24 files. The run-environment tests start real containers, about 2 seconds per run.
+
+Watch a run's resources appear and disappear. In one terminal, from the repo root:
+
+```bash
+pnpm build
+node --input-type=module -e '
+import { installSignalCleanup, RunEnvironment } from "./packages/runner/dist/index.js";
+installSignalCleanup({ onSignal: () => console.log("cleaning up…") });
+const run = await RunEnvironment.start({ runId: "manual-1", proxy: { allow: [{ host: "example.com", category: "target" }], secrets: [] } });
+console.log((await run.exec(["curl", "-s", "-o", "/dev/null", "-w", "example.com: %{http_code}", "https://example.com"], { timeoutMs: 20000 })).stdout);
+console.log("press Ctrl+C");
+setInterval(() => {}, 1000);'
+```
+
+In another terminal:
+
+```bash
+docker ps --filter label=io.github.suyashpradhan.shakedown.run=manual-1
+```
+
+Two containers are listed. The first terminal prints `example.com: 200`, fetched through the proxy. Press Ctrl+C there, run the `docker ps` again, and nothing is left.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Don't close when start-up fails | "removes whatever it had created" finds the networks and proxy |
+| Signal handler exits without closing | Both signal tests find 4 resources left |
+| Sweep ignores whether the owner is alive | Sweep test: the live process's resources were removed |
+| Wrong tar checksum | The system `tar` refuses the archive ("Unrecognized archive format") |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Too many parallel runs | `SANDBOX_FAILED`: Docker has no free address pool for a network | Cap concurrency in the orchestrator (1.10); prune unused networks |
+| A pid is reused after a crash | The sweep keeps a dead run's leftovers for a while | Harmless; removed once that pid is free |
+| The agent prints more than 16 MB | `exec` fails on its output buffer | Streaming output comes with the adapter (1.7) |
+| A task needs a package registry | `403 Blocked` in the recording | Add the registry to `allowHosts`, or to the task's targets |
+| SIGKILL during cleanup | Leftovers until the next start-up | The sweep removes them |
+| The engine stops mid-run | `SANDBOX_FAILED` from `exec`, `CLEANUP_FAILED` from close | The sweep finishes the job when Docker is back |
+
+### Interview question
+
+**Q: How do you guarantee containers are cleaned up when your CLI is interrupted?**
+
+**Model answer:** You can't guarantee it with one mechanism, so I use three and say which failure each covers. `try/finally` covers normal returns and exceptions, including a start-up that fails halfway, which removes what it had created. It doesn't cover signals: on Ctrl+C, Node exits without running `finally`. So I install SIGINT, SIGTERM and SIGHUP handlers that close every open environment and then exit with 128 + the signal number, since listening for a signal disables Node's default exit. A second Ctrl+C exits immediately, so cleanup can't trap the user. Neither layer runs on SIGKILL, a crash or a power cut. For those, every resource carries labels with the owner's hostname and pid, and the next start-up removes resources whose owner process no longer exists, while leaving alone the ones a concurrent run still owns. I tested each layer by breaking it. The signal tests start a real child process, send it SIGTERM and SIGINT, and assert both the exit code and that Docker has nothing left.

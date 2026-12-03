@@ -67,7 +67,7 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Docker access | runner | Run the `docker` CLI without a shell, parse its JSON ([ADR 0017](decisions/0017-docker-through-the-cli.md)) | 1 ✓ |
 | Doctor | core + cli | Check Node, Docker, images, config and keys; one line per check with a fix | 1 ✓ |
 | Sandbox image | runner | Node 22 + OpenCode 1.19.6, non-root, trusts only the run's proxy CA, proxy variables preset ([ADR 0019](decisions/0019-sandbox-image.md)) | 1 ✓ |
-| Sandbox runner | runner | Network, containers, limits, timeouts, guaranteed cleanup | 1 |
+| Run environment | runner | Per-run networks, hardened proxy and sandbox, tar-on-stdin copies, `exec` with in-container timeouts, three-layer cleanup ([ADR 0020](decisions/0020-run-environment.md)) | 1 ✓ |
 | Proxy | runner | Record all traffic; swap placeholder keys; allowlist; fail closed. mitmproxy + `shakedown_proxy.py` ([ADR 0018](decisions/0018-recording-proxy.md)). Later: rewrite pages to test fixes | 1 ✓ image (wired into runs in 1.6; rewrite: 3) |
 | Agent adapters | runner | Normalize each agent's events to `TrajectoryStep` | 1 (OpenCode) |
 | Checks engine | core | Deterministic checks against workspace, shell, HTTP log | 1 |
@@ -114,14 +114,14 @@ Report ─┬─ Target
 
 ## Run lifecycle (planned, Phase 1)
 
-1. **Prepare.** Create a per-run Docker network marked `internal` (no route to the internet), labeled `io.github.suyashpradhan.shakedown.run=<runId>` ([ADR 0012](decisions/0012-docker-label-namespace.md)).
-2. **Proxy.** Start the proxy container on both the internal network (as `shakedown-proxy`) and the default network. Wait for its ready line, which means its CA exists and its port accepts connections. It holds the real API keys; the sandbox never does.
+1. **Prepare.** Sweep leftovers of crashed runs. Create two per-run networks: `internal` (no route anywhere) and `egress` (the proxy's alone). Every resource is labelled with the run id, host and owning pid ([ADR 0012](decisions/0012-docker-label-namespace.md), [ADR 0020](decisions/0020-run-environment.md)).
+2. **Proxy.** Start the proxy container on the internal network (as `shakedown-proxy`) and the egress network, with its config (real keys) piped in on stdin. Wait for its ready line, which means its CA exists and its port accepts connections. It holds the real API keys; the sandbox never does.
 3. **Sandbox.** Create the sandbox on the internal network only. Copy in the proxy's CA certificate (the only CA it trusts; the image already points `HTTP(S)_PROXY` at `shakedown-proxy`) and the task's fixtures as the workspace (committed to git as a baseline). Start it with placeholder keys in its environment.
 4. **Agent.** Run the agent headless with the task prompt. Stream its events. Enforce the timeout and step limit.
 5. **Checks.** Stop the agent. Run shell checks inside the sandbox. Take `git diff` of the workspace.
 6. **Collect.** Read the proxy's HTTP log. Normalize agent events plus HTTP exchanges into one ordered trajectory.
 7. **Judge.** Evaluate checks to a verdict. Write artifacts to `.shakedown/runs/<runId>/`.
-8. **Clean up.** Remove containers and the network. This always runs: on success, error, Ctrl+C and SIGTERM. A label-based sweep at start-up removes anything a crash left behind.
+8. **Clean up.** Remove containers and networks. This always runs: on success and error (`finally`), and on Ctrl+C, SIGTERM and SIGHUP (signal handlers). A sweep at start-up removes anything a crash or SIGKILL left behind, but only if its owning process is gone.
 
 Why the sandbox can't bypass the proxy: it has no route out except through the proxy container. A tool that ignores `HTTP_PROXY` simply fails, which we can see in the trajectory, rather than silently going unrecorded.
 
