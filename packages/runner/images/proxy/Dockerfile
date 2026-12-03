@@ -10,7 +10,13 @@ COPY shakedown_proxy.py /opt/shakedown/shakedown_proxy.py
 
 EXPOSE 8080
 
-# The base image's entrypoint drops root and runs mitmdump as `mitmproxy`.
+# Run as `mitmproxy` from the start. The base image's entrypoint starts as root
+# to run usermod and gosu, which only matter for bind-mounted config folders;
+# skipping it lets the runner drop every capability (ADR 0020).
+ENTRYPOINT []
+USER mitmproxy
+ENV HOME=/home/mitmproxy
+
 #   connection_strategy=lazy  don't connect upstream before the addon has allowed the request
 #   flow_detail=0             don't log URLs or headers; the addon records what's needed
 #   http3=false               HTTP/1.1 and HTTP/2 only
