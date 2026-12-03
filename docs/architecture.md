@@ -32,7 +32,7 @@ The current picture of how Shakedown is built. Updated whenever a step changes i
 │ the dashboard and hosted share pages can use them in a browser.     │
 └─────────────────────────────────────────────────────────────────────┘
 
-Storage: .shakedown/ in the user's project (JSON/JSONL artifacts per run + SQLite index)
+Storage: .shakedown/ in the user's project (JSON/JSONL artifacts per run; SQLite index later)
 ```
 
 ## Packages
@@ -71,7 +71,7 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Proxy | runner | Record all traffic; swap placeholder keys; allowlist; fail closed. mitmproxy + `shakedown_proxy.py` ([ADR 0018](decisions/0018-recording-proxy.md)). Later: rewrite pages to test fixes | 1 ✓ image (wired into runs in 1.6; rewrite: 3) |
 | Agent adapters | runner | Run the agent headless and normalize its events to `TrajectoryStep`. OpenCode: prompt on stdin, only the model provider contacted, provider errors are `infra_error` ([ADR 0021](decisions/0021-opencode-adapter.md)) | 1 ✓ (OpenCode) |
 | Checks engine | core | Deterministic checks run inside the sandbox and against the agent's HTTP records; evidence per check; the run's verdict ([ADR 0022](decisions/0022-checks-engine.md)) | 1 ✓ |
-| Storage | core | Run artifacts on disk; SQLite index | 1 |
+| Storage | core | One folder of files per run: atomic writes, a secret guard on every write, versioned reads. A SQLite index comes when queries need it ([ADR 0023](decisions/0023-run-store.md)) | 1 ✓ (files) |
 | Orchestrator | core | Expand task × agent × model × repeat into runs; retries on infra errors only; events; abort | 1 |
 | Docs reader | core | `llms.txt`, sitemap, pages → markdown page map | 2 |
 | Task generator | core | Page map → tasks with at least one deterministic check | 2 |

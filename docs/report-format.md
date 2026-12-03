@@ -15,7 +15,8 @@ Everything lives under `.shakedown/` in the user's project. It's ignored by git 
 
 ```
 .shakedown/
-├─ index.db                    # SQLite index; derived, rebuildable from the files below
+├─ .gitignore                  # "*": nothing here is ever committed
+├─ index.db                    # SQLite index (Phase 3/4); derived, rebuildable from the files below
 ├─ tasks/                      # generated tasks awaiting review (Phase 2)
 └─ runs/
    └─ <runId>/
@@ -30,7 +31,9 @@ Everything lives under `.shakedown/` in the user's project. It's ignored by git 
                                #   each check's result and evidence
 ```
 
-The files are the source of truth. SQLite only indexes them for fast listing and querying, so deleting `index.db` loses nothing.
+The files are the source of truth. SQLite will only index them for fast listing and querying, so deleting `index.db` loses nothing. Phase 1 has no index: listing reads each run's files ([ADR 0023](decisions/0023-run-store.md)).
+
+Run ids look like `20261203-174512-current-temperature-r0-9f2c`: UTC start time, task, repeat, and four random hex characters. Every file is written atomically (temporary file, `fsync`, rename) with permissions `0600` in a `0700` folder. `meta.json` is written first without `endedAt` and rewritten last; a run whose meta has `endedAt` is complete.
 
 **Reproducibility rule:** `meta.json` must contain enough to re-run the same configuration: task version hash, agent version, model id, config hash and Shakedown version.
 

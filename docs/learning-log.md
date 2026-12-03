@@ -1397,3 +1397,85 @@ Guards broken on purpose:
 **Q: Your tool runs assertions on files an untrusted process wrote. What can go wrong, and how do you design for it?**
 
 **Model answer:** The files are input from an adversary, even if the agent is only careless. The obvious risk is symlinks. If I read `result.txt` on the host and it links to the user's SSH key, my evidence now quotes a private key. So I never read on the host. Every file check runs inside the sandbox the agent ran in, where a link can only reach what the agent could already read. The second risk is names. A file called `$(touch pwned)` executes if the name is ever spliced into shell text. So the script is fixed, and names go in as positional arguments. I proved both with tests that do the attack, and I broke the guard to see the test fail. The third is size and time. A 2 GB log or a catastrophic regex shouldn't hang the run, so reads stop at 1 MB and the evidence says so. Finally, I keep "couldn't check" apart from "failed": if the sandbox dies, the result is `error`, and the verdict says the run tells us nothing about the docs, rather than blaming them.
+
+## Step 1.9: The run store
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0023](decisions/0023-run-store.md)
+**New dependencies:** none. The plan had better-sqlite3 and drizzle here; we decided files are enough for Phase 1.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/run-store.ts` | `RunStore` (create, list, read runs), `RunWriter` (one run's files), `newRunId` |
+| `schemas/src/errors.ts` | `RUN_UNREADABLE`: a run file is missing, damaged, or from a newer Shakedown |
+| `core/src/run-store.test.ts` | 12 tests on real files in a temporary folder |
+
+### Why it exists
+
+A run that isn't saved can't be analysed, compared or shown. Phase 3 reads trajectories to find why agents fail, and Phase 4's dashboard lists runs. Both need run folders they can trust: complete, in a known format, and free of secrets.
+
+### How it works
+
+**Why no database.** The plan said SQLite. Before adding it, we asked what Phase 1 does with runs: it writes them and lists them. Listing a few hundred runs is a few hundred small file reads. The proposed driver, better-sqlite3, is a native addon: on a machine without a prebuilt binary, installing Shakedown would need a C++ compiler. So the files stay the source of truth, as report-format.md already said, and the index waits for Phase 3/4, when there are queries to answer.
+
+**Atomic writes.** Writing a file in place has a gap: if the process dies halfway, the file is truncated, and the next reader gets half a JSON document. So every write goes to a temporary file in the same folder, gets flushed to disk with `fsync`, then is renamed over the real name. On one filesystem a rename is atomic, so the file is either the old version or the new one. `meta.json` doubles as a completion marker. It's written first without `endedAt`, and rewritten last, after the verdict.
+
+**The secret guard.** Real keys never reach the sandbox; the agent only ever sees placeholders. So none should end up in a run's files. "Should" isn't enough, though: a bug elsewhere (an adapter logging the proxy config, say) could put one there. The writer gets the real values, checks every file before it's written, and refuses with an error naming the variable, not the value. It's one choke point every artifact passes through.
+
+**Strict reading.** Each file is validated against its schema. A file whose `schemaVersion` is higher than ours gets "written by a newer Shakedown, upgrade to read it" instead of a confusing schema error. Listing doesn't stop at a damaged folder: that run comes back with its problem, and the rest still list.
+
+**Small safety touches.** Run folders are readable only by you (`0700`, files `0600`), because recordings can hold API responses. The output folder writes its own `.gitignore` containing `*`, so a project that forgets to ignore `.shakedown/` still never commits recorded traffic.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 287 tests passing and 2 skipped in 30 files.
+
+Write and read a run by hand (from the repo root, after `pnpm build`):
+
+```bash
+node --input-type=module -e '
+import { RunStore, newRunId, Secret } from "./packages/core/dist/index.js";
+const store = new RunStore("/tmp/shakedown-demo/.shakedown");
+const runId = newRunId("current-temperature", 0);
+const writer = store.create({ schemaVersion: 1, runId, taskId: "current-temperature", taskVersion: 1,
+  taskHash: "a".repeat(64), agent: { name: "opencode", version: "1.19.6" },
+  model: { provider: "openrouter", id: "anthropic/claude-haiku-5.5" }, repeatIndex: 0,
+  configHash: "a".repeat(64), shakedownVersion: "0.0.0", startedAt: new Date().toISOString() },
+  [new Secret("STRIPE_SECRET_KEY", "sk_test_demo_value")]);
+try { writer.writeAgentRaw("leaked sk_test_demo_value"); } catch (e) { console.log(e.message); }
+console.log(store.list());'
+ls -la /tmp/shakedown-demo/.shakedown/runs/*
+```
+
+It prints the refusal, which names `STRIPE_SECRET_KEY` but not the value. Then it lists the run without a verdict, because it never finished. The folder holds only `meta.json`.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Secret check removed | Both secret-guard tests |
+| Version check removed | "refuses a file from a newer Shakedown" gets the schema's generic error instead |
+| Run folder created with `recursive` | "refuses a second run with the same id" |
+| Copy instead of rename | Temporary files left behind, and permissions wrong |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Thousands of runs | `list` gets slow | Add the SQLite index (planned for Phase 3/4) |
+| A crash mid-run | The run lists with no verdict and no `endedAt` | Expected; a later cleanup command can mark or remove them |
+| A real key in an artifact | The run fails with "refused to write … contains the value of X" | A bug to fix where the value came from; nothing was written |
+| The output folder on a network drive | Rename may not be atomic there | Keep `outDir` on a local disk |
+| A run folder from a newer Shakedown | `RUN_UNREADABLE` with "Upgrade Shakedown" | Upgrade |
+
+### Interview question
+
+**Q: The plan says SQLite. You shipped plain files. How do you defend that?**
+
+**Model answer:** I looked at what this phase does with the data: it writes runs and lists them. A few hundred small file reads takes milliseconds, so an index answers no question we have yet. It would cost a native dependency, which means install failures on machines without a compiler, for a tool people try with `npx`. The format already made the files the source of truth, with the index derived and rebuildable. So deferring it loses nothing, and adding it later is additive. I wrote down when we'd revisit it (Phase 3 queries, or listing getting slow) and the likely choice (`node:sqlite` once it's stable). What I didn't defer is what makes files trustworthy: atomic writes through temp-file, fsync and rename, strict versioned reads, and a guard that refuses to write any file containing a real secret.
