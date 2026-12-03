@@ -1,0 +1,96 @@
+# Shakedown
+
+**Can a coding agent actually succeed with your product, and if not, what exactly should you fix?**
+
+Shakedown sends real coding agents through your docs and APIs, finds out why they fail, proposes a fix, and proves the fix works by running the agents again and measuring the difference.
+
+> **Status: early development.** Nothing to install yet. The first public release (v0.1.0) is planned for 20 December 2026. This README describes the goal and tracks what exists today.
+
+## The problem
+
+Developers increasingly build with coding agents such as Claude Code, Cursor, Codex and OpenCode. Agents read your docs, pick SDK methods, write code and run it. When the docs are vague, an example is stale, or an error message misleads, the agent doesn't file an issue. It fails quietly, or worse, reports success that didn't happen.
+
+Tools that tell you *that* agents fail exist. Shakedown aims to tell you **why**, **what to change**, and **whether the change actually helped**.
+
+## How it will work
+
+1. **Generate tasks** from your docs: realistic requests like "send an email with an attachment using the Node SDK", each with deterministic checks.
+2. **Run real agents** on each task several times, in a throwaway Docker sandbox. Every network request goes through a recording proxy, so we see what the agent *did*, not what it *claimed*. The sandbox only ever holds placeholder keys; the proxy swaps in real ones for allowed hosts.
+3. **Judge** each run: checks in code first, an LLM judge only for what code can't verify.
+4. **Find root causes:** the step where things went wrong and why (docs gap, stale example, misleading error, SDK bug, missing capability, agent limitation, our own sandbox).
+5. **Propose fixes** grounded in the exact page or step that caused the failure.
+6. **Verify fixes:** re-run the agents with the patched page served through the proxy, so you can test a docs change before publishing it, and report the pass-rate lift across repeats.
+
+Agents are non-deterministic, so Shakedown always reports rates over repeated runs, never a single pass or fail. Every number it reports is computed in code; models only make judgments.
+
+### The name
+
+A *shakedown run* is a new ship's first test voyage, taken to find every problem before it enters real service. Shakedown does that for your docs and APIs: it sends real agents through them before your users' agents do.
+
+## Roadmap
+
+| Phase | Outcome | State |
+|---|---|---|
+| 0. Scaffold | Monorepo, build, lint, tests, CI, `shakedown --help` | Done |
+| 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | Next |
+| 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | |
+| 3. Findings, fixes, verify | Root causes, patches, measured lift, Shakedown Score | |
+| 4. CLI + dashboard | Live terminal view, `--json`, local web dashboard | |
+| 5. Share | Redacted, shareable report links | |
+| 6. Release | v0.1.0 on npm | |
+
+## Development
+
+Requirements:
+
+- Node.js 22.13 or newer
+- pnpm. Any version works, because pnpm switches to the version pinned in `package.json`:
+  ```bash
+  npm install -g pnpm
+  ```
+- Docker (from Phase 1)
+
+```bash
+pnpm install
+```
+
+| Command | What it does |
+|---|---|
+| `pnpm build` | Compile all packages (`tsc -b`, incremental) |
+| `pnpm test` | Build, then run all tests (Vitest) |
+| `pnpm test --project core` | Tests for one package |
+| `pnpm check` | Lint, format check and import order (Biome), read-only |
+| `pnpm check:fix` | Apply safe fixes |
+| `pnpm shakedown --help` | Build and run the CLI from source |
+| `pnpm changeset` | Describe a user-visible change for the next release |
+
+CI runs install, Biome, build and tests on every pull request, with Node 22.13 and 24.
+
+## Repository layout
+
+```
+packages/
+  schemas/    Data shapes for every concept; browser-safe          @shakedown-dev/schemas
+  runner/     Docker sandbox, recording proxy, agent adapters      @shakedown-dev/runner
+  core/       The programmatic API; everything else                @shakedown-dev/core
+  cli/        The `shakedown` command                              @shakedown-dev/cli
+  dashboard/  Local web UI (Phase 4), bundled into the CLI         private
+docs/
+  architecture.md   How it fits together
+  cli.md            Commands, flags, exit codes
+  report-format.md  On-disk and report formats
+  decisions/        Architecture decision records (ADRs)
+  learning-log.md   What each build step does and why
+```
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [CLI reference](docs/cli.md)
+- [Report and artifact formats](docs/report-format.md)
+- [Decision records](docs/decisions/)
+- [Learning log](docs/learning-log.md)
+
+## License
+
+[Apache-2.0](LICENSE)

@@ -1,0 +1,133 @@
+# Architecture
+
+The current picture of how Shakedown is built. Updated whenever a step changes it. The reasoning behind each choice lives in the [decision records](decisions/); this page links to them rather than repeating them.
+
+**State as of 2026-12-03 (end of Phase 0):** the monorepo, build, tests, CI and the `shakedown` entry point exist. Everything marked *planned* below is design, not code.
+
+## System overview
+
+```
+┌──────────────────────── packages/cli (shakedown) ────────────────────────┐
+│ init · doctor · check · generate · run · analyze · fix · verify ·        │
+│ view · share · export · runs                                             │
+└───────────────┬──────────────────────────────────────────────┬──────────┘
+                │ calls                                         │ view
+┌───────────────▼──────────── packages/core ─────────────┐  ┌───▼──────────────────┐
+│ Orchestrator · Config · Docs reader · Task generator ·  │  │ packages/dashboard   │
+│ Checks engine · Judge · Analyzer · Fixer · Experiments ·│  │ React + Vite SPA,    │
+│ Scoring · Storage · LLM gateway · Report bundler ·      │  │ served by a local    │
+│ Redactor                                                │  │ Hono server          │
+└───────────────┬─────────────────────────────────────────┘  └───┬──────────────────┘
+                │ starts runs                                     │
+┌───────────────▼──────────── packages/runner ──────────────┐     │
+│ Per-run Docker network                                     │     │
+│  sandbox (agent CLI + workspace) ──► proxy ──► internet    │     │
+│  proxy = mitmproxy + Python addon: record · rewrite ·      │     │
+│          key swap · guards                                 │     │
+│ Agent adapters: OpenCode (v1); Claude Code, Codex (later)  │     │
+└───────────────┬────────────────────────────────────────────┘     │
+                │                                                   │
+┌───────────────▼──────── packages/schemas ────────────────────────▼─┐
+│ zod schemas + inferred types for every concept. No Node APIs, so    │
+│ the dashboard and hosted share pages can use them in a browser.     │
+└─────────────────────────────────────────────────────────────────────┘
+
+Storage: .shakedown/ in the user's project (JSON/JSONL artifacts per run + SQLite index)
+```
+
+## Packages
+
+Dependencies point one way only, and the build and package manager enforce it ([ADR 0005](decisions/0005-package-layout-and-dependency-direction.md)):
+
+```
+schemas  ◄── runner ◄── core ◄── cli
+   ▲
+   └────────── dashboard
+```
+
+| Package | npm | Responsibility | Status |
+|---|---|---|---|
+| `@shakedown-dev/schemas` | public | Data shapes for every concept; `SCHEMA_VERSION` | Skeleton |
+| `@shakedown-dev/runner` | public | Docker sandbox, proxy, agent adapters, cleanup | Skeleton |
+| `@shakedown-dev/core` | public, **the** API | Everything else; re-exports `schemas` | Skeleton (`SHAKEDOWN_VERSION`) |
+| `@shakedown-dev/cli` | public, `bin: shakedown` | Commands, prompts, output, exit codes. Thin: no domain logic | `--help`, `--version`, exit codes |
+| `@shakedown-dev/dashboard` | private, bundled into the CLI | Local web UI over the same data | Placeholder |
+
+All four published packages share one version number ([ADR 0009](decisions/0009-versioning-with-changesets.md)).
+
+## Components
+
+| Component | Package | Responsibility | Phase |
+|---|---|---|---|
+| CLI | cli | Parse commands, render output, map errors to exit codes ([ADR 0008](decisions/0008-cli-parsing-and-exit-codes.md)) | 0 ✓, grows every phase |
+| Schemas | schemas | zod schemas, inferred TS types, `schemaVersion` on every artifact | 1 |
+| Config | core | Load and validate `shakedown.config.ts` | 1 |
+| Sandbox runner | runner | Network, containers, limits, timeouts, guaranteed cleanup | 1 |
+| Proxy | runner | Record all traffic; swap placeholder keys; guards; later rewrite | 1 (rewrite: 3) |
+| Agent adapters | runner | Normalize each agent's events to `TrajectoryStep` | 1 (OpenCode) |
+| Checks engine | core | Deterministic checks against workspace, shell, HTTP log | 1 |
+| Storage | core | Run artifacts on disk; SQLite index | 1 |
+| Orchestrator | core | Expand task × agent × model × repeat into runs; retries on infra errors only; events; abort | 1 |
+| Docs reader | core | `llms.txt`, sitemap, pages → markdown page map | 2 |
+| Task generator | core | Page map → tasks with at least one deterministic check | 2 |
+| Judge | core | LLM rubric for what code can't check; calibrated | 2 |
+| LLM gateway | core | One interface over providers; structured output; cost; cache; budget | 2 |
+| Analyzer | core | Locate the failure step, classify root cause, cluster | 3 |
+| Fixer | core | Patches grounded in the page or step that caused the failure | 3 |
+| Experiments | core | Re-run with a fix applied; lift across repeats | 3 |
+| Scoring | core | Shakedown Score and all metrics, in code | 3 |
+| Dashboard | dashboard | Overview, runs, findings, fixes, experiments | 4 |
+| Report bundler + redactor | core | Portable, secret-free report bundle | 5 |
+
+## Data model (planned)
+
+The concepts, named the same everywhere. They become zod schemas in `schemas` from Phase 1, each file carrying `schemaVersion` (currently `1`).
+
+| Concept | One line |
+|---|---|
+| `Target` | What's under test: docs URL, optional `llms.txt` and OpenAPI, package and version |
+| `Task` | A realistic developer request plus setup and checks |
+| `Check` | A deterministic pass/fail assertion with evidence |
+| `Run` | One execution: task × agent × model × repeat index |
+| `Trajectory` | The ordered, normalized steps of a run (messages, tool calls, shell, file edits, HTTP, errors, tokens, timing) |
+| `Verdict` | pass / fail / incomplete / error, with evidence |
+| `Finding` | A root cause with evidence steps and a category |
+| `Fix` | A proposed patch to docs, a skill/AGENTS file, or an error message |
+| `Experiment` | Tasks re-run with a fix applied; before vs after, with repeats |
+| `Report` | Everything about one check session, as a single bundle |
+| `Shakedown Score` | 0–100, computed in code (formula in a Phase 3 ADR) |
+
+```
+Report ─┬─ Target
+        ├─ Task ──< Check
+        ├─ Run ──── Trajectory ──< TrajectoryStep
+        │    └───── Verdict ──< CheckResult
+        ├─ Finding ──< evidence (Run, step index)
+        ├─ Fix ───── Finding
+        └─ Experiment ─ Fix, Runs before/after
+```
+
+## Run lifecycle (planned, Phase 1)
+
+1. **Prepare.** Create a per-run Docker network marked `internal` (no route to the internet), labeled `dev.shakedown.run=<runId>`.
+2. **Proxy.** Start the proxy container on both the internal network and the default network. Wait until it's healthy. It holds the real API keys; the sandbox never does.
+3. **Sandbox.** Start the sandbox on the internal network only, with `HTTP(S)_PROXY` pointing at the proxy, the proxy's CA trusted, placeholder keys in its environment, and the task's fixtures as the workspace (committed to git as a baseline).
+4. **Agent.** Run the agent headless with the task prompt. Stream its events. Enforce the timeout and step limit.
+5. **Checks.** Stop the agent. Run shell checks inside the sandbox. Take `git diff` of the workspace.
+6. **Collect.** Read the proxy's HTTP log. Normalize agent events plus HTTP exchanges into one ordered trajectory.
+7. **Judge.** Evaluate checks to a verdict. Write artifacts to `.shakedown/runs/<runId>/`.
+8. **Clean up.** Remove containers and the network. This always runs: on success, error, Ctrl+C and SIGTERM. A label-based sweep at start-up removes anything a crash left behind.
+
+Why the sandbox can't bypass the proxy: it has no route out except through the proxy container. A tool that ignores `HTTP_PROXY` simply fails, which we can see in the trajectory, rather than silently going unrecorded.
+
+## Engineering setup
+
+| Concern | Choice | ADR |
+|---|---|---|
+| Monorepo | pnpm workspaces | [0002](decisions/0002-pnpm-workspaces-monorepo.md) |
+| Language | TypeScript 7, strict, ESM only | [0003](decisions/0003-typescript-7-strict-esm.md) |
+| Lint/format | Biome | [0004](decisions/0004-biome-lint-and-format.md) |
+| Build | `tsc -b` with project references | [0006](decisions/0006-build-with-tsc-project-references.md) |
+| Tests | Vitest, colocated, build first | [0007](decisions/0007-testing-with-vitest.md) |
+| CI | GitHub Actions, SHA-pinned | [0010](decisions/0010-continuous-integration.md) |
+| License | Apache-2.0 | [0011](decisions/0011-license-apache-2.md) |
