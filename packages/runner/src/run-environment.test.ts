@@ -265,8 +265,10 @@ describe("sweepStaleResources", () => {
 
     try {
       const result = await sweepStaleResources();
-      expect(result.removed.containers).toContain(name("stale-c"));
-      expect(result.removed.networks).toContain(name("stale"));
+      // Another test file's run sweeps on start-up too, and may get to the
+      // stale ones first, as a second `shakedown run` on the machine would.
+      // What matters: the stale ones are gone, the others stay.
+      expect((await leftovers(id)).filter((n) => n.includes("stale"))).toEqual([]);
       for (const kept of ["live", "foreign"]) {
         expect(result.removed.containers).not.toContain(name(`${kept}-c`));
         expect(result.removed.networks).not.toContain(name(kept));
