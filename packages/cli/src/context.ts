@@ -1,6 +1,8 @@
 import {
+  calibrate,
   dockerVersion,
   installSignalCleanup,
+  labelRuns,
   loadConfig,
   loadConfigOrDefaults,
   loadTask,
@@ -12,6 +14,7 @@ import {
   runGeneration,
 } from "@shakedown-dev/core";
 import { ExitCode } from "./exit-codes.js";
+import { openTerminalPrompt, type Prompt } from "./prompt.js";
 
 /** Where the CLI writes. Tests pass in buffers instead of the real streams. */
 export interface CliIo {
@@ -41,6 +44,9 @@ export interface CliDeps {
   loadConfigOrDefaults: typeof loadConfigOrDefaults;
   runGeneration: typeof runGeneration;
   dockerVersion: typeof dockerVersion;
+  labelRuns: typeof labelRuns;
+  calibrate: typeof calibrate;
+  openPrompt: () => Prompt;
 }
 
 export const defaultDeps: CliDeps = {
@@ -55,6 +61,9 @@ export const defaultDeps: CliDeps = {
   loadConfigOrDefaults,
   runGeneration,
   dockerVersion,
+  labelRuns,
+  calibrate,
+  openPrompt: openTerminalPrompt,
 };
 
 /** Shared by every command for one invocation. */

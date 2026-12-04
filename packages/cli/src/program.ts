@@ -1,5 +1,6 @@
 import { SHAKEDOWN_VERSION, ShakedownError } from "@shakedown-dev/core";
 import { Command, CommanderError } from "commander";
+import { registerCalibrate, registerLabel } from "./commands/calibration.js";
 import { registerDoctor } from "./commands/doctor.js";
 import { registerGenerate } from "./commands/generate.js";
 import { registerRun } from "./commands/run.js";
@@ -48,6 +49,8 @@ export function createProgram(ctx: CliContext): Command {
   registerDoctor(program, ctx);
   registerRun(program, ctx);
   registerGenerate(program, ctx);
+  registerLabel(program, ctx);
+  registerCalibrate(program, ctx);
 
   return program;
 }

@@ -85,7 +85,7 @@ export function registerRun(program: Command, ctx: CliContext): void {
 }
 
 /** The judge, with its own spend limit, using the OpenRouter key the agents use. */
-function makeJudge(
+export function makeJudge(
   config: { model: string; maxUsd: number },
   secrets: readonly ResolvedSecret[],
   outDir: string,

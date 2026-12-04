@@ -8,6 +8,20 @@ export {
   type SignalCleanupOptions,
 } from "@shakedown-dev/runner";
 export * from "@shakedown-dev/schemas";
+export { agreement, compareLabels, labelMismatches, type Pair } from "./calibration/agreement.js";
+export { assembleSet, buildCalibrationSet, type CollectedRun } from "./calibration/build.js";
+export { type CalibrateEvent, calibrate } from "./calibration/calibrate.js";
+export { type LabelIo, type LabelOutcome, labelRuns } from "./calibration/label.js";
+export { EXAMPLE_SOLUTION_COMMANDS, PLANTED_RUNS } from "./calibration/planted.js";
+export {
+  CALIBRATION_FILES,
+  calibrationTask,
+  copyRunInto,
+  DEFAULT_CALIBRATION_DIR,
+  judgeInputFor,
+  readCalibrationSet,
+  readLabels,
+} from "./calibration/set.js";
 export {
   type CheckContext,
   decideVerdict,
@@ -78,6 +92,7 @@ export {
 export type { SolutionFile, ValidTask } from "./generate/validate.js";
 export {
   buildEvidence,
+  dropNoisyFiles,
   EVIDENCE_LIMITS,
   type Evidence,
   type EvidenceInput,

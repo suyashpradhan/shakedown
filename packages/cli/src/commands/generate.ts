@@ -230,7 +230,7 @@ function integer(flag: string, value: string | undefined, min: number, max: numb
   return n;
 }
 
-function dollars(flag: string, value: string): number {
+export function dollars(flag: string, value: string): number {
   const n = Number(value);
   if (value.trim() === "" || !Number.isFinite(n) || n <= 0 || n > 100) {
     throw new ShakedownError(

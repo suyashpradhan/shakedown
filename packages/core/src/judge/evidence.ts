@@ -19,6 +19,22 @@ export const EVIDENCE_LIMITS = {
 /** Files whose diffs say nothing a reviewer needs, and can be huge. */
 const NOISY_FILES = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|npm-shrinkwrap\.json)$/;
 
+/** A `git diff`'s sections, each with the path it's about (when it can be read). */
+function diffSections(diff: string): Array<{ path: string | undefined; text: string }> {
+  return diff
+    .split(/^(?=diff --git )/m)
+    .filter((s) => s.trim() !== "")
+    .map((text) => ({ path: /^diff --git a\/(.+?) b\//.exec(text)?.[1], text }));
+}
+
+/** The diff without lockfiles. */
+export function dropNoisyFiles(diff: string): string {
+  return diffSections(diff)
+    .filter((s) => s.path === undefined || !NOISY_FILES.test(s.path))
+    .map((s) => s.text)
+    .join("");
+}
+
 export interface EvidenceInput {
   checks: readonly CheckSpec[];
   results: readonly CheckResult[];
@@ -151,13 +167,10 @@ function keepEnds(
 
 /** The diff without lockfiles, within its cap. Each file shown becomes citable as `file:<path>`. */
 function trimDiff(diff: string, citations: Set<string>): string {
-  const sections = diff.split(/^(?=diff --git )/m).filter((s) => s.trim() !== "");
   const kept: string[] = [];
   let used = 0;
   let omitted = 0;
-  for (const section of sections) {
-    const path = /^diff --git a\/(.+?) b\//.exec(section)?.[1];
-    if (path !== undefined && NOISY_FILES.test(path)) continue;
+  for (const { path, text: section } of diffSections(dropNoisyFiles(diff))) {
     if (used + section.length > EVIDENCE_LIMITS.diff) {
       omitted++;
       continue;
