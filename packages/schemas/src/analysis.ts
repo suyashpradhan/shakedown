@@ -59,3 +59,66 @@ export const RunClassificationSchema = z.discriminatedUnion("status", [
   }),
 ]);
 export type RunClassification = z.infer<typeof RunClassificationSchema>;
+
+/**
+ * Where a finding's fix goes (ADR 0039). One finding, one target: the fixer
+ * writes one fix for it and an experiment re-runs its tasks.
+ * - `docs_page`: the docs page the classifier named.
+ * - `unlocated`: a docs-side cause with no page named; the fixer has to find where.
+ * - `task`: the task itself (`task_defect`): fix or drop the task, not the docs.
+ * - `setup`: Shakedown's own sandbox or network (`environment`), by the rule that found it.
+ */
+export const FixTargetSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("docs_page"), url: z.string().min(1) }),
+  z.object({ kind: z.literal("unlocated"), taskId: SlugSchema }),
+  z.object({ kind: z.literal("task"), taskId: SlugSchema }),
+  z.object({ kind: z.literal("setup"), rule: z.string().min(1) }),
+]);
+export type FixTarget = z.infer<typeof FixTargetSchema>;
+
+/** One failed run in a finding: enough to link into the run at its failure step. */
+export const FindingRunSchema = z.object({
+  runId: PathSafeIdSchema,
+  taskId: SlugSchema,
+  confidence: ClassificationConfidenceSchema,
+  source: z.enum(["rule", "model"]),
+  rule: z.string().min(1).optional(),
+  rootCause: z.string().min(1),
+  failureStep: z.int().nonnegative().optional(),
+  evidence: z.array(z.string()),
+});
+export type FindingRun = z.infer<typeof FindingRunSchema>;
+
+/** Failed runs that share a category and a fix target (ADR 0039). */
+export const FindingSchema = z.object({
+  /** Stable for the same category and target: `docs-gap-3f2a1c9e`. */
+  id: SlugSchema,
+  category: FindingCategorySchema,
+  target: FixTargetSchema,
+  /** The most common root cause among its runs. */
+  title: z.string().min(1),
+  /** Each distinct root cause, most common first, with the runs that gave it. */
+  rootCauses: z
+    .array(z.object({ text: z.string().min(1), runIds: z.array(PathSafeIdSchema).min(1) }))
+    .min(1),
+  runs: z.array(FindingRunSchema).min(1),
+  /** Tasks it affects. `totalRuns` is every run of the task, when known. */
+  tasks: z
+    .array(
+      z.object({
+        taskId: SlugSchema,
+        failedRuns: z.int().positive(),
+        totalRuns: z.int().positive().optional(),
+      }),
+    )
+    .min(1),
+  /** How many of its runs were classified with each confidence. */
+  confidence: z.object({
+    high: z.int().nonnegative(),
+    medium: z.int().nonnegative(),
+    low: z.int().nonnegative(),
+  }),
+  /** What classifying its runs cost. */
+  costUsd: z.number().nonnegative(),
+});
+export type Finding = z.infer<typeof FindingSchema>;

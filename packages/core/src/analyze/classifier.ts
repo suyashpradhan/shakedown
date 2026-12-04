@@ -13,6 +13,7 @@ import { docsPageOf } from "../check-session/docs-reads.js";
 import { fenceSafe } from "../fence.js";
 import { isSystemError } from "../judge/judge.js";
 import type { LlmGateway } from "../llm-gateway.js";
+import { pageKey } from "./page-key.js";
 import { classifyByRules } from "./rules.js";
 import { checkKind, type RunSummary } from "./summary.js";
 
@@ -83,10 +84,10 @@ export function pagesFor(input: Pick<ClassifyInput, "pageMap" | "manifest" | "ht
   const readKeys = new Set(
     http
       .filter((h) => docsPageOf(h, manifest.target.docsUrl) !== undefined)
-      .map((h) => urlKey(h.request.url)),
+      .map((h) => pageKey(h.request.url)),
   );
-  const taskKeys = new Set(manifest.docsPages.map(urlKey));
-  const byKey = new Map(pageMap.pages.map((p) => [urlKey(p.url), p]));
+  const taskKeys = new Set(manifest.docsPages.map(pageKey));
+  const byKey = new Map(pageMap.pages.map((p) => [pageKey(p.url), p]));
   const chosen: string[] = [];
   for (const key of [...taskKeys, ...readKeys]) {
     if (byKey.has(key) && !chosen.includes(key)) chosen.push(key);
@@ -109,19 +110,6 @@ export function pagesFor(input: Pick<ClassifyInput, "pageMap" | "manifest" | "ht
       },
     ];
   });
-}
-
-function urlKey(url: string): string {
-  try {
-    const u = new URL(url);
-    const path = u.pathname
-      .replace(/\/+$/, "")
-      .replace(/\.mdx?$/, "")
-      .replace(/\/index$/, "");
-    return `${u.host}${path}`.toLowerCase();
-  } catch {
-    return url;
-  }
 }
 
 export const CLASSIFIER_SYSTEM = `You find out why a coding agent failed a task. The task tests whether a product's documentation lets an agent do real work, so the question is whether the docs, the product, the task, the agent or the test setup caused the failure.

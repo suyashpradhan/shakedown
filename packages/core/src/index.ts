@@ -22,6 +22,13 @@ export {
   type RunClassifier,
   type ShownPage,
 } from "./analyze/classifier.js";
+export {
+  type Clustered,
+  type ClusterOptions,
+  clusterFindings,
+  groupOf,
+} from "./analyze/findings.js";
+export { pageKey } from "./analyze/page-key.js";
 export { classifyByRules, type RuleId, type RuleInput, type RuleMatch } from "./analyze/rules.js";
 export {
   type CheckKind,
