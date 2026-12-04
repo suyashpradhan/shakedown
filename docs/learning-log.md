@@ -3597,3 +3597,94 @@ Guards broken on purpose (22 of 22 caught; one first attempt didn't compile, so 
 - **Honest about bias:** if the change was written while looking at those exact tasks, the lift is optimistic, and I say so. The real test is held-out tasks.
 
 The general lesson: with agents, the noise between identical runs is often as big as the effect you're hoping for. So repeats, intervals and a pre-registered rule aren't academic; they decide whether you ship a fix that does nothing.
+
+## Fix: runs cut short by a sleeping computer or a lost connection
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0043](decisions/0043-runs-cut-short.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/src/opencode.ts` | Reads each model call's finish reason. `CUT_SHORT`: a clean exit whose last call ended with `tool-calls` is `infra_error`, with the reason in the trajectory and the verdict |
+| `core/src/host-pause.ts` | `HostPauseWatch`: a one-second heartbeat that records any gap over 30 seconds as a pause; `pausedMs(from, to)`; `aboutDuration` |
+| `core/src/orchestrator.ts` | `runAll` runs a watch for the call. Each run measures from the agent's start to its checks' end, and a pause in there makes it `infra_error` with `hostPausedReason` |
+| Tests | `host-pause.test.ts` (5), two new cases in `opencode.test.ts`, two in `orchestrator.test.ts` (real Docker) |
+
+### Why it exists
+
+The 8-task EyeWall check had one failure, and the classifier blamed the agent for it, with high confidence. In fact your Mac slept with the lid closed for 7 minutes in the middle of the run. The agent's next model call died with the connection, OpenCode exited 0 without an error, and the time limit ran out while everything was frozen. Shakedown recorded `completed`, and the checks failed it.
+
+A wrong finding in a check is bad. In an experiment it's worse: the sleep lands on whichever runs happen to be going, which can fake a lift or hide one.
+
+### How it works
+
+**A turn cut short.** OpenCode prints `step_finish` at the end of every model call, with a reason:
+- `stop`: the agent's answer;
+- `tool-calls`: the model asked for tools, and another call comes after they run.
+
+An agent that finishes ends on `stop`. If the last call ended with `tool-calls` and OpenCode still exited 0, the call that was due never finished. That's `infra_error`, whatever the checks then find. It needs nothing but the events we already save.
+
+**A computer that slept.** The first plan was to compare Node's monotonic clock with the wall clock. Checking libuv's source killed it: on macOS libuv reads `mach_continuous_time`, which keeps counting through sleep, so the two clocks agree. Instead:
+- A timer ticks every second. While the host sleeps, timers don't fire, so the first tick after waking sees a wall-clock gap of minutes. Any gap over 30 seconds is a pause.
+- Each run asks how much pause overlaps the stretch from its agent's start to its checks' end. More than 2 seconds makes the run `infra_error`, with "the computer slept or paused for about 7 minutes during the run".
+- The 2 seconds are slack: a recorded pause runs from the last tick before it to the first tick after, so it can reach up to a tick past the real one at each end.
+- Asking ticks first, so a pause that just ended counts even if the timer hasn't fired since waking.
+
+Both are `error` verdicts, which pass rates, the classifier and experiments already leave out.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm build && pnpm test
+```
+
+Expect 804 tests passing and 16 skipped in 90 files.
+
+The two real records behind it, free to read:
+
+```bash
+pmset -g log | grep -E "^2026-12-04 23:1[0-9].*(Clamshell Sleep|Wake from)"
+tail -2 .shakedown/runs/20261204-174257-nhl-scorecard-summary-r1-1b60/agent-raw.jsonl | grep -o '"reason":"[a-z-]*"'
+```
+
+The first shows the Mac sleeping at 23:13:10 IST and waking at 23:20:03. The second shows the run's last call ended with `tool-calls`. That run is saved as it was: records are written once. A new check would mark such a run as an infrastructure error and give the cause.
+
+Guards broken on purpose (13 of 13 caught):
+
+| Break | Caught by |
+|---|---|
+| `opencode.ts`: a clean exit mid-turn counts as completed | "calls a clean exit in the middle of the agent's turn an infrastructure failure" |
+| `opencode.ts`: why a call ended isn't read | that test, and "calls a run that ends on the agent's answer completed, and reads why each call ended" |
+| `opencode.ts`: the cut-short reason isn't given | "calls a clean exit in the middle of the agent's turn…" |
+| `host-pause.ts`: a long gap isn't a pause | all four watch tests |
+| `host-pause.ts`: a clock set back counts as a pause | "records a gap between ticks longer than 30 seconds as a pause, and nothing else" |
+| `host-pause.ts`: asking doesn't tick first | "counts a pause that has just ended, before the timer has had a chance to tick" |
+| `host-pause.ts`: a pause touching a run's edge counts | "counts a pause inside a run, and leaves out one that only touches its edges" |
+| `host-pause.ts`: the timer doesn't tick | "ticks on its own once started, and stops when told" |
+| `orchestrator.ts`: a slept run keeps its checks' verdict | "calls a run the computer slept through an infrastructure error, whatever its checks saw" (real Docker) |
+| `orchestrator.ts`: the pause is measured from the run's end | the same test |
+| `orchestrator.ts`: a slept run doesn't say why | the same test |
+| `orchestrator.ts`: `runAll`'s own watch never ticks | "runs a watch of its own for the call, ticking, and stops it after" |
+| `orchestrator.ts`: `runAll`'s own watch is never stopped | the same test |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A later OpenCode names finish reasons differently | Cut-short runs counted as `completed` again, as before this fix | The adapter's fixture tests are from 1.19.6; re-capture on upgrade |
+| The clock is set forward by NTP mid-run | One run marked "the computer slept" when it didn't | Rare, and it only leaves a run out; the reason says so |
+| The laptop sleeps during sandbox setup | Not counted: the agent hadn't started, and that run is valid | Nothing needed |
+| Long checks on battery with the lid closed | Many runs end as infrastructure errors | Keep the lid open, or `caffeinate -s` on AC power |
+
+### Interview question
+
+**Q: Your eval harness reports a failure, and an LLM explains it convincingly. How do you know the failure is real?**
+
+**Model answer:** I don't trust the explanation until the raw record supports it. Here, the classifier said "the agent read the API spec, then gave up", with high confidence. The raw events said something else: the agent's last model call ended asking for tools, so another call was due, and it never came. The machine's power log had the laptop asleep for exactly that gap. The lesson is in layers:
+- **Infrastructure failures must be detected by code, before any model judges the run.** An LLM sees only what you show it. If the record says "completed", it will rationalize a failure from that.
+- **Exit codes lie.** A tool that exits 0 after losing its connection is common. Check the protocol state instead: did the conversation end where an ending is allowed?
+- **Know your clocks.** "Monotonic" doesn't mean "excludes sleep" on every platform. On macOS, Node's monotonic clock counts sleep. A heartbeat that misses ticks is a portable way to notice the process was frozen.
+- **Exclude rather than guess.** A run that infrastructure cut short is left out with its cause. It's never counted as a failure or a pass, because either would bias the comparison.
