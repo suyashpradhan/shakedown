@@ -62,6 +62,26 @@ Task files are written by people, so their schemas (`TaskManifestSchema`, `Check
 
 `checks.json` from the layout above is folded into `verdict.json`: the check results are the evidence for the verdict, and one file means they can't disagree.
 
+## Calibration set
+
+`calibration/` at the repository root is the judge's calibration set ([calibration.md](calibration.md), [ADR 0033](decisions/0033-calibration.md)). Unlike `.shakedown/`, it's committed.
+
+```
+calibration/
+├─ set.json          # the runs and how each was made
+├─ labels.json       # a person's answers, from `shakedown label`
+├─ report.json       # the last `shakedown calibrate`
+├─ runs/<id>/        # each run's record: meta, trajectory, verdict, workspace.diff
+│                    #   (no lockfiles), http.jsonl (no bodies, no headers); no agent-raw
+└─ tasks/<taskId>/   # each task as it was when the runs were made
+```
+
+| File | Schema | Notes |
+|---|---|---|
+| `set.json` | `CalibrationSetSchema` | `runs`: each `id` (`c01`…, in an order unrelated to origin), `taskId`, `origin` (`agent`, `reference` or `planted`), `sourceRunId`, `note` (how it was made) and `expected` (criterion id → `met`/`not_met`, what it was built to be; empty for agent runs) |
+| `labels.json` | `LabelsSchema` | `labels`: per run, `runId`, `labelledAt` and `criteria` (`id`, `answer` `met`/`not_met`, optional `note`). A skipped criterion is absent |
+| `report.json` | `CalibrationReportSchema` | `model`, `runs` judged, `notJudged`, `runLevel` and `criterionLevel` (each `n`, `agreement`, `kappa` (null when undefined), `falseFails`, `misses`), `unsure`, `disagreements` (`runId`, `criterionId`, `human`, `judge`, `rationale`), `labelMismatches` (`runId`, `criterionId`, `expected`, `human`) and `costUsd` |
+
 ## Report bundle (planned, Phase 5)
 
 A single portable file describing one check session: targets, tasks, run summaries, selected trajectories, findings, fixes, experiments and the score. It's the input for the dashboard's components and for hosted share pages.

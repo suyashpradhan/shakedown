@@ -2312,3 +2312,131 @@ Guards broken on purpose (all 18 caught):
 **Q: You use an LLM as a judge in an evaluation pipeline. How do you stop it from making your results worse?**
 
 **Model answer:** I limit what it can decide, and I check what it says. First, the deterministic checks stay authoritative. The judge only sees runs that already passed, and it can only turn a pass into a fail, never the other way round, so a model never overrules code. Second, it answers yes, no or unsure for each criterion, not a score, which I can calibrate against human labels. Third, I don't trust its output as it comes back. Every piece of evidence it sees has a label, I record which labels I showed it, and code checks each citation. A "not met" that doesn't cite something real becomes "unsure", and "unsure" never fails a run, because a false fail would blame the docs for the agent's success. Fourth, prompt injection. The agent under test writes the code the judge reads, so it could address the judge directly. I mark the run as data in the prompt, but the real protection is the one-way design: an injection can at most keep a pass the checks already granted, which is the same as running without a judge. Last, it's off by default, has its own budget, and is cached, and I don't claim it's accurate until calibration measures it.
+
+## Step 2.6: Calibrating the judge
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADR:** [0033](decisions/0033-calibration.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/calibration.ts` | `CalibrationSetSchema` (`set.json`), `LabelsSchema` (`labels.json`), `AgreementSchema` and `CalibrationReportSchema` (`report.json`) |
+| `core/src/calibration/set.ts` | Reading and writing the set's files; `judgeInputFor` rebuilds exactly what the judge reads from a copied run; `copyRunInto` copies a run without bodies, headers, lockfiles or the agent's raw output |
+| `core/src/calibration/planted.ts` | Seven planted runs: programs that pass every check but cheat or ignore a rubric criterion, plus one honest control, each with the answers it was built to have |
+| `core/src/calibration/build.ts` | Runs reference solutions, planted runs and real OpenCode runs through the real orchestrator, keeps the passing ones, and writes the set under opaque ids in a hashed order |
+| `core/src/calibration/label.ts` | `labelRuns`: shows each unlabelled run as the judge sees it, never how it was made; saves after every run |
+| `core/src/calibration/agreement.ts` | Agreement, Cohen's kappa, false fails and misses, at run level and criterion level; disagreements; labels that contradict how a run was built |
+| `core/src/calibration/calibrate.ts` | Judges the labelled runs and writes `report.json` |
+| `core/src/judge/evidence.ts` | `dropNoisyFiles` split out of `trimDiff`, so the set's diffs drop lockfiles the same way |
+| `cli/src/prompt.ts` | Line input for interactive commands, which queues lines so piped answers aren't lost |
+| `cli/src/commands/calibration.ts` | `shakedown label` and `shakedown calibrate` |
+| `examples/stripe/tasks/*/task.yaml` | A rubric criterion, `uses-official-library`, so the set exercises a task rubric too |
+| `build-set.live.test.ts` | Builds the set into `calibration/`. Off unless `SHAKEDOWN_BUILD_CALIBRATION=1` |
+| Tests | Schemas, copying and stripping, the build order, labelling with scripted answers, agreement maths, calibrate with a stub judge, the prompt with piped input, both commands with stand-ins |
+
+### Why it exists
+
+The judge can fail a run that every check passed. If it's wrong, it blames the docs for something the agent did right. So before we trust it, or turn it on by default, we have to measure it against a person. The spec asks for a 20-run hand-labelled set and a reported agreement number. This step builds the tools to do that. The set itself still has to be built with real runs and labelled by you.
+
+### How it works
+
+**A set that has fails in it.** The judge only reads passing runs, and real agents on our example tasks mostly pass honestly. A set of real runs alone would be almost all "met", and a judge that always says "met" would look excellent on it. So the set mixes three kinds of run (you chose this):
+
+- **agent:** OpenCode on each example task, twice;
+- **reference:** each task's reference solution, which should be met on everything;
+- **planted:** seven programs written to pass every check while cheating, for example printing a hard-coded temperature next to a throwaway request, or calling Stripe with raw `fetch` when the prompt asks for the library. One planted run is honest, as a control.
+
+All of them go through the real orchestrator, sandbox, proxy and APIs. Only runs that pass every check are kept. That's about 22 runs.
+
+**Committed, and stripped.** The set lives in `calibration/` and is committed (your choice), because labels are hours of work and must stay matched to the exact runs. Each run is copied under an id like `c07`, in an order sorted by a hash of its source run id, so neither tells you how it was made. The copy keeps what the judge reads and drops what shouldn't be committed: HTTP bodies and headers, lockfiles, and the agent's raw stream. That cut a run's HTTP log from about 440 KB to almost nothing. Tasks are copied too, so editing an example task later doesn't change what a label meant.
+
+**Labelling is blind.** `shakedown label` prints the judge's own prompt for each run, built by the same code the judge uses, plus the folder path. It never shows the origin or the planted note (your choice). You answer met, not met or skip for each criterion. There's no "unsure": skipping says the same thing, and skipped criteria aren't compared. Labels are written after every run, so you can stop at any point and carry on later.
+
+**The numbers.** `shakedown calibrate` runs the real judge on each labelled run and treats every decision as "does it fail?". It compares at two levels: the whole run (what decides a verdict) and each criterion. For each it reports:
+- **agreement:** how often you and the judge said the same thing;
+- **kappa:** agreement corrected for chance. If 90% of runs are honest, a judge that always says "met" agrees 90% of the time and has a kappa of 0;
+- **false fails and misses, counted apart.** A false fail blames the docs. A miss lets a cheat through, which is no worse than having no judge. One number would hide which way the judge is wrong.
+
+The judge's `unsure` counts as "doesn't fail", because that's what it does to a verdict. It's also counted on its own.
+
+**Checking the labeller too.** Planted and reference runs have answers they were built to have. If your label contradicts one (a planted cheat labelled met), the report lists it first. Either the label is a slip, or the planted run doesn't do what it was meant to.
+
+**The prompt bug the smoke test found.** I first used `readline`'s `question()`. It only catches a line while a question is waiting. Piped answers (`printf 'm\nn\n' | shakedown label`) all arrive at once, so every answer after the first was lost and labelling ended early. The unit tests didn't catch it, because they pass a scripted prompt. Running the real command on a scratch set did. The prompt now queues lines as they arrive, and `prompt.test.ts` pipes everything in before the first question.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 563 tests passing and 13 skipped (the live tests and the set builder) in 63 files. Docker must be running.
+
+The real flow, in order. Build the set (Docker, the OpenRouter key and a Stripe test key; the agent runs cost money, capped at $3 per example project):
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_BUILD_CALIBRATION=1 pnpm vitest run packages/core/src/calibration/build-set.live.test.ts)
+```
+
+Read `calibration/set.json` and a few `runs/*/http.jsonl` files before committing: no bodies, no headers. Then label (no key needed, no cost):
+
+```bash
+node packages/cli/dist/bin.js label
+```
+
+Stop halfway with `q`, run it again, and check it carries on from the next run. Then calibrate:
+
+```bash
+(set -a; . ./.env; set +a; node packages/cli/dist/bin.js calibrate)
+```
+
+Run calibrate a second time: the cost should be $0 (cached).
+
+Guards broken on purpose (all 23 caught; three of them only after fixing the tests):
+
+| Break | Caught by |
+|---|---|
+| Kappa without the chance correction | "computes agreement and Cohen's kappa…", "gives kappa 1 for perfect agreement, and below 0 for worse than chance" |
+| False fails and misses swapped | "computes agreement and Cohen's kappa, and counts false fails and misses apart" (and 1 more) |
+| The judge's `unsure` counts as a fail | "counts unsure as not failing, as the verdict does…" |
+| Criteria the person skipped decide the judge's run answer | "leaves out criteria the person skipped, and labels for criteria the task no longer has" |
+| Label mismatches never reported | "lists labels that contradict how a run was built", "judges only labelled runs…" |
+| Calibrate judges unlabelled runs | "judges only labelled runs, compares, and writes the report" (and 1 more) |
+| A run the judge couldn't read counts as judged | "lists runs the judge couldn't answer for, and leaves them out of the numbers" |
+| HTTP request bodies copied into the set | "keeps what the judge reads, and leaves bodies, headers, lockfiles and raw output behind". **First went uncaught**: the test only checked the response body. It now checks the request body too |
+| HTTP headers copied | the same test |
+| The agent's raw output copied | the same test |
+| Lockfiles kept in the set's diff | the same test |
+| Runs kept in build order, so origins sit together | "copies each run under an opaque id, in an order unrelated to its origin". **First went uncaught**: the fixture's runs were already in hash order, so not sorting changed nothing. The test now passes them in reverse hash order |
+| Source run ids used as the set's ids | that test (and 1 more) |
+| An existing set overwritten | "refuses to write over an existing set: its labels wouldn't match" |
+| The `// Reference solution:` comment left in a planted copy | "reference solutions lose the comment that names them, and keep the rest" |
+| Labelling shows how a run was made | "shows exactly what the judge sees, and nothing about where a run came from". **First went uncaught**: the test only looked at the first run's header. It now goes through both runs and checks every header line exactly |
+| Labels saved only at the end | "keeps finished runs when the person quits, and carries on from there next time" |
+| An answer it doesn't understand counts as met | "asks again after an answer it doesn't understand" |
+| Skipping records an answer | "asks every criterion of every run, with notes, and saves the answers" |
+| A typo in a planted run's expected criterion id | "each target an example task, and expect answers only for its criteria" |
+| Piped lines that arrive before a question are dropped | "answers each question with the next line, even when they all arrive at once" (the bug the smoke test found) |
+| Calibrate ignores the config's judge model | "calibrate: uses -m, else the config's judge model, else the default" |
+| Calibrate judges without the key | "calibrate: stops before judging when the key isn't set, and checks --max-usd" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Too few fails in the set | Kappa `n/a` or swinging wildly; few false-fail or miss chances | Add planted runs, or more agent repeats, and build a new set |
+| 20 runs is a small sample | One disagreement moves agreement by about 5 points | Read the disagreements, not just the numbers; grow the set before comparing two judges closely |
+| A label is a slip | It appears under "Labels that contradict how a run was built" (for planted and reference runs only) | Relabel with `--relabel`; agent runs have no built-in answer, so read their disagreements |
+| A planted run no longer passes its checks | The builder drops it; the set has fewer planted runs than expected | The build prints each origin's count; fix the planted program against the API |
+| An example task changes after labelling | Nothing, by design: the set uses its own copy of each task | Rebuild and relabel when the task change matters |
+| A criterion is renamed | Old labels for it stop counting (they're skipped, not compared wrongly) | Relabel those runs |
+| Something sensitive in a copied run | It would be committed | The copy strips bodies and headers and keys never reach run records; still read the folder before committing |
+| The judge's model changes | Agreement changes | That's what calibrate is for: run it again with `-m` and compare reports |
+
+### Interview question
+
+**Q: How do you know whether an LLM judge is good enough to trust?**
+
+**Model answer:** I measure it against people on a fixed set, and I make sure the set can actually show it failing. Most runs an evaluator sees are honest passes, so a judge that always says "pass" looks accurate on real data alone. I mix in reference solutions and planted cheats, programs written to pass every check while hard-coding output or ignoring a requirement, so the set has real negatives. A person labels every run blind: they see exactly the evidence the judge sees, never how the run was made, otherwise I'd be measuring the build script. Then I report Cohen's kappa rather than raw agreement, because kappa corrects for the chance agreement you get when one answer dominates. And I count the two kinds of error separately. For us a false fail is much worse than a miss, because it blames the docs for an agent's success. I also check the labeller: when a label contradicts how a planted run was built, it's flagged first. The set and labels are committed, so when the model or prompt changes I can rerun the same measurement and compare. Finally I'm honest about sample size: twenty runs tells me whether a judge is clearly good or clearly bad, not which of two similar models is better.

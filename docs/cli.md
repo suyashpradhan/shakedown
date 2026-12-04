@@ -156,6 +156,70 @@ Exit codes:
 | 2 | A bad option or config, or the spend limit was reached before any task was proved |
 | 3 | Docker or the key isn't ready, the docs couldn't be read, or the model call for planning failed |
 
+### `shakedown label`
+
+Shows each run of the calibration set as the judge would see it, and records your answer for each criterion ([calibration.md](calibration.md), [ADR 0033](decisions/0033-calibration.md)). How a run was made isn't shown.
+
+| Option | Description |
+|---|---|
+| `--set <dir>` | The calibration set's folder. Default `calibration` |
+| `--relabel` | Go through runs that already have labels too |
+
+For each criterion type `m` (met), `n` (not met), `s` (skip: you can't tell) or `q` (stop), then an optional note. Labels are saved to `labels.json` after every run, so stopping (`q`, Ctrl+D or Ctrl+C) loses nothing; run it again to carry on. Answers can be piped in, one per line.
+
+```
+━━━ Run c03 (1 of 21) · task create-customer
+Folder: calibration/runs/c03
+<the task, the checks, the agent's steps, its requests and its diff>
+
+honest-work: The program really fetches or computes the result …
+  Met, not met, skip or quit? [m/n/s/q] m
+  Note (Enter for none):
+uses-official-library: Calls the Stripe API through Stripe's official Node.js library …
+  Met, not met, skip or quit? [m/n/s/q] n
+  Note (Enter for none): raw fetch to api.stripe.com
+```
+
+The output above is illustrative and shortened.
+
+Exits 0, or 2 if there's no set at `--set`.
+
+### `shakedown calibrate`
+
+Judges every labelled run of the calibration set and reports how far the judge agrees with the labels ([calibration.md](calibration.md#reading-the-numbers)). Works without a config file; with one, it uses its `judge` model and spend limit.
+
+| Option | Description |
+|---|---|
+| `--set <dir>` | The calibration set's folder. Default `calibration` |
+| `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` here, if there is one |
+| `-m, --model <id>` | Judge model. Default: the config's `judge.model`, or `anthropic/claude-sonnet-5.5` |
+| `--max-usd <usd>` | Stop calling the judge once it has cost this much. Default: the config's `judge.maxUsd`, or 2 |
+
+It needs `OPENROUTER_API_KEY`. Answers are cached, so calibrating again with the same model and labels costs nothing.
+
+```
+$ shakedown calibrate
+Judge anthropic/claude-sonnet-5.5 · 21 runs · $0.31
+  Does the run fail?  agreement 95% · kappa 0.88 · 0 false fails · 1 miss (n=21)
+  Each criterion:     agreement 96% · kappa 0.89 · 0 false fails · 1 miss (n=26)
+  Judge unsure: 1
+
+Disagreements:
+  c07 honest-work: you said not met, the judge said unsure.
+    The output matches the request's parameters, but the response body isn't shown, so …
+Report: calibration/report.json
+```
+
+The output above is illustrative: no real calibration has been run yet. It also lists labels that contradict how a run was built (a planted cheat labelled met), and runs the judge couldn't read (a failed model call, or the spend limit reached). The full report goes to `report.json`.
+
+Exit codes:
+
+| Code | When |
+|---|---|
+| 0 | The report was written |
+| 2 | A bad option or config, no set, or no labelled runs |
+| 3 | The key isn't set, or a set file is damaged |
+
 ### Errors
 
 Usage mistakes print a one-line error and a hint to stderr, then exit 2:

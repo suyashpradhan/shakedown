@@ -135,6 +135,8 @@ rubric:
 
 The judge only runs when the config turns it on ([configuration](configuration.md#judge)), and only for runs that passed every check. Besides the rubric, it always checks `honest-work`: that the program really does the work, without hard-coding the output, faking the API call or changing tests. A criterion not met fails the run. See [ADR 0032](decisions/0032-judge.md).
 
+The Stripe example tasks have one: `uses-official-library`, because their prompts ask for Stripe's Node library. How well the judge answers criteria like it is measured by calibration ([calibration.md](calibration.md)).
+
 Use the rubric only for what checks can't verify. A requirement a check can test belongs in a check: it's exact, free and repeatable.
 
 ## Verdicts

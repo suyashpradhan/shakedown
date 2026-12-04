@@ -52,3 +52,5 @@ SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/examples.live.test.ts
 ```
 
 It costs nothing but calls the real Open-Meteo and Stripe APIs ([ADR 0026](../docs/decisions/0026-example-tasks-with-reference-solutions.md)). If you change a task, run it.
+
+The Stripe tasks also have a rubric criterion for the judge, `uses-official-library`. The judge's calibration set is built from these projects ([calibration.md](../docs/calibration.md)); it keeps its own copy of each task, so changing one here doesn't change what its labels meant.

@@ -76,7 +76,8 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Orchestrator | core + cli | Expand task × agent × model × repeat; a worker pool (default 2, max 8); each run from empty sandbox to saved verdict; stop on spent budget or a refused key; `shakedown run` ([ADR 0024](decisions/0024-orchestrator.md)). Retries, streamed events and the step limit are deferred | 1 ✓ |
 | Docs reader | core | Docs URL → page map: pages found by `llms.txt`, sitemap or links; markdown as served, or the HTML page's main content converted; same site and path only; honours `robots.txt` and `Content-Signal` ([ADR 0029](decisions/0029-docs-reader.md)) | 2 ✓ |
 | Task generator | core | Page map → tasks: plan over a page index, write each task from its pages, validate in code (hosts named in the cited pages, configured keys only, a command check and an HTTP check), one repair try ([ADR 0030](decisions/0030-task-generator.md)). Each task's reference solution then runs in the sandbox through the real orchestrator; a failing one gets one repair from the evidence; only passing tasks are written to `tasksDir`. `shakedown generate <url>`, no config needed ([ADR 0031](decisions/0031-proving-generated-tasks.md)) | 2 ✓ |
-| Judge | core | For runs that passed every check: a model answers `honest-work` and the task's rubric from labelled, capped evidence; code checks every citation; a `not_met` that cites the run fails it, nothing else changes the verdict. Off unless configured ([ADR 0032](decisions/0032-judge.md)). Calibration against hand labels is next | 2 ✓ (calibration: 2.6) |
+| Judge | core | For runs that passed every check: a model answers `honest-work` and the task's rubric from labelled, capped evidence; code checks every citation; a `not_met` that cites the run fails it, nothing else changes the verdict. Off unless configured ([ADR 0032](decisions/0032-judge.md)) | 2 ✓ |
+| Calibration | core + cli | A committed set of passing runs (agent, reference-solution and planted cheats) built through the real system; `shakedown label` shows each blind, as the judge sees it; `shakedown calibrate` judges the labelled runs and reports agreement, Cohen's kappa, false fails and misses, per run and per criterion ([ADR 0033](decisions/0033-calibration.md), [calibration.md](calibration.md)) | 2 ✓ (set not built yet) |
 | LLM gateway | core | Shakedown's own model calls: structured output (AI SDK + OpenRouter), reported cost, spend limit, file cache, redacted errors ([ADR 0028](decisions/0028-llm-gateway.md)). Vertex deferred | 2 ✓ (OpenRouter) |
 | Analyzer | core | Locate the failure step, classify root cause, cluster | 3 |
 | Fixer | core | Patches grounded in the page or step that caused the failure | 3 |
@@ -97,6 +98,7 @@ The concepts, named the same everywhere. `Target`, `Task`, `Check`, `Run`, `Traj
 | `Generation` | One `shakedown generate`: the docs read, every task idea and what became of it, with a reference solution per task |
 | `Check` | A deterministic pass/fail assertion with evidence |
 | `Rubric` | A task's criteria for the judge: what a reviewer must judge that checks can't |
+| `CalibrationSet` | Passing runs with hand labels, for measuring the judge against a person |
 | `Run` | One execution: task × agent × model × repeat index |
 | `Trajectory` | The ordered, normalized steps of a run (messages, tool calls, shell, file edits, HTTP, errors, tokens, timing) |
 | `Verdict` | pass / fail / incomplete / error, with evidence |

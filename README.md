@@ -33,7 +33,7 @@ A *shakedown run* is a new ship's first test voyage, taken to find every problem
 |---|---|---|
 | 0. Scaffold | Monorepo, build, lint, tests, CI, `shakedown --help` | Done |
 | 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | Done |
-| 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | In progress: LLM gateway, docs reader, `shakedown generate`, judge |
+| 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | In progress: LLM gateway, docs reader, `shakedown generate`, judge, calibration |
 | 3. Findings, fixes, verify | Root causes, patches, measured lift, Shakedown Score | |
 | 4. CLI + dashboard | Live terminal view, `--json`, local web dashboard | |
 | 5. Share | Redacted, shareable report links | |
@@ -65,6 +65,7 @@ pnpm install
 | `pnpm shakedown doctor` | Check Node, Docker, config and keys |
 | `pnpm shakedown run` | Run the tasks in `tasks/` and save results to `.shakedown/runs/` ([task format](docs/tasks.md)) |
 | `pnpm shakedown generate <url>` | Write tasks from a docs site into `tasks/`, keeping only those whose reference solution passes in the sandbox ([cli.md](docs/cli.md)) |
+| `pnpm shakedown label` / `calibrate` | Label the judge's calibration set by hand, then measure the judge against the labels ([calibration.md](docs/calibration.md)) |
 | `pnpm changeset` | Describe a user-visible change for the next release |
 
 CI runs install, Biome, build and tests on every pull request, with Node 22.18 and 24.
@@ -100,6 +101,12 @@ Seven tests are off by default, because they reach real services. Turn them on w
   SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/judge/judge.live.test.ts
   ```
 
+One more has its own switch, because it writes into the repository: building the judge's calibration set in `calibration/` from real agent, reference and planted runs. It needs Docker, `OPENROUTER_API_KEY` and a Stripe test key, and the agent runs cost money ([calibration.md](docs/calibration.md)):
+
+```bash
+SHAKEDOWN_BUILD_CALIBRATION=1 pnpm vitest run packages/core/src/calibration/build-set.live.test.ts
+```
+
 ## Examples
 
 [`examples/`](examples/) has two projects to run or copy: Open-Meteo (no key) and Stripe (test mode). They have five tasks between them, each with a reference solution that proves the task is fair. [examples/README.md](examples/README.md) says how to run them.
@@ -130,6 +137,7 @@ docs/
 - [CLI reference](docs/cli.md)
 - [Configuration](docs/configuration.md)
 - [Task format](docs/tasks.md)
+- [Calibrating the judge](docs/calibration.md)
 - [Report and artifact formats](docs/report-format.md)
 - [Decision records](docs/decisions/)
 - [Learning log](docs/learning-log.md)
