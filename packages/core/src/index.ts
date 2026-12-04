@@ -2,7 +2,11 @@
 // ever need to install and import this one package.
 
 // The CLI installs this around `runAll`, so Ctrl+C removes a run's containers.
-export { installSignalCleanup, type SignalCleanupOptions } from "@shakedown-dev/runner";
+export {
+  dockerVersion,
+  installSignalCleanup,
+  type SignalCleanupOptions,
+} from "@shakedown-dev/runner";
 export * from "@shakedown-dev/schemas";
 export {
   type CheckContext,
@@ -13,7 +17,13 @@ export {
   runChecks,
   type VerdictInput,
 } from "./checks.js";
-export { CONFIG_FILE_NAMES, defineConfig, type LoadedConfig, loadConfig } from "./config.js";
+export {
+  CONFIG_FILE_NAMES,
+  defineConfig,
+  type LoadedConfig,
+  loadConfig,
+  loadConfigOrDefaults,
+} from "./config.js";
 export {
   DEFAULT_MAX_PAGES,
   DEFAULT_READ_CONCURRENCY,
@@ -31,17 +41,41 @@ export {
   runDoctor,
 } from "./doctor.js";
 export {
+  GENERATED_DIR,
+  GENERATION_FILE,
+  type GenerationEvent,
+  type GenerationResult,
+  newGenerationId,
+  PAGES_FILE,
+  type RunGenerationOptions,
+  runGeneration,
+} from "./generate/generation.js";
+export {
   DEFAULT_GENERATOR_MODEL,
   DEFAULT_TASK_COUNT,
+  type GeneratedTask,
   type GenerateEvent,
   type GenerateTasksOptions,
   type GenerateTasksResult,
   generateTasks,
   MAX_TASK_COUNT,
   type RejectedTask,
+  type RepairResult,
+  type RepairTaskOptions,
+  repairTask,
+  type TaskDraft,
 } from "./generate/generator.js";
 export type { KeyInfo } from "./generate/prompts.js";
-export type { GeneratedTask, SolutionFile } from "./generate/validate.js";
+export {
+  type CommandOutput,
+  type Proof,
+  type ProveTasksOptions,
+  proveTasks,
+  referenceAgent,
+  taskYaml,
+  writeTaskFolder,
+} from "./generate/prove.js";
+export type { SolutionFile, ValidTask } from "./generate/validate.js";
 export {
   LLM_CACHE_VERSION,
   LlmGateway,

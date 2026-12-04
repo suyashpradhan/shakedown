@@ -75,9 +75,11 @@ export const WireTaskSchema = z.object({
   checks: z.array(WireCheckSchema),
   solution: z.object({
     files: z.array(z.object({ path: z.string(), content: z.string() })),
-    setup: z
+    commands: z
       .array(z.string())
-      .describe("Commands run once before the checks, e.g. 'npm install stripe'; [] if none"),
+      .describe(
+        "What the developer runs after writing the files, in order: install anything needed, then run the program once, e.g. ['npm install stripe', 'node index.js']",
+      ),
   }),
 });
 export type WireTask = z.infer<typeof WireTaskSchema>;

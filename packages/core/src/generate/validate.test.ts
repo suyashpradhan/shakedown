@@ -3,12 +3,12 @@ import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import { goodTask, MAP } from "./fixtures.test-helpers.js";
 import {
-  type GeneratedTask,
   keyLikeNames,
   slugify,
   toCheck,
   uniqueIds,
   type Validated,
+  type ValidTask,
   validateTask,
 } from "./validate.js";
 import type { WireTask } from "./wire.js";
@@ -112,10 +112,10 @@ describe("validateTask", () => {
     expect(validateTask(task, MAP, []).ok).toBe(true);
   });
 
-  it("cleans hosts written as URLs, and adds npm when the setup installs packages", () => {
+  it("cleans hosts written as URLs, and adds npm when the solution installs packages", () => {
     const task = withChanges((t) => {
       t.hosts = ["https://API.open-meteo.test/v1"];
-      t.solution.setup = ["npm install open-meteo"];
+      t.solution.commands = ["npm install open-meteo", "node index.js"];
     });
     const result = validateTask(task, MAP, []);
     if (!result.ok) throw new Error(result.problems.join("\n"));
@@ -244,7 +244,7 @@ describe("helpers", () => {
   it("uniqueIds suffixes later clashes", () => {
     const result = validateTask(goodTask(), MAP, []);
     if (!result.ok) throw new Error("invalid");
-    const task: GeneratedTask = result.task;
+    const task: ValidTask = result.task;
     expect(uniqueIds([task, task, task]).map((t) => t.manifest.id)).toEqual([
       "current-temperature",
       "current-temperature-2",

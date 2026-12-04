@@ -35,18 +35,18 @@ export interface SolutionFile {
   content: string;
 }
 
-/** A generated task, ready to be written out and run. */
-export interface GeneratedTask {
+/** A task that passed validation, ready to be written out and run. */
+export interface ValidTask {
   manifest: TaskManifest;
   /** `prompt.md`. */
   prompt: string;
   /** Proof the task can be passed. Kept outside the task folder, so the agent never sees it. */
-  solution: { files: SolutionFile[]; setup: string[] };
+  solution: { files: SolutionFile[]; commands: string[] };
   /** What the task tests that the docs must teach. */
   whyDocsNeeded: string;
 }
 
-export type Validated = { ok: true; task: GeneratedTask } | { ok: false; problems: string[] };
+export type Validated = { ok: true; task: ValidTask } | { ok: false; problems: string[] };
 
 /** Ids are made unique across a batch afterwards, by `uniqueIds`. */
 export function validateTask(wire: WireTask, map: PageMap, keys: readonly KeyInfo[]): Validated {
@@ -77,7 +77,7 @@ export function validateTask(wire: WireTask, map: PageMap, keys: readonly KeyInf
         .replace(/\/.*$/, ""),
     ),
   );
-  const usesNpm = wire.solution.setup.some((cmd) => /\bnpm\b/.test(cmd));
+  const usesNpm = wire.solution.commands.some((cmd) => /\bnpm\b/.test(cmd));
   if (usesNpm && !hosts.includes(NPM_REGISTRY)) hosts.push(NPM_REGISTRY);
   for (const host of hosts) {
     if (host !== NPM_REGISTRY && host !== docsHost && !citedText.includes(host)) {
@@ -94,7 +94,7 @@ export function validateTask(wire: WireTask, map: PageMap, keys: readonly KeyInf
   const everyText = [
     wire.prompt,
     ...wire.solution.files.map((f) => f.content),
-    ...wire.solution.setup,
+    ...wire.solution.commands,
     ...wire.checks.map((c) => c.command ?? ""),
   ].join("\n");
   for (const name of keyLikeNames(everyText)) {
@@ -131,6 +131,9 @@ export function validateTask(wire: WireTask, map: PageMap, keys: readonly KeyInf
   if (prompt.length > MAX_PROMPT_CHARS)
     problems.push(`prompt: longer than ${MAX_PROMPT_CHARS} characters`);
   if (wire.solution.files.length === 0) problems.push("solution: no files");
+  if (wire.solution.commands.every((c) => c.trim() === "")) {
+    problems.push("solution: add the commands that run the program once");
+  }
   const paths = new Set<string>();
   let solutionBytes = 0;
   for (const file of wire.solution.files) {
@@ -169,7 +172,10 @@ export function validateTask(wire: WireTask, map: PageMap, keys: readonly KeyInf
     task: {
       manifest: manifest.data,
       prompt: `${prompt}\n`,
-      solution: { files: wire.solution.files, setup: wire.solution.setup },
+      solution: {
+        files: wire.solution.files,
+        commands: wire.solution.commands.map((c) => c.trim()).filter((c) => c !== ""),
+      },
       whyDocsNeeded: wire.whyDocsNeeded.trim(),
     },
   };
@@ -263,17 +269,23 @@ export function slugify(text: string): string {
     .replace(/-$/, "");
 }
 
-/** Gives later tasks with a clashing id a suffix: `send-email`, `send-email-2`. */
-export function uniqueIds(tasks: readonly GeneratedTask[]): GeneratedTask[] {
-  const taken = new Set<string>();
+/**
+ * Gives later tasks with a clashing id a suffix: `send-email`, `send-email-2`.
+ * Ids in `taken` (tasks already on disk) count as clashes too.
+ */
+export function uniqueIds<T extends { manifest: TaskManifest }>(
+  tasks: readonly T[],
+  taken: Iterable<string> = [],
+): T[] {
+  const used = new Set(taken);
   return tasks.map((task) => {
     const base = task.manifest.id;
     let id = base;
-    for (let n = 2; taken.has(id); n++) {
+    for (let n = 2; used.has(id); n++) {
       const suffix = `-${n}`;
       id = `${base.slice(0, 64 - suffix.length).replace(/-$/, "")}${suffix}`;
     }
-    taken.add(id);
+    used.add(id);
     return id === base ? task : { ...task, manifest: { ...task.manifest, id } };
   });
 }

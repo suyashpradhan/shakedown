@@ -74,7 +74,7 @@ export function planRuns(tasks: readonly Task[], config: LoadedConfig["config"])
 /** What the orchestrator needs from an agent adapter. `runOpenCode` is one. */
 export type AgentRunner = (
   sandbox: Sandbox,
-  spec: { model: Model; prompt: string; timeoutMs: number },
+  spec: { model: Model; prompt: string; timeoutMs: number; taskId: string },
 ) => Promise<
   Pick<OpenCodeRunResult, "agent" | "exitReason" | "steps" | "usage" | "errors" | "rawEvents">
 >;
@@ -261,6 +261,7 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
       model,
       prompt: task.prompt,
       timeoutMs: task.manifest.timeoutSec * 1000,
+      taskId: task.manifest.id,
     });
     exitReason = result.exitReason;
     costUsd = result.usage.costUsd;

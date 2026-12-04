@@ -76,7 +76,7 @@ export function goodTask(): WireTask {
     ],
     solution: {
       files: [{ path: "index.js", content: "console.log('Berlin: 1 °C')" }],
-      setup: [],
+      commands: ["node index.js"],
     },
   };
 }

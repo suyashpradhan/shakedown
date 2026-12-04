@@ -18,11 +18,15 @@ interface Outcome {
   error?: { name: string; code: string; message: string; hint?: string };
 }
 
-function load(cwd: string, options: { configPath?: string } = {}): Outcome {
+function load(
+  cwd: string,
+  options: { configPath?: string; defaultModel?: unknown } = {},
+  fn: "loadConfig" | "loadConfigOrDefaults" = "loadConfig",
+): Outcome {
   const script = `
-    import { loadConfig } from ${JSON.stringify(coreEntry)};
+    import { ${fn} } from ${JSON.stringify(coreEntry)};
     try {
-      console.log(JSON.stringify({ ok: await loadConfig(${JSON.stringify(options)}) }));
+      console.log(JSON.stringify({ ok: await ${fn}(${JSON.stringify(options)}) }));
     } catch (e) {
       console.log(JSON.stringify({ error: { name: e.name, code: e.code, message: e.message, hint: e.hint } }));
     }`;
@@ -179,5 +183,38 @@ describe("loadConfig (real Node)", () => {
     ]) {
       expect(error?.message).toContain(fragment);
     }
+  });
+});
+
+describe("loadConfigOrDefaults (real Node)", () => {
+  const defaultModel = { provider: "openrouter", id: "anthropic/claude-sonnet-5.5" };
+
+  it("uses Shakedown's defaults in cwd when there is no config file", () => {
+    const dir = project({});
+    const { ok } = load(dir, { defaultModel }, "loadConfigOrDefaults");
+    expect(ok).toMatchObject({
+      path: join(dir, "shakedown.config.ts"),
+      fromFile: false,
+      paths: { tasksDir: join(dir, "tasks"), outDir: join(dir, ".shakedown") },
+      config: { models: [defaultModel], secrets: [], repeats: 1 },
+    });
+    expect(ok?.hash).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("loads the config file when there is one", () => {
+    const dir = project({
+      "shakedown.config.ts": `export default { tasksDir: "my-tasks", models: [${MODEL}] };`,
+    });
+    const { ok } = load(dir, { defaultModel }, "loadConfigOrDefaults");
+    expect(ok).toMatchObject({ fromFile: true, paths: { tasksDir: join(dir, "my-tasks") } });
+  });
+
+  it("still fails when the config named with configPath is missing", () => {
+    const { error } = load(
+      project({}),
+      { configPath: "nope.ts", defaultModel },
+      "loadConfigOrDefaults",
+    );
+    expect(error?.code).toBe("CONFIG_NOT_FOUND");
   });
 });

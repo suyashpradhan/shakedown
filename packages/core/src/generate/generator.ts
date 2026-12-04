@@ -9,7 +9,7 @@ import {
   systemPrompt,
   taskPrompt,
 } from "./prompts.js";
-import { type GeneratedTask, uniqueIds, validateTask } from "./validate.js";
+import { uniqueIds, type ValidTask, validateTask } from "./validate.js";
 import { PlanSchema, type WireTask, WireTaskSchema } from "./wire.js";
 
 // The task generator (ADR 0030): a page map in, tasks out.
@@ -39,7 +39,23 @@ export interface GenerateTasksOptions {
   keys?: readonly KeyInfo[];
   /** Task-writing calls at once. Default 3. */
   concurrency?: number;
+  /** Ids already in use (tasks on disk); a generated task never takes one. */
+  takenIds?: Iterable<string>;
   onEvent?: (event: GenerateEvent) => void;
+}
+
+/** How a task was written, so it can be sent back for a repair. */
+export interface TaskDraft {
+  idea: { title: string; summary: string };
+  /** Page ids (`P3`) the task was written from. */
+  pageIds: string[];
+  /** The model's accepted answer. */
+  answer: WireTask;
+}
+
+/** A generated task, plus how it was written. */
+export interface GeneratedTask extends ValidTask {
+  draft: TaskDraft;
 }
 
 export type GenerateEvent =
@@ -104,46 +120,112 @@ export async function generateTasks(options: GenerateTasksOptions): Promise<Gene
       if (pageIds.length === 0) {
         return reject(["the plan named no pages from the docs for this task"]);
       }
-
       const prompt = taskPrompt(pageMap, idea, pageIds);
+      const context = { idea: { title: idea.title, summary: idea.summary }, pageIds };
+
       let request = prompt;
       let problems: string[] = [];
       for (let attempt = 1; attempt <= 2; attempt++) {
-        let answer: WireTask;
-        try {
-          const result = await llm.generateObject({
-            purpose: `writing task "${idea.title}"`,
-            model,
-            system,
-            prompt: request,
-            schema: WireTaskSchema,
-            schemaName: "task",
-            maxOutputTokens: TASK_MAX_OUTPUT_TOKENS,
-          });
-          costUsd += result.usage.costUsd;
-          answer = result.object;
-        } catch (error) {
-          // One task's failed call loses that task; the budget running out stops everything.
-          if (error instanceof ShakedownError && error.code === "LLM_FAILED") {
-            return reject([error.message]);
-          }
-          throw error;
-        }
-        const validated = validateTask(answer, pageMap, keys);
+        const written = await writeTask(
+          llm,
+          model,
+          system,
+          request,
+          `writing task "${idea.title}"`,
+        );
+        if (!written.ok) return reject(written.problems);
+        costUsd += written.costUsd;
+        const validated = validateTask(written.answer, pageMap, keys);
         if (validated.ok) {
           emit({ type: "accepted", title: idea.title, attempts: attempt });
-          return { task: validated.task };
+          return { task: { ...validated.task, draft: { ...context, answer: written.answer } } };
         }
         problems = validated.problems;
-        request = repairPrompt(prompt, answer, problems);
+        request = repairPrompt(prompt, written.answer, problems);
       }
       return reject(problems);
     },
   );
 
   return {
-    tasks: uniqueIds(outcomes.flatMap((o) => ("task" in o ? [o.task] : []))),
+    tasks: uniqueIds(
+      outcomes.flatMap((o) => ("task" in o ? [o.task] : [])),
+      options.takenIds,
+    ),
     rejected: outcomes.flatMap((o) => ("rejected" in o ? [o.rejected] : [])),
     costUsd,
   };
+}
+
+export interface RepairTaskOptions {
+  pageMap: PageMap;
+  llm: LlmGateway;
+  model?: string;
+  keys?: readonly KeyInfo[];
+  task: GeneratedTask;
+  /** What went wrong, e.g. the checks the reference solution failed and its output. */
+  problems: readonly string[];
+}
+
+export type RepairResult =
+  | { ok: true; task: GeneratedTask; costUsd: number }
+  | { ok: false; problems: string[]; costUsd: number };
+
+/**
+ * One more try at a task that failed after it was accepted, typically because
+ * its reference solution failed its own checks in the sandbox. The model gets
+ * the same pages and its earlier answer, plus the problems. The task keeps its
+ * id. The result is validated like a new task, with no further retry.
+ *
+ * @throws ShakedownError `BUDGET_EXCEEDED`
+ */
+export async function repairTask(options: RepairTaskOptions): Promise<RepairResult> {
+  const { pageMap, llm, task } = options;
+  const model = options.model ?? DEFAULT_GENERATOR_MODEL;
+  const keys = options.keys ?? [];
+  const { idea, pageIds, answer } = task.draft;
+  const request = repairPrompt(taskPrompt(pageMap, idea, pageIds), answer, options.problems);
+  const purpose = `repairing task "${idea.title}"`;
+  const written = await writeTask(llm, model, systemPrompt(keys), request, purpose);
+  if (!written.ok) return { ok: false, problems: written.problems, costUsd: 0 };
+  const validated = validateTask(written.answer, pageMap, keys);
+  if (!validated.ok) return { ok: false, problems: validated.problems, costUsd: written.costUsd };
+  return {
+    ok: true,
+    task: {
+      ...validated.task,
+      manifest: { ...validated.task.manifest, id: task.manifest.id },
+      draft: { idea, pageIds, answer: written.answer },
+    },
+    costUsd: written.costUsd,
+  };
+}
+
+type Written = { ok: true; answer: WireTask; costUsd: number } | { ok: false; problems: string[] };
+
+/** One task-writing call. A failed call loses this task; a spent budget stops everything. */
+async function writeTask(
+  llm: LlmGateway,
+  model: string,
+  system: string,
+  prompt: string,
+  purpose: string,
+): Promise<Written> {
+  try {
+    const result = await llm.generateObject({
+      purpose,
+      model,
+      system,
+      prompt,
+      schema: WireTaskSchema,
+      schemaName: "task",
+      maxOutputTokens: TASK_MAX_OUTPUT_TOKENS,
+    });
+    return { ok: true, answer: result.object, costUsd: result.usage.costUsd };
+  } catch (error) {
+    if (error instanceof ShakedownError && error.code === "LLM_FAILED") {
+      return { ok: false, problems: [error.message] };
+    }
+    throw error;
+  }
 }

@@ -1,90 +1,35 @@
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { ShakedownError } from "@shakedown-dev/schemas";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { LlmGateway } from "../llm-gateway.js";
-import { Secret } from "../secrets.js";
+import {
+  type FakeOpenRouter,
+  type FakeRequest,
+  startFakeOpenRouter,
+  titleOf,
+} from "./fake-openrouter.test-helpers.js";
 import { goodTask, MAP } from "./fixtures.test-helpers.js";
-import { type GenerateEvent, generateTasks } from "./generator.js";
+import { type GenerateEvent, generateTasks, repairTask } from "./generator.js";
 import type { Plan, WireTask } from "./wire.js";
 
 // The generator with the real gateway and provider, against a local server
-// that answers like OpenRouter. Each test scripts the model: a reply is chosen
-// by the schema name the request asks for ("task_plan" or "task") and the
-// prompt it carries.
+// that answers like OpenRouter (fake-openrouter.test-helpers.ts).
 
-interface Request {
-  schema: string;
-  system: string;
-  prompt: string;
-}
-type Answer = { json: unknown } | { status: number };
-
-let server: Server;
-let baseURL: string;
-let requests: Request[] = [];
-let answer: (request: Request) => Answer = () => ({ status: 500 });
+let fake: FakeOpenRouter;
+let requests: FakeRequest[];
+let answer: FakeOpenRouter["answer"];
 
 beforeAll(async () => {
-  server = createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
-    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-      response_format: { json_schema: { name: string } };
-      messages: Array<{ role: string; content: string | Array<{ text: string }> }>;
-    };
-    const text = (role: string) => {
-      const content = body.messages.find((m) => m.role === role)?.content ?? "";
-      return typeof content === "string" ? content : content.map((part) => part.text).join("");
-    };
-    const request = {
-      schema: body.response_format.json_schema.name,
-      system: text("system"),
-      prompt: text("user"),
-    };
-    requests.push(request);
-    const reply = answer(request);
-    if ("status" in reply) {
-      res.writeHead(reply.status, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: { message: "upstream failed", code: reply.status } }));
-      return;
-    }
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(
-      JSON.stringify({
-        id: "gen",
-        model: "m",
-        choices: [
-          {
-            index: 0,
-            message: { role: "assistant", content: JSON.stringify(reply.json) },
-            finish_reason: "stop",
-          },
-        ],
-        usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500, cost: 0.01 },
-      }),
-    );
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  baseURL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`;
+  fake = await startFakeOpenRouter();
+  fake.answer = (r) => answer(r);
+  requests = fake.requests;
 });
 
-afterAll(async () => {
-  await new Promise((resolve) => server.close(resolve));
-});
+afterAll(() => fake.close());
 
 afterEach(() => {
-  requests = [];
+  requests.length = 0;
 });
 
-function llm(maxUsd = 5): LlmGateway {
-  return new LlmGateway({
-    apiKey: new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001"),
-    maxUsd,
-    baseURL,
-    maxRetries: 0,
-  });
-}
+const llm = (maxUsd = 5) => fake.llm(maxUsd);
 
 const plan = (...ideas: Array<[title: string, pages: string[]]>): Plan => ({
   ideas: ideas.map(([title, pages]) => ({ title, summary: `Summary of ${title}`, pages })),
@@ -97,8 +42,6 @@ function task(title: string, change: (t: WireTask) => void = () => {}): WireTask
   change(t);
   return t;
 }
-
-const titleOf = (prompt: string) => /^Title: (.+)$/m.exec(prompt)?.[1] ?? "";
 
 describe("generateTasks", () => {
   it("plans, then writes each task from its own pages", async () => {
@@ -252,5 +195,74 @@ describe("generateTasks", () => {
   it.each([0, 21, 2.5])("rejects a count of %s", async (count) => {
     const error = await generateTasks({ pageMap: MAP, llm: llm(), count }).catch((e: unknown) => e);
     expect((error as ShakedownError).code).toBe("INVALID_ARGUMENT");
+  });
+});
+
+describe("repairTask", () => {
+  async function oneTask() {
+    answer = (r) =>
+      r.schema === "task_plan"
+        ? { json: plan(["Current temperature", ["P1"]]) }
+        : { json: task("Current temperature") };
+    const { tasks } = await generateTasks({ pageMap: MAP, llm: llm(), count: 1 });
+    const [generated] = tasks;
+    if (generated === undefined) throw new Error("no task");
+    requests.length = 0;
+    return generated;
+  }
+
+  it("sends the same pages, the earlier answer and the failure, and keeps the id", async () => {
+    const generated = await oneTask();
+    answer = () => ({
+      json: task("Current temperature, fixed", (t) => {
+        t.id = "something-else";
+        t.solution.commands = ["node index.js --fixed"];
+      }),
+    });
+    const result = await repairTask({
+      pageMap: MAP,
+      llm: llm(),
+      task: generated,
+      problems: ["- prints-temperature: output didn't match ^Berlin"],
+    });
+    if (!result.ok) throw new Error(result.problems.join("; "));
+    expect(result.task.manifest.id).toBe("current-temperature");
+    expect(result.task.manifest.title).toBe("Current temperature, fixed");
+    expect(result.task.solution.commands).toEqual(["node index.js --fixed"]);
+    expect(result.task.draft.answer.solution.commands).toEqual(["node index.js --fixed"]);
+    expect(result.costUsd).toBeCloseTo(0.01);
+    const [request] = requests;
+    expect(request?.prompt).toContain('<page id="P1"');
+    expect(request?.prompt).toContain("Your previous answer was:");
+    expect(request?.prompt).toContain("- prints-temperature: output didn't match ^Berlin");
+  });
+
+  it("validates the repaired task like a new one, with no further try", async () => {
+    const generated = await oneTask();
+    answer = () => ({ json: task("x", (t) => (t.hosts = ["evil.test"])) });
+    const result = await repairTask({ pageMap: MAP, llm: llm(), task: generated, problems: ["p"] });
+    expect(result.ok).toBe(false);
+    expect(requests).toHaveLength(1);
+    if (!result.ok)
+      expect(result.problems).toContain(
+        "hosts: evil.test isn't mentioned in the pages the task cites",
+      );
+  });
+
+  it("turns a failed call into problems, and lets a spent budget through", async () => {
+    const generated = await oneTask();
+    answer = () => ({ status: 400 });
+    const failed = await repairTask({ pageMap: MAP, llm: llm(), task: generated, problems: ["p"] });
+    expect(failed.ok).toBe(false);
+    const spent = fake.llm(0.01);
+    answer = () => ({ json: task("x") });
+    await repairTask({ pageMap: MAP, llm: spent, task: generated, problems: ["p"] });
+    const error = await repairTask({
+      pageMap: MAP,
+      llm: spent,
+      task: generated,
+      problems: ["q"],
+    }).catch((e: unknown) => e);
+    expect((error as ShakedownError).code).toBe("BUDGET_EXCEEDED");
   });
 });
