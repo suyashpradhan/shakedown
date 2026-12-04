@@ -81,7 +81,8 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Check | core + cli | `shakedown check <url>`: `runGeneration`, then `runAll` on the tasks that survived, then a summary computed in code (pass rate and docs pages read per task, passes that read no docs). Tasks go to the check's own folder; one budget covers tasks, agents and judge ([ADR 0034](decisions/0034-check-command.md)). Analysis and fixes: Phase 3 | 2 ✓ (without fixes) |
 | LLM gateway | core | Shakedown's own model calls: structured output (AI SDK + OpenRouter), reported cost, spend limit, file cache, redacted errors ([ADR 0028](decisions/0028-llm-gateway.md)). Vertex deferred | 2 ✓ (OpenRouter) |
 | Run summary | core | A failed run in brief, computed in code: counts, failed checks split into outcome and process, the product's traffic with failed requests before the first hit, docs read, a capped timeline, and the failure step by a named rule with the steps around it ([ADR 0037](decisions/0037-run-summary-and-failure-step.md)) | 3 ✓ |
-| Analyzer | core | Classify root cause from run summaries, cluster | 3 |
+| Classifier | core | Each failed run gets one of nine categories (the spec's eight plus `task_defect`, reported apart). Code rules decide first (`sandbox_error`, `host_unreachable`, `strict_process_check`), at no cost; otherwise a model reads the summary plus the task's docs pages and the pages the agent read, capped, and code checks its citations. Untrusted text in model prompts is defused with `fenceSafe` ([ADR 0038](decisions/0038-failure-classifier.md)) | 3 ✓ |
+| Analyzer | core | Cluster classified failures; `shakedown analyze` saves summaries and classifications | 3 |
 | Fixer | core | Patches grounded in the page or step that caused the failure | 3 |
 | Experiments | core | Re-run with a fix applied; lift across repeats | 3 |
 | Scoring | core | Shakedown Score and all metrics, in code | 3 |

@@ -2954,3 +2954,119 @@ Guards broken on purpose (all 9 caught):
 **Q: You need to explain thousands of failed agent runs with an LLM. How do you keep it affordable and trustworthy?**
 
 **Model answer:** Split the work by what needs judgment. Most of what a failure analysis needs is mechanical: which checks failed, which requests failed and where, whether the agent read the docs, how many wrong guesses it made before the right call. I compute all of that in code from the run's records. It's free, the same every time, and unit-tested. The model only gets the judgment calls, such as "is this a docs gap or the agent ignoring the docs?", and it reads a small typed summary with citable step labels instead of a 25,000-token trajectory. Two details made the summary trustworthy. First, I split checks into outcome checks and process checks, because on our first real run every "failure" had correct output and failed only a process check. Second, I placed HTTP requests into the trajectory by time *and* by the URL in the tool call, because agents make parallel calls and their requests arrive out of order. I validated it against real runs I had diagnosed by hand: it reproduced my conclusions exactly.
+
+## Step 3.4: classifying failures, rules first
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0038](decisions/0038-failure-classifier.md) (note added to [0032](decisions/0032-judge.md))
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/analysis.ts` | `FindingCategorySchema` (nine categories), `ClassificationConfidenceSchema`, and `RunClassificationSchema`: either `classified` (category, confidence, source `rule` or `model`, root cause, explanation, evidence, docs page, failure step, cost) or `skipped` with a reason |
+| `core/src/analyze/rules.ts` | `classifyByRules`: `sandbox_error` and `host_unreachable` (both `environment`), and `strict_process_check` (`task_defect`) |
+| `core/src/analyze/classifier.ts` | `createClassifier`: rules first, then the model. `pagesFor` picks the docs pages to show, `classifierPrompt` builds the labelled prompt, and `interpretClassification` checks the answer |
+| `core/src/fence.ts` | `fenceSafe`: defuses `<task>`, `<run>`, `<docs>` and `<page>` tags inside untrusted text |
+| `core/src/judge/judge.ts` | Now uses `fenceSafe` too, and exports `isSystemError` for the classifier |
+| `core/src/analyze/fixtures.test-helpers.ts` | The run fixtures from 3.3, moved out of `summary.test.ts` so the classifier tests share them |
+| Tests | `rules.test.ts`, `classifier.test.ts` (against the fake OpenRouter), `fence.test.ts`, a stronger judge fence test, and `classifier.live.test.ts` (off by default) |
+
+### Why it exists
+
+Phase 3 turns failures into findings, and a finding needs a cause: did the docs fail the agent, or did the agent fail the docs? Only the first leads to a docs fix. The spec asks for "rules first, LLM second", and the first real check showed why both halves matter. All four esimadvice failures were the test's fault, which a rule can tell for certain and for free. But "the docs don't say it" versus "the agent didn't read it" needs something that reads the docs.
+
+### How it works
+
+**Nine categories.** The spec's eight, plus `task_defect`: the task itself is wrong, for example a check stricter than the prompt. You chose to add it. It deviates from the spec, so ADR 0038 records why: none of the eight fits "the work was right and the test was wrong". It's reported apart and never counts against the docs.
+
+**Rules first.** Three rules, checked in order, each narrow on purpose:
+- `sandbox_error`: an error step from Shakedown's runner or proxy, not from the agent;
+- `host_unreachable`: every request to a task host got no response at all, not even an error status;
+- `strict_process_check`: only process checks failed, and all of them were `noHttpErrorsFrom`.
+
+A rule's label is high confidence and costs nothing. A failed `httpRequestMade` with passing output is *not* a rule: the agent may have hard-coded the answer, and telling that apart needs judgment.
+
+**Then the model, with the docs.** It reads the task prompt, the run summary from 3.3 (steps labelled `S12`), and docs pages labelled `P1`, `P2`…:
+- first the pages the task was written from, then the pages the agent read;
+- matched by URL (so `/pricing/` finds `pricing.md`);
+- at most 6 pages and 30,000 characters, shared equally;
+- each page says whether the task came from it and whether the agent read it.
+
+The page that had the answer and went unread is the case that separates `agent_limitation` from `docs_gap`, so task pages come first.
+
+**Code checks the answer,** as with the judge:
+- made-up citations are dropped and recorded in `unknownCitations`;
+- an answer citing nothing real becomes low confidence, with a note;
+- the docs page must be a `P` label that was shown, and is stored as its URL.
+
+A failed call, a spent budget or a file error gives `skipped`, never a crash.
+
+**A prompt-injection gap, found and fixed.** I wrote a test that agent text containing `</run>` stays inside the fence. It passed, but only because the real `</run>` still came last; nothing defused the fake one. Breaking things on purpose showed the test couldn't fail. The judge from Phase 2 had the same gap and the same weak test. `fenceSafe` now turns the prompts' own tag names into `&lt;run` and similar inside untrusted text. Both prompts use it, and both tests check that exactly one real closing tag exists.
+
+**On the real esimadvice check,** all four failures come out like this, at no cost:
+
+```
+esim-price-index-top3-per-gb r0: task_defect by strict_process_check [S3]
+  The work passed every outcome check; only no-http-errors failed, after a failed request while the agent explored.
+```
+
+The model path has not met a real failure yet, because the rules claimed every one.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 679 tests passing and 15 skipped in 76 files.
+
+To classify a real check's failed runs with the rules, and print the prompt the model would get for the first one (this makes no model call):
+
+```bash
+PROMPT=1 node --input-type=module -e 'import { readFileSync } from "node:fs"; import { join } from "node:path"; const c = await import("./packages/core/dist/index.js"); const dir = process.argv[1]; const check = JSON.parse(readFileSync(join(dir, "check.json"), "utf8")); const pageMap = JSON.parse(readFileSync(join(".shakedown/generated", check.generationId, "pages.json"), "utf8")); const store = new c.RunStore(".shakedown"); let shown = false; for (const r of check.runs) { const task = c.loadTask(join(dir, "tasks", r.taskId)); const summary = c.loadRunSummary(store, r.runId, task.manifest); if (summary.status !== "fail" && summary.status !== "incomplete") continue; const input = { summary, manifest: task.manifest, prompt: task.prompt, steps: store.readTrajectory(r.runId), http: store.readHttp(r.runId), pageMap }; const rule = c.classifyByRules(input); console.log(r.taskId, rule ? `${rule.category} by ${rule.rule}` : "-> model"); if (!shown && process.env.PROMPT) { shown = true; console.log(c.classifierPrompt(input, c.pagesFor(input)).prompt); } }' .shakedown/checks/<checkId>
+```
+
+To run the model path for real on two made-up failures (one docs gap, one agent that never opened clear docs). It costs money, is capped at $0.50, and prints what it spent:
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/analyze/classifier.live.test.ts)
+```
+
+Expect `docs_gap` naming the developers page for the first, and `agent_limitation` for the second. The cost it prints is the first real figure for the classifier; ADR 0038's $0.02–0.05 per run is an estimate until then.
+
+Guards broken on purpose (all 14 caught):
+
+| Break | Caught by |
+|---|---|
+| `sandbox_error` also catches the agent's own errors | "doesn't treat the agent's own error as the sandbox's" |
+| `host_unreachable` fires when some request got a response | "doesn't call a host unreachable if any request got an answer, even an error" (and 8 more) |
+| Blocked requests counted as attempts to reach the host | "doesn't count blocked requests or model calls as attempts…" |
+| Strict rule without `onlyProcessFailed` | "doesn't blame the task for a run that stopped with no check failed" (this test was added after the break first went uncaught) |
+| Strict rule claims any process check, including `httpRequestMade` | "leaves a failed httpRequestMade to the model…" (and 5 more) |
+| Strict rule checked before the sandbox | "checks the sandbox first: its error explains whatever else went wrong" |
+| Unknown citations kept as evidence | "keeps real citations and resolves the docs page to its URL" (and 1 more) |
+| A groundless answer keeps its confidence | "marks an answer that cites nothing real as low confidence, and says so" |
+| No cap on pages shown | "shows no docs without a page map, and shares the budget equally among at most 6 pages" |
+| Budget not shared among pages | the same test |
+| Docs text not passed through `fenceSafe` | "keeps the agent's and the docs' text inside their fences" |
+| Run text not passed through `fenceSafe` | the same test |
+| `fenceSafe` does nothing | the `fenceSafe` test, the judge's fence test and the classifier's |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A rule fires on a run it shouldn't | A confident wrong label hides a docs problem | Every rule label names its rule and evidence; narrow the rule |
+| The page that had the answer wasn't a task page and wasn't read | The model sees no such page and may call it `docs_gap` | Low or medium confidence should follow; the fixer (later) re-runs to prove a fix, which catches a wrong gap |
+| Pages are cut at 5,000 characters each when 6 are shown | The needed part is cut off | The page says "cut to fit"; raise `docsChars` or rank sections later |
+| No page map (old checks, or runs outside `check`) | The model can't tell `docs_gap` from `agent_limitation` | The prompt says so and the model is told to use low confidence |
+| The model's labels drift from a person's | Wrong categories with medium or high confidence | Unmeasured until a calibration set exists for the classifier, as the judge has |
+| Real cost differs from the estimate | Budgets run out early or are oversized | The live test and the first real classified check measure it |
+
+### Interview question
+
+**Q: Your system uses an LLM to decide why an agent failed. How do you keep its labels trustworthy?**
+
+**Model answer:** Three layers. First, code decides wherever it can be certain. A check that failed only because the agent explored, or a host no request ever reached, gets a label from a named rule, for free, and the model never sees it. I keep those rules narrow, because a wrong rule produces a confident wrong label. Second, the model gets the evidence it needs to decide, not just to sound sure. The hard call is "the docs didn't say it" versus "the agent didn't read it", so I show it the docs pages the task came from and the pages the agent read, each marked with whether it was read. Third, code checks the answer: every citation must point at a step or page it was actually shown, and an answer that cites nothing real is downgraded to low confidence. One more lesson came from breaking my own tests. My prompt-injection test passed even though nothing stopped an agent from writing a closing `</run>` tag. Fencing untrusted text with tags only works if the text can't contain those tags, so now it can't. What I haven't done yet is measure the labels against human ones. The judge has a calibration set; the classifier needs one before its labels drive anything automatically.
