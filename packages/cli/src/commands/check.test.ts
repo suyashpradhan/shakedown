@@ -243,7 +243,9 @@ describe("shakedown check", () => {
       models: [HAIKU],
       repeats: 3,
       judge: false,
+      analyze: true,
       generatorModel: "anthropic/claude-sonnet-5.5",
+      classifierModel: "anthropic/claude-sonnet-5.5",
       count: 6,
       maxPages: 50,
       concurrency: 2,
@@ -327,6 +329,42 @@ describe("shakedown check", () => {
     expect(await check(noKey)).toBe(ExitCode.EnvironmentError);
     expect(noKey.order).toEqual([]);
     expect(noKey.err()).toContain("not set: OPENROUTER_API_KEY");
+  });
+
+  it("analyses by default, prints the top findings, and can be told not to", async () => {
+    const withFindings = harness({}, false, {
+      runCheckSession: async (options) => {
+        options.onEvent?.({ type: "analyzing", analysisUsd: 0.44 });
+        return {
+          check: session(),
+          dir: DIR,
+          analysis: {
+            path: join(DIR, "analysis.json"),
+            analysis: {
+              schemaVersion: SCHEMA_VERSION,
+              checkId: session().checkId,
+              analyzedAt: "2026-12-04T13:00:00.000Z",
+              classifierModel: "anthropic/claude-sonnet-5.5",
+              docsShown: true,
+              costUsd: 0,
+              summaries: [],
+              classifications: [],
+              findings: [],
+              unreadable: [],
+            },
+          },
+        };
+      },
+    });
+    await check(withFindings, "--classifier-model", "m/classifier");
+    expect(withFindings.err()).toContain("Analyzing failures · classifier up to $0.44");
+    expect(withFindings.out()).toContain("No run failed.");
+    expect(withFindings.out()).toContain("analysis.json");
+
+    const off = harness();
+    await check(off, "--no-analyze");
+    expect(off.calls.session[0]?.analyze).toBe(false);
+    expect(off.out()).not.toContain("analysis.json");
   });
 
   it("exits 1 below --min-pass-rate", async () => {

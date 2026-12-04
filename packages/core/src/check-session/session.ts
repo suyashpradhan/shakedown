@@ -12,6 +12,8 @@ import {
   SCHEMA_VERSION,
   ShakedownError,
 } from "@shakedown-dev/schemas";
+import { type AnalysisEvent, analyzeCheck, type CheckAnalysisResult } from "../analyze/analysis.js";
+import { createClassifier, DEFAULT_CLASSIFIER_MODEL } from "../analyze/classifier.js";
 import { writeAtomic } from "../atomic-write.js";
 import type { LoadedConfig } from "../config.js";
 import {
@@ -35,10 +37,11 @@ import { loadTask, type Task } from "../tasks.js";
 import { docsPagesRead } from "./docs-reads.js";
 
 // `shakedown check <url>` (ADR 0034): write tasks from the docs, run agents on
-// them, and sum up the verdicts. No findings or fixes yet (Phase 3).
+// them, sum up the verdicts, and analyse the failures (ADR 0040). No fixes yet.
 //
 //   <outDir>/checks/<checkId>/
 //     check.json        what was run and what it adds up to
+//     analysis.json     summaries, classifications and findings (unless --no-analyze)
 //     tasks/<id>/       the tasks this check wrote; ./tasks is left alone
 //
 // The generation record stays under <outDir>/generated/ and the runs under
@@ -52,12 +55,17 @@ export const DEFAULT_CHECK_BUDGET_USD = 5;
 export const DEFAULT_CHECK_REPEATS = 3;
 /** The judge's share of what's left after writing the tasks. */
 export const JUDGE_BUDGET_SHARE = 0.25;
+/** The classifier's share of what's left after writing the tasks (ADR 0040). */
+export const ANALYSIS_BUDGET_SHARE = 0.1;
 
 export type CheckSessionEvent =
   | { type: "generation"; event: GenerationEvent }
   /** The tasks are written; the agents are about to run on them. */
   | { type: "running"; tasks: number; runs: number; agentsUsd: number; judgeUsd: number }
-  | { type: "run"; event: RunEvent };
+  | { type: "run"; event: RunEvent }
+  /** The runs are done; their failures are about to be analysed. */
+  | { type: "analyzing"; analysisUsd: number }
+  | { type: "analysis"; event: AnalysisEvent };
 
 export interface RunCheckSessionOptions {
   startUrl: string;
@@ -72,7 +80,10 @@ export interface RunCheckSessionOptions {
   models: readonly Model[];
   repeats: number;
   judge: boolean;
+  /** Summarize, classify and group the runs' failures at the end (ADR 0040). */
+  analyze: boolean;
   generatorModel?: string;
+  classifierModel?: string;
   /** Tasks to aim for. */
   count?: number;
   maxPages?: number;
@@ -85,30 +96,40 @@ export interface RunCheckSessionOptions {
   runGeneration?: (options: RunGenerationOptions) => ReturnType<typeof runGeneration>;
   runAll?: (options: RunAllOptions) => Promise<RunAllResult>;
   createJudge?: typeof createJudge;
+  createClassifier?: typeof createClassifier;
 }
 
 export interface CheckSessionResult {
   check: CheckSession;
   /** `<outDir>/checks/<checkId>/` */
   dir: string;
+  /** Absent when analysis was off or no run finished. */
+  analysis?: CheckAnalysisResult;
 }
 
 /**
  * How the budget left after writing tasks is split: the judge (when on) gets
- * a quarter, the agents the rest. The config's own limits still cap each.
+ * a quarter, the classifier (when on) a tenth, the agents the rest. The
+ * config's own limits still cap the agents and the judge.
  */
 export function splitBudget(options: {
   totalUsd: number;
   generationUsd: number;
   judge: boolean;
+  analyze: boolean;
   agentsLimitUsd: number;
   judgeLimitUsd?: number;
-}): { agentsUsd: number; judgeUsd: number } {
+}): { agentsUsd: number; judgeUsd: number; analysisUsd: number } {
   const left = Math.max(0, options.totalUsd - options.generationUsd);
   const judgeUsd = options.judge
     ? Math.min(left * JUDGE_BUDGET_SHARE, options.judgeLimitUsd ?? Number.POSITIVE_INFINITY)
     : 0;
-  return { agentsUsd: Math.min(left - judgeUsd, options.agentsLimitUsd), judgeUsd };
+  const analysisUsd = options.analyze ? left * ANALYSIS_BUDGET_SHARE : 0;
+  return {
+    agentsUsd: Math.min(left - judgeUsd - analysisUsd, options.agentsLimitUsd),
+    judgeUsd,
+    analysisUsd,
+  };
 }
 
 /**
@@ -158,10 +179,11 @@ export async function runCheckSession(
   );
 
   // 2. The agents on those tasks, with what's left.
-  const { agentsUsd, judgeUsd } = splitBudget({
+  const { agentsUsd, judgeUsd, analysisUsd } = splitBudget({
     totalUsd: budgetUsd,
     generationUsd: generation.costUsd,
     judge: options.judge,
+    analyze: options.analyze,
     agentsLimitUsd: loaded.config.budget.maxUsdTotal,
     ...(loaded.config.judge === undefined ? {} : { judgeLimitUsd: loaded.config.judge.maxUsd }),
   });
@@ -232,7 +254,34 @@ export async function runCheckSession(
   });
   mkdirSync(dir, { recursive: true });
   writeAtomic(join(dir, CHECK_FILE), `${JSON.stringify(check, null, 2)}\n`);
-  return { check, dir };
+  if (!options.analyze || runs.length === 0) return { check, dir };
+
+  // 4. Why runs failed. check.json is already saved, so a failure here loses no verdicts.
+  emit({ type: "analyzing", analysisUsd });
+  const classifierModel = options.classifierModel ?? DEFAULT_CLASSIFIER_MODEL;
+  const analysis = await analyzeCheck({
+    outDir: loaded.paths.outDir,
+    checkDir: dir,
+    check,
+    // Analysis runs only after agents did, so its share is never empty here.
+    classify: (options.createClassifier ?? createClassifier)({
+      llm: new LlmGateway({ apiKey: options.modelKey, maxUsd: analysisUsd, cacheDir }),
+      model: classifierModel,
+    }),
+    classifierModel,
+    onEvent: (event) => emit({ type: "analysis", event }),
+    now,
+  });
+  const analysed = CheckSessionSchema.parse({
+    ...check,
+    costUsd: {
+      ...check.costUsd,
+      analysis: analysis.analysis.costUsd,
+      total: check.costUsd.total + analysis.analysis.costUsd,
+    },
+  });
+  writeAtomic(join(dir, CHECK_FILE), `${JSON.stringify(analysed, null, 2)}\n`);
+  return { check: analysed, dir, analysis };
 }
 
 function checkRun(run: FinishedRun, store: RunStore, docsUrl: string): CheckRun {

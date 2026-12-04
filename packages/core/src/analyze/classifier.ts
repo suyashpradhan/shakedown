@@ -4,6 +4,7 @@ import {
   type HttpExchange,
   type PageMap,
   type RunClassification,
+  type RunSummary,
   ShakedownError,
   type TaskManifest,
   type TrajectoryStep,
@@ -15,7 +16,7 @@ import { isSystemError } from "../judge/judge.js";
 import type { LlmGateway } from "../llm-gateway.js";
 import { pageKey } from "./page-key.js";
 import { classifyByRules } from "./rules.js";
-import { checkKind, type RunSummary } from "./summary.js";
+import { checkKind } from "./summary.js";
 
 // The classifier (ADR 0038): why did a run fail? Rules answer first, for the
 // cases code can decide (rules.ts). The rest go to a model, which reads the
@@ -245,7 +246,11 @@ export function interpretClassification(
  *
  * @throws ShakedownError `INVALID_ARGUMENT` for a run that didn't fail
  */
-export function createClassifier(options: { llm: LlmGateway; model?: string }): RunClassifier {
+export function createClassifier(options: {
+  /** Without one, only the rules run: other failures come back skipped. */
+  llm: LlmGateway | undefined;
+  model?: string;
+}): RunClassifier {
   const { llm } = options;
   const model = options.model ?? DEFAULT_CLASSIFIER_MODEL;
   return async (input) => {
@@ -280,6 +285,15 @@ export function createClassifier(options: { llm: LlmGateway; model?: string }): 
       };
     }
 
+    if (llm === undefined) {
+      return {
+        status: "skipped",
+        runId: summary.runId,
+        taskId: summary.taskId,
+        model,
+        reason: "no model key was set, so only the rules ran, and none of them applies",
+      };
+    }
     const pages = pagesFor(input);
     const { prompt, citations } = classifierPrompt(input, pages);
     try {

@@ -1,0 +1,230 @@
+import { join } from "node:path";
+import {
+  type AnalyzeCheckOptions,
+  type CheckAnalysis,
+  type CheckSession,
+  clusterFindings,
+  type LoadedConfig,
+  type RunClassification,
+  SCHEMA_VERSION,
+  Secret,
+  ShakedownConfigSchema,
+} from "@shakedown-dev/core";
+import { describe, expect, it } from "vitest";
+import { type CliDeps, defaultDeps } from "../context.js";
+import { ExitCode } from "../exit-codes.js";
+import { run } from "../program.js";
+import { formatAnalysis } from "./analyze.js";
+
+const cwd = process.cwd();
+const DIR = join(cwd, ".shakedown", "checks", "20261204-120000-esim-test-cc11");
+const modelKey = { secret: new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001"), hosts: [] };
+
+let n = 0;
+function classified(overrides: Partial<Extract<RunClassification, { status: "classified" }>> = {}) {
+  n += 1;
+  return {
+    status: "classified" as const,
+    runId: `20261204-120000-price-index-r${n}-aaaa`,
+    taskId: "price-index",
+    category: "docs_gap" as const,
+    confidence: "high" as const,
+    source: "model" as const,
+    model: "test/classifier",
+    rootCause: "The docs never give the price index URL.",
+    explanation: "…",
+    evidence: [],
+    docsPage: "https://esim.test/developers",
+    unknownCitations: [],
+    costUsd: 0.01,
+    cached: false,
+    ...overrides,
+  };
+}
+
+function analysis(
+  classifications: RunClassification[],
+  overrides: Partial<CheckAnalysis> = {},
+): CheckAnalysis {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    checkId: "20261204-120000-esim-test-cc11",
+    analyzedAt: "2026-12-04T13:00:00.000Z",
+    classifierModel: "test/classifier",
+    docsShown: true,
+    costUsd: 0.0123,
+    summaries: [],
+    classifications,
+    findings: clusterFindings(classifications, { runsPerTask: { "price-index": 3, plans: 3 } })
+      .findings,
+    unreadable: [],
+    ...overrides,
+  };
+}
+
+describe("formatAnalysis", () => {
+  it("lists findings most runs first, with where to fix them and the tasks they hit", () => {
+    const text = formatAnalysis(
+      analysis([
+        classified(),
+        classified({ taskId: "plans" }),
+        classified({
+          category: "task_defect",
+          source: "rule",
+          rule: "strict_process_check",
+          rootCause: "Only no-http-errors failed.",
+          confidence: "low",
+        }),
+      ]),
+      { path: join(DIR, "analysis.json"), color: false },
+    );
+    expect(text).toContain("0 runs · 3 failed: 1 by rule, 2 by model · $0.0123");
+    expect(text).toContain("Findings, most runs first:");
+    expect(text).toContain("  1. docs_gap · https://esim.test/developers\n");
+    expect(text).toContain("     The docs never give the price index URL.");
+    expect(text).toMatch(/1\/3 runs of plans, 1\/3 runs of price-index · docs-gap-[0-9a-f]{8}/);
+    expect(text).toContain("  2. task_defect · task price-index · 1 low confidence");
+    expect(text).toContain("task_defect means the test was wrong, not the docs");
+    expect(text).toContain(
+      `Record: ${join(".shakedown", "checks", "20261204-120000-esim-test-cc11", "analysis.json")}`,
+    );
+  });
+
+  it("shows only the top few when asked, and says how many there are", () => {
+    const text = formatAnalysis(
+      analysis([
+        classified({ docsPage: "https://esim.test/a" }),
+        classified({ docsPage: "https://esim.test/b" }),
+        classified({ docsPage: "https://esim.test/c" }),
+        classified({ docsPage: "https://esim.test/d" }),
+      ]),
+      { path: "analysis.json", color: false, limit: 3 },
+    );
+    expect(text).toContain("Top 3 of 4 findings:");
+    expect(text).not.toContain("  4. ");
+  });
+
+  it("says what went unexplained: skipped runs, unreadable runs, no docs, nothing failed", () => {
+    const text = formatAnalysis(
+      analysis(
+        [
+          {
+            status: "skipped",
+            runId: "20261204-120000-price-index-r9-aaaa",
+            taskId: "price-index",
+            model: "test/classifier",
+            reason: "the spend limit was reached",
+          },
+        ],
+        {
+          docsShown: false,
+          unreadable: [
+            { runId: "20261204-120000-price-index-r8-aaaa", reason: "meta.json missing" },
+          ],
+        },
+      ),
+      { path: "analysis.json", color: false },
+    );
+    expect(text).toContain("1 failed: 0 by rule, 0 by model, 1 not classified");
+    expect(text).toContain("no docs page map, so the model couldn't read the docs");
+    expect(text).toContain("No findings.");
+    expect(text).toContain("Not classified: the spend limit was reached");
+    expect(text).toContain("Couldn't read 20261204-120000-price-index-r8-aaaa: meta.json missing");
+    expect(formatAnalysis(analysis([]), { path: "a", color: false })).toContain("No run failed.");
+  });
+});
+
+describe("shakedown analyze", () => {
+  function harness(overrides: Partial<CliDeps> = {}) {
+    let out = "";
+    let err = "";
+    const calls: { find: Array<string | undefined>; analyze: AnalyzeCheckOptions[] } = {
+      find: [],
+      analyze: [],
+    };
+    const loaded: LoadedConfig = {
+      path: join(cwd, "shakedown.config.ts"),
+      config: ShakedownConfigSchema.parse({
+        models: [{ provider: "openrouter", id: "anthropic/claude-haiku-5.5" }],
+      }),
+      paths: { tasksDir: join(cwd, "tasks"), outDir: join(cwd, ".shakedown") },
+      hash: "c".repeat(64),
+    };
+    const deps: CliDeps = {
+      ...defaultDeps,
+      loadConfigOrDefaults: async () => ({ ...loaded, fromFile: false }),
+      readEnvFile: () => ({}),
+      resolveSecrets: () => [modelKey],
+      findCheck: (_outDir, id) => {
+        calls.find.push(id);
+        return DIR;
+      },
+      readCheck: () => ({ runs: [{}, {}] }) as unknown as CheckSession,
+      analyzeCheck: async (options) => {
+        calls.analyze.push(options);
+        options.onEvent?.({ type: "classified", classification: classified(), done: 1, of: 1 });
+        return { analysis: analysis([classified()]), path: join(DIR, "analysis.json") };
+      },
+      ...overrides,
+    };
+    const io = {
+      stdout: (t: string) => {
+        out += t;
+      },
+      stderr: (t: string) => {
+        err += t;
+      },
+    };
+    return { deps, io, calls, out: () => out, err: () => err };
+  }
+
+  it("analyses the newest check with the default model, and prints the findings", async () => {
+    const h = harness();
+    expect(await run(["node", "shakedown", "analyze"], h.io, h.deps)).toBe(ExitCode.Success);
+    expect(h.calls.find).toEqual([undefined]);
+    expect(h.calls.analyze[0]).toMatchObject({
+      outDir: join(cwd, ".shakedown"),
+      checkDir: DIR,
+      classifierModel: "anthropic/claude-sonnet-5.5",
+    });
+    expect(h.err()).toContain("· anthropic/claude-sonnet-5.5 up to $1.00");
+    expect(h.err()).toMatch(/\[1\/1\] .*: docs_gap \(model, high\)/);
+    expect(h.out()).toContain("1. docs_gap · https://esim.test/developers");
+  });
+
+  it("takes a check id, a model and a budget", async () => {
+    const h = harness();
+    await run(
+      [
+        "node",
+        "shakedown",
+        "analyze",
+        "20261204-120000-esim-test-cc11",
+        "--model",
+        "m/x",
+        "--budget",
+        "0.5",
+      ],
+      h.io,
+      h.deps,
+    );
+    expect(h.calls.find).toEqual(["20261204-120000-esim-test-cc11"]);
+    expect(h.calls.analyze[0]?.classifierModel).toBe("m/x");
+    expect(h.err()).toContain("m/x up to $0.50");
+  });
+
+  it("runs only the rules when the model key isn't set", async () => {
+    const h = harness({ resolveSecrets: () => [] });
+    expect(await run(["node", "shakedown", "analyze"], h.io, h.deps)).toBe(ExitCode.Success);
+    expect(h.calls.analyze[0]?.classifierModel).toBeNull();
+    expect(h.err()).toContain("OPENROUTER_API_KEY not set: only the rules run");
+  });
+
+  it("refuses a bad budget before reading anything", async () => {
+    const h = harness();
+    expect(await run(["node", "shakedown", "analyze", "--budget", "0"], h.io, h.deps)).toBe(
+      ExitCode.UsageOrConfigError,
+    );
+    expect(h.calls.find).toEqual([]);
+  });
+});

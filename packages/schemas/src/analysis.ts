@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { PathSafeIdSchema, SlugSchema } from "./common.js";
+import type { CheckSpec } from "./check.js";
+import { PathSafeIdSchema, SchemaVersionField, SlugSchema, TimestampSchema } from "./common.js";
+import { ExitReasonSchema } from "./run.js";
 
 /**
  * Why a run failed (ADR 0038). The spec's eight categories plus `task_defect`:
@@ -122,3 +124,161 @@ export const FindingSchema = z.object({
   costUsd: z.number().nonnegative(),
 });
 export type Finding = z.infer<typeof FindingSchema>;
+
+// --- Run summaries (ADR 0037), saved by `shakedown analyze` (ADR 0040) -----------------
+
+export const CheckTypeSchema = z.enum([
+  "fileExists",
+  "fileContains",
+  "commandSucceeds",
+  "commandOutputMatches",
+  "httpRequestMade",
+  "noHttpErrorsFrom",
+]);
+// Fails to compile if the list and the check types drift apart.
+type _SameCheckTypes = [z.infer<typeof CheckTypeSchema>] extends [CheckSpec["type"]]
+  ? [CheckSpec["type"]] extends [z.infer<typeof CheckTypeSchema>]
+    ? true
+    : never
+  : never;
+const _checkTypesMatch: _SameCheckTypes = true;
+void _checkTypesMatch;
+
+/** Outcome checks look at the result; process checks look at how it was reached. */
+export const CheckKindSchema = z.enum(["outcome", "process"]);
+export type CheckKind = z.infer<typeof CheckKindSchema>;
+
+export const FailedCheckSchema = z.object({
+  checkId: z.string().min(1),
+  type: CheckTypeSchema,
+  kind: CheckKindSchema,
+  status: z.enum(["fail", "error"]),
+  evidence: z.string(),
+});
+export type FailedCheck = z.infer<typeof FailedCheckSchema>;
+
+export const EventKindSchema = z.enum([
+  "docs_read",
+  "request_failed",
+  "request_blocked",
+  "command_failed",
+  "tool_error",
+  "file_edit",
+  "agent_error",
+  "first_hit",
+  "finished",
+]);
+export type EventKind = z.infer<typeof EventKindSchema>;
+
+export const SummaryEventSchema = z.object({
+  /** The trajectory step it happened at (`S<step>`). */
+  step: z.int().nonnegative(),
+  kind: EventKindSchema,
+  text: z.string(),
+});
+export type SummaryEvent = z.infer<typeof SummaryEventSchema>;
+
+/**
+ * How the failure step was chosen, most specific first:
+ * - `agent_error`: the agent reported an error.
+ * - `ran_out`: time or steps ran out; the first trouble after the last edit.
+ * - `wrong_request`: an HTTP check failed and the agent did call that host;
+ *   its last request there, the closest it came.
+ * - `missing_request`: an HTTP check failed and the agent never called that host.
+ * - `bad_output`: an outcome check failed; the agent's last failed run of
+ *   its program, else its last edit of the file the check looks at.
+ * - `process_only`: only `noHttpErrorsFrom` failed; its first failed request.
+ * - `unlocated`: no rule applied (e.g. only the judge objected); the last step.
+ */
+export const FailureRuleSchema = z.enum([
+  "agent_error",
+  "ran_out",
+  "wrong_request",
+  "missing_request",
+  "bad_output",
+  "process_only",
+  "unlocated",
+]);
+export type FailureRule = z.infer<typeof FailureRuleSchema>;
+
+export const FailureStepSchema = z.object({
+  step: z.int().nonnegative(),
+  rule: FailureRuleSchema,
+  why: z.string(),
+  /** The first failed request, failed command or tool error, if there was one. */
+  firstTrouble: z.int().nonnegative().optional(),
+  /** `[S<n>] …` for the steps around `step`. */
+  context: z.array(z.string()),
+});
+export type FailureStep = z.infer<typeof FailureStepSchema>;
+
+const Count = z.int().nonnegative();
+
+export const RunSummarySchema = z.object({
+  runId: PathSafeIdSchema,
+  taskId: SlugSchema,
+  /** `provider/id`. */
+  model: z.string().min(1),
+  repeatIndex: Count,
+  status: z.enum(["pass", "fail", "incomplete", "error"]),
+  exitReason: ExitReasonSchema.optional(),
+  durationMs: Count.optional(),
+  costUsd: z.number().nonnegative(),
+  counts: z.object({
+    steps: Count,
+    toolCalls: Count,
+    shellCommands: Count,
+    failedCommands: Count,
+    toolErrors: Count,
+    fileEdits: Count,
+  }),
+  checks: z.object({
+    total: Count,
+    failed: z.array(FailedCheckSchema),
+    /** Checks failed, and every one of them was a process check. */
+    onlyProcessFailed: z.boolean(),
+  }),
+  /** The product's traffic: everything but the agent's own model calls. */
+  http: z.object({
+    requests: Count,
+    failed: Count,
+    blocked: Count,
+    /**
+     * Failed or blocked requests before the first one an `httpRequestMade`
+     * check accepts: how much guessing it took to find the right call. Null
+     * when the task has no such check or no request satisfied one.
+     */
+    failedBeforeFirstHit: Count.nullable(),
+  }),
+  docs: z.object({ pagesRead: Count, llmsTxt: z.boolean(), openApi: z.boolean() }),
+  events: z.array(SummaryEventSchema),
+  /** Events left out of the middle to stay within the cap. */
+  omittedEvents: Count,
+  /** For `fail` and `incomplete` runs. */
+  failure: FailureStepSchema.optional(),
+});
+export type RunSummary = z.infer<typeof RunSummarySchema>;
+
+// --- A check's analysis (ADR 0040) ---------------------------------------------------
+
+/** `checks/<checkId>/analysis.json`: what `shakedown analyze` found in a check's runs. */
+export const CheckAnalysisSchema = z.strictObject({
+  schemaVersion: SchemaVersionField,
+  checkId: PathSafeIdSchema,
+  analyzedAt: TimestampSchema,
+  /** The classifier model, or null when no model key was set and only the rules ran. */
+  classifierModel: z.string().min(1).nullable(),
+  /** Whether the check's docs page map was found, so the classifier could read the docs. */
+  docsShown: z.boolean(),
+  /** Model spend for this analysis, in US dollars. Rules and cached answers cost nothing. */
+  costUsd: z.number().nonnegative(),
+  /** Every readable run of the check, in the check's order. */
+  summaries: z.array(RunSummarySchema),
+  /** One per failed or incomplete run. */
+  classifications: z.array(RunClassificationSchema),
+  /** Ranked: most runs first (ADR 0039). */
+  findings: z.array(FindingSchema),
+  /** Runs whose files or task couldn't be read, and why. */
+  unreadable: z.array(z.strictObject({ runId: PathSafeIdSchema, reason: z.string() })),
+});
+export type CheckAnalysis = z.infer<typeof CheckAnalysisSchema>;

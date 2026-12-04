@@ -1,0 +1,203 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import {
+  type CheckAnalysis,
+  CheckAnalysisSchema,
+  type CheckSession,
+  CheckSessionSchema,
+  type Generation,
+  type PageMap,
+  PageMapSchema,
+  parseOrThrow,
+  type RunClassification,
+  type RunSummary,
+  SCHEMA_VERSION,
+  ShakedownError,
+} from "@shakedown-dev/schemas";
+import { writeAtomic } from "../atomic-write.js";
+import { CHECK_FILE, CHECKS_DIR } from "../check-session/session.js";
+import { GENERATED_DIR, PAGES_FILE } from "../generate/generation.js";
+import { readGeneration } from "../generate/review.js";
+import { mapLimit } from "../map-limit.js";
+import { RunStore } from "../run-store.js";
+import { loadTask } from "../tasks.js";
+import type { RunClassifier } from "./classifier.js";
+import { clusterFindings } from "./findings.js";
+import { summarizeRun } from "./summary.js";
+
+// `shakedown analyze` (ADR 0040): a check's runs, summarized (ADR 0037),
+// failures classified (ADR 0038) and grouped into findings (ADR 0039), saved as
+//
+//   <outDir>/checks/<checkId>/analysis.json
+//
+// Analysing again replaces the file. The classifier's answers are cached, so a
+// second analysis of the same runs costs nothing.
+
+export const ANALYSIS_FILE = "analysis.json";
+/** Classifier calls at the same time. */
+export const ANALYSIS_CONCURRENCY = 4;
+
+export type AnalysisEvent =
+  | { type: "summarized"; runs: number; failed: number; unreadable: number }
+  | { type: "classified"; classification: RunClassification; done: number; of: number };
+
+export interface AnalyzeCheckOptions {
+  /** Where runs, generations and checks live: `.shakedown`. */
+  outDir: string;
+  /** `<outDir>/checks/<checkId>/` */
+  checkDir: string;
+  check: CheckSession;
+  classify: RunClassifier;
+  /** The classifier's model, or null when only the rules run. */
+  classifierModel: string | null;
+  now?: () => Date;
+  onEvent?: (event: AnalysisEvent) => void;
+}
+
+export interface CheckAnalysisResult {
+  analysis: CheckAnalysis;
+  /** The analysis file's path. */
+  path: string;
+}
+
+/**
+ * Summarizes every run of the check, classifies the failed ones, groups them
+ * into findings and writes `analysis.json`. A run whose files or task can't be
+ * read is listed in `unreadable` instead of stopping the analysis.
+ *
+ * @throws ShakedownError `RUN_UNREADABLE` when the check's page map exists but
+ *   can't be parsed; as the classifier does for bugs and the secret guard
+ */
+export async function analyzeCheck(options: AnalyzeCheckOptions): Promise<CheckAnalysisResult> {
+  const { outDir, checkDir, check } = options;
+  const now = options.now ?? (() => new Date());
+  const emit = options.onEvent ?? (() => {});
+  const store = new RunStore(outDir);
+  const generationDir = join(outDir, GENERATED_DIR, check.generationId);
+  const pageMap = readPageMap(join(generationDir, PAGES_FILE));
+  const generation = existsSync(join(generationDir, "generation.json"))
+    ? readGeneration(generationDir)
+    : undefined;
+
+  type Loaded = Omit<Parameters<RunClassifier>[0], "pageMap">;
+  const summaries: RunSummary[] = [];
+  const failed: Loaded[] = [];
+  const unreadable: CheckAnalysis["unreadable"] = [];
+  for (const run of check.runs) {
+    try {
+      const task = loadTask(join(checkDir, "tasks", run.taskId));
+      const { meta, verdict } = store.read(run.runId);
+      if (verdict === undefined) throw new Error("the run has no verdict");
+      const steps = store.readTrajectory(run.runId);
+      const http = store.readHttp(run.runId);
+      const summary = summarizeRun({ meta, verdict, manifest: task.manifest, steps, http });
+      summaries.push(summary);
+      if (summary.status === "fail" || summary.status === "incomplete") {
+        const why = whyDocsNeeded(generation, run.taskId);
+        failed.push({
+          summary,
+          manifest: task.manifest,
+          prompt: task.prompt,
+          steps,
+          http,
+          ...(why === undefined ? {} : { whyDocsNeeded: why }),
+        });
+      }
+    } catch (error) {
+      if (error instanceof ShakedownError && error.category === "internal") throw error;
+      unreadable.push({
+        runId: run.runId,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  emit({
+    type: "summarized",
+    runs: summaries.length,
+    failed: failed.length,
+    unreadable: unreadable.length,
+  });
+
+  let done = 0;
+  const classifications = await mapLimit(failed, ANALYSIS_CONCURRENCY, async (input) => {
+    const classification = await options.classify(
+      pageMap === undefined ? input : { ...input, pageMap },
+    );
+    done += 1;
+    emit({ type: "classified", classification, done, of: failed.length });
+    return classification;
+  });
+
+  const runsPerTask: Record<string, number> = {};
+  for (const s of summaries) runsPerTask[s.taskId] = (runsPerTask[s.taskId] ?? 0) + 1;
+  const { findings } = clusterFindings(classifications, { runsPerTask });
+
+  const analysis = CheckAnalysisSchema.parse({
+    schemaVersion: SCHEMA_VERSION,
+    checkId: check.checkId,
+    analyzedAt: now().toISOString(),
+    classifierModel: options.classifierModel,
+    docsShown: pageMap !== undefined,
+    costUsd: classifications.reduce(
+      (sum, c) => sum + (c.status === "classified" ? c.costUsd : 0),
+      0,
+    ),
+    summaries,
+    classifications,
+    findings,
+    unreadable,
+  });
+  const path = join(checkDir, ANALYSIS_FILE);
+  writeAtomic(path, `${JSON.stringify(analysis, null, 2)}\n`);
+  return { analysis, path };
+}
+
+function readPageMap(path: string): PageMap | undefined {
+  if (!existsSync(path)) return undefined;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new ShakedownError("RUN_UNREADABLE", `${path} is not valid JSON`, { cause: error });
+  }
+  return parseOrThrow(PageMapSchema, raw, { code: "RUN_UNREADABLE", source: path });
+}
+
+function whyDocsNeeded(generation: Generation | undefined, taskId: string): string | undefined {
+  return generation?.tasks.find((t) => t.taskId === taskId)?.whyDocsNeeded;
+}
+
+/** `<outDir>/checks/<id>/`, or the newest check's when no id is given. */
+export function findCheck(outDir: string, id?: string): string {
+  const root = join(outDir, CHECKS_DIR);
+  const hint = "Run a check first: shakedown check <url>";
+  if (id !== undefined) {
+    const dir = join(root, basename(id));
+    if (!existsSync(join(dir, CHECK_FILE))) {
+      throw new ShakedownError("INVALID_ARGUMENT", `no check ${id} in ${root}`, { hint });
+    }
+    return dir;
+  }
+  const ids = existsSync(root)
+    ? readdirSync(root, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && existsSync(join(root, e.name, CHECK_FILE)))
+        .map((e) => e.name)
+        .sort()
+    : [];
+  const newest = ids.at(-1);
+  if (newest === undefined) {
+    throw new ShakedownError("INVALID_ARGUMENT", `no checks in ${outDir}`, { hint });
+  }
+  return join(root, newest);
+}
+
+export function readCheck(dir: string): CheckSession {
+  const path = join(dir, CHECK_FILE);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new ShakedownError("RUN_UNREADABLE", `${path} is not valid JSON`, { cause: error });
+  }
+  return parseOrThrow(CheckSessionSchema, raw, { code: "RUN_UNREADABLE", source: path });
+}

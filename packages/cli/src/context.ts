@@ -1,6 +1,8 @@
 import {
+  analyzeCheck,
   calibrate,
   dockerVersion,
+  findCheck,
   findGeneration,
   installSignalCleanup,
   labelRuns,
@@ -8,6 +10,7 @@ import {
   loadConfigOrDefaults,
   loadTask,
   loadTasks,
+  readCheck,
   readEnvFile,
   resolveSecrets,
   reviewTasks,
@@ -52,6 +55,9 @@ export interface CliDeps {
   calibrate: typeof calibrate;
   findGeneration: typeof findGeneration;
   reviewTasks: typeof reviewTasks;
+  findCheck: typeof findCheck;
+  readCheck: typeof readCheck;
+  analyzeCheck: typeof analyzeCheck;
   openPrompt: () => Prompt;
 }
 
@@ -72,6 +78,9 @@ export const defaultDeps: CliDeps = {
   calibrate,
   findGeneration,
   reviewTasks,
+  findCheck,
+  readCheck,
+  analyzeCheck,
   openPrompt: openTerminalPrompt,
 };
 

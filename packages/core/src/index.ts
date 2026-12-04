@@ -9,6 +9,16 @@ export {
 } from "@shakedown-dev/runner";
 export * from "@shakedown-dev/schemas";
 export {
+  ANALYSIS_CONCURRENCY,
+  ANALYSIS_FILE,
+  type AnalysisEvent,
+  type AnalyzeCheckOptions,
+  analyzeCheck,
+  type CheckAnalysisResult,
+  findCheck,
+  readCheck,
+} from "./analyze/analysis.js";
+export {
   CLASSIFIER_LIMITS,
   CLASSIFIER_SYSTEM,
   type ClassifierWire,
@@ -31,18 +41,11 @@ export {
 export { pageKey } from "./analyze/page-key.js";
 export { classifyByRules, type RuleId, type RuleInput, type RuleMatch } from "./analyze/rules.js";
 export {
-  type CheckKind,
   checkKind,
-  type EventKind,
-  type FailedCheck,
-  type FailureRule,
-  type FailureStep,
   loadRunSummary,
-  type RunSummary,
   requestSteps,
   SUMMARY_LIMITS,
   type SummarizeInput,
-  type SummaryEvent,
   summarizeRun,
 } from "./analyze/summary.js";
 export { agreement, compareLabels, labelMismatches, type Pair } from "./calibration/agreement.js";
@@ -61,6 +64,7 @@ export {
 } from "./calibration/set.js";
 export { docsPageOf, docsPagesRead } from "./check-session/docs-reads.js";
 export {
+  ANALYSIS_BUDGET_SHARE,
   CHECK_FILE,
   CHECKS_DIR,
   type CheckSessionEvent,

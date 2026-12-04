@@ -7,6 +7,7 @@ import {
   DEFAULT_AGENT_MODEL,
   DEFAULT_CHECK_BUDGET_USD,
   DEFAULT_CHECK_REPEATS,
+  DEFAULT_CLASSIFIER_MODEL,
   DEFAULT_GENERATOR_MODEL,
   DEFAULT_MAX_PAGES,
   DEFAULT_TASK_COUNT,
@@ -20,12 +21,14 @@ import {
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
+import { formatAnalysis, printAnalysisEvent } from "./analyze.js";
 import { dollars, integer, printGenerationEvent } from "./generate.js";
 import { displayPath, printRunEvent, rate } from "./run.js";
 
 // `shakedown check <url>` (ADR 0034): docs URL in, verdicts out. Writes tasks
-// from the docs into the check's own folder, runs agents on them, and sums up
-// pass rates and docs pages read. Findings and fixes come in Phase 3.
+// from the docs into the check's own folder, runs agents on them, sums up pass
+// rates and docs pages read, and analyses the failures into findings
+// (ADR 0040). Fixes come later in Phase 3.
 
 interface CheckOptions {
   config?: string;
@@ -34,7 +37,9 @@ interface CheckOptions {
   models?: string;
   budget?: string;
   judge?: boolean;
+  analyze?: boolean;
   generatorModel?: string;
+  classifierModel?: string;
   maxPages?: string;
   concurrency?: string;
   minPassRate?: string;
@@ -46,7 +51,7 @@ export function registerCheck(program: Command, ctx: CliContext): void {
   program
     .command("check")
     .description(
-      "write tasks from a docs site, run agents on them, and report how they did (no fixes yet)",
+      "write tasks from a docs site, run agents on them, and report how they did and why they failed (no fixes yet)",
     )
     .argument("<url>", "the docs site's root, e.g. https://resend.com/docs")
     .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
@@ -70,10 +75,16 @@ export function registerCheck(program: Command, ctx: CliContext): void {
     )
     .option("--judge", "judge passing runs (default: on if the config has a judge section)")
     .option("--no-judge", "don't judge, even if the config turns the judge on")
+    .option("--no-analyze", "don't classify failures into findings at the end")
     .option(
       "--generator-model <id>",
       "OpenRouter model that writes the tasks",
       DEFAULT_GENERATOR_MODEL,
+    )
+    .option(
+      "--classifier-model <id>",
+      "OpenRouter model that classifies failures",
+      DEFAULT_CLASSIFIER_MODEL,
     )
     .option(
       "--max-pages <n>",
@@ -137,7 +148,9 @@ export function registerCheck(program: Command, ctx: CliContext): void {
           models,
           repeats,
           judge,
+          analyze: options.analyze !== false,
           generatorModel: options.generatorModel ?? DEFAULT_GENERATOR_MODEL,
+          classifierModel: options.classifierModel ?? DEFAULT_CLASSIFIER_MODEL,
           count,
           maxPages,
           concurrency,
@@ -147,6 +160,15 @@ export function registerCheck(program: Command, ctx: CliContext): void {
         uninstall();
       }
       io.stdout(formatCheckSummary(outcome.check, outcome.dir, color));
+      if (outcome.analysis !== undefined) {
+        io.stdout(
+          formatAnalysis(outcome.analysis.analysis, {
+            path: outcome.analysis.path,
+            color,
+            limit: 3,
+          }),
+        );
+      }
       ctx.exitCode = checkExitCode(outcome.check, minPassRate);
     });
 }
@@ -169,7 +191,10 @@ export function parseModels(value: string): Model[] {
 function printCheckEvent(event: CheckSessionEvent, ctx: CliContext, color: boolean): void {
   if (event.type === "generation") printGenerationEvent(event.event, ctx, color);
   else if (event.type === "run") printRunEvent(event.event, ctx, color);
-  else {
+  else if (event.type === "analysis") printAnalysisEvent(event.event, ctx, color);
+  else if (event.type === "analyzing") {
+    ctx.io.stderr(`\nAnalyzing failures · classifier up to $${event.analysisUsd.toFixed(2)}\n`);
+  } else {
     const judge = event.judgeUsd > 0 ? ` · judge up to $${event.judgeUsd.toFixed(2)}` : "";
     ctx.io.stderr(
       `\nRunning agents: ${event.tasks} ${event.tasks === 1 ? "task" : "tasks"}, ` +
@@ -236,7 +261,8 @@ export function formatCheckSummary(check: CheckSession, dir: string, color: bool
   lines.push(
     `Cost $${c.total.toFixed(4)} of $${check.budgetUsd} · tasks $${c.generation.toFixed(4)} · ` +
       `agents $${c.agents.toFixed(4)}` +
-      (check.judge ? ` · judge $${c.judge.toFixed(4)}` : ""),
+      (check.judge ? ` · judge $${c.judge.toFixed(4)}` : "") +
+      (c.analysis === undefined ? "" : ` · analysis $${c.analysis.toFixed(4)}`),
   );
   if (check.tasksAccepted > 0) {
     lines.push(

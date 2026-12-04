@@ -1,10 +1,10 @@
 import type {
   FindingCategory,
   HttpExchange,
+  RunSummary,
   TaskManifest,
   TrajectoryStep,
 } from "@shakedown-dev/schemas";
-import type { RunSummary } from "./summary.js";
 
 // Rules first (ADR 0038): failures code can explain with certainty, so no
 // model is asked. Each rule is narrow on purpose. A run no rule claims goes

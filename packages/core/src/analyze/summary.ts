@@ -1,8 +1,15 @@
 import {
+  type CheckKind,
   type CheckSpec,
+  type EventKind,
+  type FailedCheck,
+  type FailureRule,
+  type FailureStep,
   type HttpExchange,
   type RunMeta,
+  type RunSummary,
   ShakedownError,
+  type SummaryEvent,
   type TaskManifest,
   type TrajectoryStep,
   type Verdict,
@@ -35,112 +42,9 @@ export const SUMMARY_LIMITS = {
   skewMs: 250,
 } as const;
 
-export type CheckKind = "outcome" | "process";
-
 /** Outcome checks look at the result; process checks look at how it was reached. */
 export function checkKind(type: CheckSpec["type"]): CheckKind {
   return type === "httpRequestMade" || type === "noHttpErrorsFrom" ? "process" : "outcome";
-}
-
-export interface FailedCheck {
-  checkId: string;
-  type: CheckSpec["type"];
-  kind: CheckKind;
-  status: "fail" | "error";
-  evidence: string;
-}
-
-export type EventKind =
-  | "docs_read"
-  | "request_failed"
-  | "request_blocked"
-  | "command_failed"
-  | "tool_error"
-  | "file_edit"
-  | "agent_error"
-  | "first_hit"
-  | "finished";
-
-export interface SummaryEvent {
-  /** The trajectory step it happened at (`S<step>`). */
-  step: number;
-  kind: EventKind;
-  text: string;
-}
-
-/**
- * How the failure step was chosen, most specific first:
- * - `agent_error`: the agent reported an error.
- * - `ran_out`: time or steps ran out; the first trouble after the last edit.
- * - `wrong_request`: an HTTP check failed and the agent did call that host;
- *   its last request there, the closest it came.
- * - `missing_request`: an HTTP check failed and the agent never called that host.
- * - `bad_output`: an outcome check failed; the agent's last failed run of
- *   its program, else its last edit of the file the check looks at.
- * - `process_only`: only `noHttpErrorsFrom` failed; its first failed request.
- * - `unlocated`: no rule applied (e.g. only the judge objected); the last step.
- */
-export type FailureRule =
-  | "agent_error"
-  | "ran_out"
-  | "wrong_request"
-  | "missing_request"
-  | "bad_output"
-  | "process_only"
-  | "unlocated";
-
-export interface FailureStep {
-  step: number;
-  rule: FailureRule;
-  why: string;
-  /** The first failed request, failed command or tool error, if there was one. */
-  firstTrouble?: number;
-  /** `[S<n>] …` for the steps around `step`. */
-  context: string[];
-}
-
-export interface RunSummary {
-  runId: string;
-  taskId: string;
-  /** `provider/id`. */
-  model: string;
-  repeatIndex: number;
-  status: Verdict["status"];
-  exitReason?: RunMeta["exitReason"];
-  durationMs?: number;
-  costUsd: number;
-  counts: {
-    steps: number;
-    toolCalls: number;
-    shellCommands: number;
-    failedCommands: number;
-    toolErrors: number;
-    fileEdits: number;
-  };
-  checks: {
-    total: number;
-    failed: FailedCheck[];
-    /** Checks failed, and every one of them was a process check. */
-    onlyProcessFailed: boolean;
-  };
-  /** The product's traffic: everything but the agent's own model calls. */
-  http: {
-    requests: number;
-    failed: number;
-    blocked: number;
-    /**
-     * Failed or blocked requests before the first one an `httpRequestMade`
-     * check accepts: how much guessing it took to find the right call. Null
-     * when the task has no such check or no request satisfied one.
-     */
-    failedBeforeFirstHit: number | null;
-  };
-  docs: { pagesRead: number; llmsTxt: boolean; openApi: boolean };
-  events: SummaryEvent[];
-  /** Events left out of the middle to stay within the cap. */
-  omittedEvents: number;
-  /** For `fail` and `incomplete` runs. */
-  failure?: FailureStep;
 }
 
 export interface SummarizeInput {

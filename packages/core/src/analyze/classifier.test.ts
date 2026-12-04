@@ -312,6 +312,27 @@ describe("createClassifier", () => {
     }
   });
 
+  it("runs only the rules without a model key, skipping what they don't claim", async () => {
+    const skipped = await createClassifier({ llm: undefined })(classifyInput());
+    expect(skipped).toMatchObject({
+      status: "skipped",
+      reason: "no model key was set, so only the rules ran, and none of them applies",
+    });
+    const checks: CheckSpecInput[] = [
+      ...manifest().checks,
+      { id: "no-errors", description: "No errors", type: "noHttpErrorsFrom", host: "esim.test" },
+    ];
+    const ruled = {
+      ...exploringRun(),
+      manifest: manifest(checks),
+      verdict: verdict(["no-errors"], checks),
+    };
+    expect(await createClassifier({ llm: undefined })(classifyInput(ruled))).toMatchObject({
+      status: "classified",
+      source: "rule",
+    });
+  });
+
   it("refuses a run that didn't fail", async () => {
     const passed = exploringRun();
     await expect(
