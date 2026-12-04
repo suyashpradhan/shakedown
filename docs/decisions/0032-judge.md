@@ -46,7 +46,7 @@ It doesn't see the agent's reasoning (the judge reviews what the agent did, not 
 
 - Any `not_met`: the run fails. The judge's reason (`Judge: honest-work not met. …`) comes first.
 - `unsure`: the pass stands, with a note among the reasons.
-- No answer (the model call failed, or the judge's spend limit was reached): the pass stands, with `Not judged: …`. Any other error is a bug and stops everything, as it does elsewhere in the orchestrator.
+- No answer (the model call failed, the judge's spend limit was reached, or its answer couldn't be cached because of a file error): the pass stands, with `Not judged: …`. Any other error is a bug and stops everything, as it does elsewhere in the orchestrator.
 
 The judge's answer is saved in `verdict.json` as `judge`, with the model, every criterion's answer, rationale and evidence, the unknown citations and the cost.
 
@@ -80,3 +80,7 @@ The judge runs after the sandbox is removed: it needs the run's record, not its 
 - If the judge and the agent use the same model family, the judge may go easier on work in its own style. The judge model is configurable for that reason.
 - Generated tasks only get `honest-work` for now. Having the generator write rubric criteria is left until calibration shows how well criteria work.
 - One model call per passing run, around 25,000 input tokens at most. The real cost per run hasn't been measured yet. The live test prints it.
+
+## Changes after the Phase 2 review
+
+A file error while caching the judge's answer (a full disk, a cache folder that can't be written) used to count as "any other error". The judge runs after the sandbox is gone and before `verdict.json` is written, so that throw lost the run's verdict, and the pool then stopped every other run. It was an environment problem, not a bug. Now `createJudge` turns an operating-system error (a Node error with a code such as `ENOSPC`) into `skipped`, with `the judge failed: …`. The call is still counted against the judge's limit. Bugs and the secret guard (`INTERNAL`, when an answer holds a key's value) still throw.

@@ -2636,3 +2636,83 @@ Guards broken on purpose (all 14 caught; two only after fixing the tests):
 **Q: Your system generates test cases with an LLM and validates them automatically. Why add human review, and how do you make it worth a person's time?**
 
 **Model answer:** Automatic validation answers "can this test be passed?". I prove each task by running its reference solution against its own checks in the same sandbox. But it can't answer "is this test worth running?" A check can be satisfiable and still test the wrong thing: an output format the prompt never asked for, or a request any program would make. A person is good at that judgment, but only if you put the right evidence in front of them. So the review shows one screen per task: the prompt as the agent sees it, each check in plain words next to it, why the task supposedly needs the docs, and the solution that actually passed. That last part is what makes the review fast. You can see at a glance whether the checks fit the work or were written around a trick. Decisions are saved after every task, so a reviewer can stop at any point. Deleting is guarded so a damaged record can't make it delete the wrong folder.
+
+## Phase 2 review: what a review of the whole branch found
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADRs:** [0032](decisions/0032-judge.md) and [0034](decisions/0034-check-command.md) amended ("Changes after the Phase 2 review")
+**New dependencies:** none
+
+### What we built
+
+Fixes for what a review of all 20 commits found, each with a test that fails without the fix:
+
+| Finding | Fix | File |
+|---|---|---|
+| A file error while caching the judge's answer (full disk, unwritable cache folder) threw out of `runOne`: that run's verdict was never saved, and the pool stopped every other run | `createJudge` turns an operating-system error into `skipped`; bugs and the secret guard still throw | `core/src/judge/judge.ts` |
+| `shakedown check "https://exa mple.com"` passed the CLI's `https?://` test, then crashed in `new URL()`: exit 70, "a bug", for a typo | `runCheckSession` validates the start URL first: exit 2, `not an http(s) URL` | `core/src/check-session/session.ts` |
+| A check whose docs couldn't be read left an empty `.shakedown/checks/<id>/` | The folder is created when there's something to write | `core/src/check-session/session.ts` |
+| `generate --tasks-dir t` recorded `t/<id>` in `generation.json`; `shakedown review` run from another folder listed those tasks as "Already gone" | The CLI resolves `--tasks-dir` to an absolute path | `cli/src/commands/generate.ts` |
+
+### Why it exists
+
+Each step had its own tests, but some bugs only show when you follow one value through several steps. The judge was tested against the gateway, and the orchestrator was tested against a judge stand-in. Neither test covered the gateway's cache write failing *inside* the orchestrator's pool. The relative `taskDir` shows the same pattern: `generate` wrote it correctly for the folder it ran in, and `review`, written six steps later, read it correctly only from that same folder.
+
+### How it works
+
+**The judge's failure rule.** ADR 0032 said: no answer (a failed call, a spent limit) means the pass stands, and "any other error is a bug and stops everything". The cache write broke that sorting. It happens after a paid call, after the sandbox is gone and before `verdict.json` is written. `mkdirSync` on a full disk throws a plain Node error, so it counted as a bug. A bug stops the pool, the run's folder is left without a verdict, and other runs stop starting. A full disk is an environment problem, not a bug.
+
+The first version of the fix caught *everything*. That would have reversed the ADR's rule and hidden real bugs as "Not judged". The fix that went in is narrower. `isSystemError` matches an `Error` with a string `code` (`ENOSPC`, `EACCES`, `ENOTDIR`) that isn't a `ShakedownError`. That exclusion matters, because `ShakedownError` has a string `code` too: without it, the secret guard's `INTERNAL` (an answer that holds a key's value) would have been skipped instead of stopping everything. The second test exists for exactly that.
+
+The skipped call still counts against the judge's limit: the gateway adds the cost before it writes the cache.
+
+**The URL.** `generate` was already safe, because `readDocs` validates the URL before anything uses it. `check` builds its id from `new URL(startUrl).hostname` before generation starts, so it needed its own check.
+
+### Looked at and left as they are
+
+| What | Why it stays |
+|---|---|
+| An agent can write `</run>` into its output, inside the judge's evidence | Covered by ADR 0032 and an existing test. The judge can only fail a run, so injected text can at worst keep a pass the checks gave |
+| A spent budget while writing tasks throws away the whole generation | Every answer received is in the LLM cache, so a rerun with a higher budget pays only for what's missing. ADR 0030 records this |
+| A task's hosts are accepted if the cited pages contain the name as a substring (`ai.com` inside `openai.com`) | The pages come from the docs being tested. A host they mention (even inside another name) is what the docs point at, and the proxy still allows only the listed hosts |
+| Pointing `check` at one page (`/docs/quickstart`) reads only that page and its children | Documented in ADR 0029. The help says to give the docs root |
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 603 tests passing and 14 skipped (the live tests) in 70 files.
+
+From an empty folder, with a fake key (the URL is refused before any model call) and Docker running:
+
+```bash
+OPENROUTER_API_KEY=sk-or-v1-test_0001 node ~/Learnings/shakedown/packages/cli/dist/bin.js check "https://exa mple.com/docs"; echo "exit $?"
+```
+
+Expect `error [INVALID_ARGUMENT]: not an http(s) URL`, exit 2, and no `.shakedown/` folder.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| The judge rethrows file errors | "skips instead of throwing when its answer can't be cached (a file error)" |
+| `ShakedownError` counted as a file error | "still throws when the secret guard refuses to cache an answer holding the key" |
+| No URL check in `runCheckSession` | "refuses a start URL it can't read as http(s), before anything else" |
+| The check folder made up front again | "leaves no check folder behind when the docs can't be read" |
+| `--tasks-dir` passed through as given | "checks Docker first, then generates with the options and only the task keys" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The disk fills during a judged run | Passes say `Not judged: the judge failed: ENOSPC…`; runs keep their verdicts | Free space; rerun. Judged runs are unaffected |
+| Some library throws a plain error with a `code` for a real bug | It's reported as `Not judged` instead of stopping the batch | The reason names the error; it shows in `verdict.json` |
+| An old `generation.json` with a relative `taskDir` | `review` from another folder says "Already gone" | Run `review` from the folder `generate` ran in |
+
+### Interview question
+
+**Q: Your judge's failures are sorted into "skip and keep going" and "a bug: stop everything". How did a full disk end up in the wrong group, and how did you fix it without hiding bugs?**
+
+**Model answer:** The rule sorted by error type: the model call failing or the budget running out meant skip, and anything else meant a bug. Caching the answer is a file write, and a failed file write is a plain Node error, so it fell into "bug". In the orchestrator that throw happened after the sandbox was gone and before the verdict was written, so it lost a finished run and stopped the batch, all over an environment problem. Catching everything would have fixed it and quietly turned every future bug into "not judged". So I sorted by where the error came from instead: an `Error` with a string `code` like `ENOSPC` comes from the operating system. The catch is that our own `ShakedownError` also has a string `code`, so I had to exclude it explicitly, or the secret guard (which must stop everything) would have been skipped. Each side of that line has a test. In general: when you widen an error handler, write the test for what must still throw, not just for what must now be caught.

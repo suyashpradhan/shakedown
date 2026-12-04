@@ -65,3 +65,8 @@ The agents' share is enforced the way `run` enforces any budget: between runs, s
 - "Docs pages read" depends on the agent fetching pages through the proxy. An agent with docs built into its tools, or a search API on another host, would read docs this count misses. It's a lower bound, and the summary says so in its wording ("may have known").
 - A docs site whose API lives at the same host and under the docs path would count API calls as pages. Rare, and visible in the run's `http.jsonl`.
 - `check.json` is a first version of the spec's Report. Phase 3 adds findings, fixes and the score; Phase 5 bundles it for sharing.
+
+## Changes after the Phase 2 review
+
+- `runCheckSession` checks the start URL first. `https://exa mple.com` passed the CLI's `https?://` test and then crashed in `new URL()`, exiting 70 ("a bug") for a typo. It now exits 2 with `not an http(s) URL`.
+- The check's folder is created only when `check.json` (or a task) is written, so a check whose docs can't be read leaves no empty `.shakedown/checks/<checkId>/` behind.
