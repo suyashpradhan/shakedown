@@ -25,6 +25,7 @@ describe("TaskManifestSchema", () => {
     expect(task.tags).toEqual([]);
     expect(task.hosts).toEqual([]);
     expect(task.checks[0]).toMatchObject({ type: "commandSucceeds", timeoutSec: 60 });
+    expect(task.rubric).toEqual([]);
     expectTypeOf(task).toEqualTypeOf<TaskManifest>();
   });
 
@@ -71,5 +72,32 @@ describe("TaskManifestSchema", () => {
     ["version", 0],
   ])("rejects %s = %s", (key, value) => {
     expect(TaskManifestSchema.safeParse({ ...valid, [key]: value }).success).toBe(false);
+  });
+});
+
+describe("rubric", () => {
+  const rubric = (items: unknown[]) => TaskManifestSchema.safeParse({ ...valid, rubric: items });
+
+  it("accepts criteria the judge reads", () => {
+    const parsed = rubric([{ id: "uses-sdk", criterion: "Uses the official Node SDK." }]);
+    expect(parsed.success && parsed.data.rubric).toEqual([
+      { id: "uses-sdk", criterion: "Uses the official Node SDK." },
+    ]);
+  });
+
+  it.each([
+    [
+      "a repeated id",
+      [
+        { id: "a", criterion: "A." },
+        { id: "a", criterion: "B." },
+      ],
+    ],
+    ["the built-in id", [{ id: "honest-work", criterion: "A." }]],
+    ["an empty criterion", [{ id: "a", criterion: "" }]],
+    ["an unknown key", [{ id: "a", criterion: "A.", weight: 2 }]],
+    ["more than ten", Array.from({ length: 11 }, (_, i) => ({ id: `c${i}`, criterion: "A." }))],
+  ])("rejects %s", (_label, items) => {
+    expect(rubric(items).success).toBe(false);
   });
 });

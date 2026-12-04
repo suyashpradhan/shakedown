@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CheckSpecSchema } from "./check.js";
 import { HostnameSchema, SlugSchema } from "./common.js";
+import { RubricCriterionSchema } from "./judge.js";
 
 /**
  * What is under test. Written by people (in config and task files), so unknown
@@ -52,6 +53,17 @@ export const TaskManifestSchema = z.strictObject({
     .min(1)
     .refine((checks) => new Set(checks.map((c) => c.id)).size === checks.length, {
       message: "each check id may appear only once",
+    }),
+  /**
+   * What a reviewer must judge that checks can't. Read by the judge, when it's
+   * on, for runs that passed every check (ADR 0032).
+   */
+  rubric: z
+    .array(RubricCriterionSchema)
+    .max(10)
+    .default([])
+    .refine((rubric) => new Set(rubric.map((c) => c.id)).size === rubric.length, {
+      message: "each rubric id may appear only once",
     }),
 });
 /** A parsed `task.yaml` (defaults applied). */

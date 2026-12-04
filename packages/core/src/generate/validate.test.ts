@@ -58,6 +58,7 @@ describe("validateTask", () => {
           status: 200,
         },
       ],
+      rubric: [],
     });
     expect(result.task.prompt.endsWith("\n")).toBe(true);
     expect(result.task.solution.files).toHaveLength(1);

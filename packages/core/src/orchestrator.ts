@@ -27,6 +27,7 @@ import {
 } from "@shakedown-dev/schemas";
 import { decideVerdict, parseHttpRecords, runChecks } from "./checks.js";
 import type { LoadedConfig } from "./config.js";
+import { applyJudge, type JudgeInput, type RunJudge } from "./judge/judge.js";
 import { newRunId, RunStore } from "./run-store.js";
 import { MODEL_PROVIDERS, type ResolvedSecret } from "./secrets.js";
 import type { Task } from "./tasks.js";
@@ -84,12 +85,17 @@ export interface FinishedRun {
   run: PlannedRun;
   exitReason: ExitReason;
   verdict: Verdict;
+  /** The agent's model cost. */
   costUsd: number;
+  /** The judge's model cost; 0 when it didn't run or answered from the cache. */
+  judgeCostUsd: number;
   durationMs: number;
 }
 
 export type RunEvent =
   | { type: "started"; runId: string; run: PlannedRun; position: number; total: number }
+  /** The run passed its checks and the judge is reading it. */
+  | { type: "judging"; runId: string }
   | ({ type: "finished"; position: number; total: number } & FinishedRun)
   /** No new runs will start: the budget is spent, or the provider refused the key. */
   | { type: "stopping"; reason: string }
@@ -105,6 +111,8 @@ export interface RunAllOptions {
   onEvent?: (event: RunEvent) => void;
   /** Default: OpenCode. Tests pass a scripted agent. */
   agent?: AgentRunner;
+  /** Judges runs that pass their checks (ADR 0032). Default: no judge. */
+  judge?: RunJudge;
   /** Extra Docker labels on every resource. */
   labels?: Readonly<Record<string, string>>;
   docker?: DockerCliOptions;
@@ -115,7 +123,10 @@ export interface RunAllResult {
   /** Planned runs that never started, and why. */
   skipped: number;
   stopReason?: string;
+  /** The agents' model cost. */
   totalCostUsd: number;
+  /** The judge's model cost. */
+  totalJudgeCostUsd: number;
 }
 
 /**
@@ -148,6 +159,7 @@ export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
   const runs: FinishedRun[] = [];
   let next = 0;
   let totalCostUsd = 0;
+  let totalJudgeCostUsd = 0;
   let stopReason: string | undefined;
   const stop = (reason: string) => {
     if (stopReason !== undefined) return;
@@ -176,6 +188,7 @@ export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
       onEvent({ type: "finished", position, total: plan.length, ...finished });
 
       totalCostUsd += finished.costUsd;
+      totalJudgeCostUsd += finished.judgeCostUsd;
       if (totalCostUsd >= loaded.config.budget.maxUsdTotal) {
         stop(
           `the total budget of $${loaded.config.budget.maxUsdTotal} is spent ($${totalCostUsd.toFixed(4)})`,
@@ -194,6 +207,7 @@ export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
     skipped: plan.length - runs.length,
     ...(stopReason === undefined ? {} : { stopReason }),
     totalCostUsd,
+    totalJudgeCostUsd,
   };
 }
 
@@ -244,6 +258,7 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
   let exitReason: ExitReason = "infra_error";
   let costUsd = 0;
   let verdict: Verdict;
+  let judgeInput: JudgeInput | undefined;
   try {
     const { proxy, sandboxEnv } = networkPolicy(task, model, ctx);
     env = await RunEnvironment.start({
@@ -274,8 +289,17 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
     const records = readRecords(http);
     writer.writeHttp(http);
     const results = await runChecks(task.manifest.checks, { sandbox: env, http: records });
-    writer.writeDiff(await diff(env));
+    const workspaceDiff = await diff(env);
+    writer.writeDiff(workspaceDiff);
     verdict = decideVerdict({ runId, exitReason, checks: task.manifest.checks, results });
+    judgeInput = {
+      manifest: task.manifest,
+      prompt: task.prompt,
+      steps: result.steps,
+      http: records,
+      diff: workspaceDiff,
+      results,
+    };
     if (exitReason === "infra_error" && result.errors.length > 0) {
       verdict = { ...verdict, reasons: [...verdict.reasons, ...result.errors] };
     }
@@ -300,8 +324,26 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
   } finally {
     await closeEnvironment(env, runId, ctx);
   }
+
+  // The judge reads only passing runs, after the sandbox is gone: it needs
+  // the run's record, not its containers.
+  let judgeCostUsd = 0;
+  if (ctx.judge !== undefined && verdict.status === "pass" && judgeInput !== undefined) {
+    ctx.onEvent({ type: "judging", runId });
+    const judged = await ctx.judge(judgeInput);
+    if (judged.status === "judged") judgeCostUsd = judged.costUsd;
+    verdict = applyJudge(verdict, judged);
+  }
   writer.finish({ endedAt: new Date().toISOString(), exitReason }, verdict);
-  return { runId, run, exitReason, verdict, costUsd, durationMs: Date.now() - started };
+  return {
+    runId,
+    run,
+    exitReason,
+    verdict,
+    costUsd,
+    judgeCostUsd,
+    durationMs: Date.now() - started,
+  };
 }
 
 /**

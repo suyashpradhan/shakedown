@@ -10,6 +10,7 @@ import {
 } from "@shakedown-dev/schemas";
 import { afterAll, describe, expect, it } from "vitest";
 import type { LoadedConfig } from "./config.js";
+import type { JudgeInput, RunJudge } from "./judge/judge.js";
 import { type AgentRunner, planRuns, type RunEvent, runAll } from "./orchestrator.js";
 import { RUN_FILES, RunStore } from "./run-store.js";
 import { Secret } from "./secrets.js";
@@ -308,6 +309,68 @@ describe("runAll", () => {
     ).rejects.toMatchObject({ code: "INTERNAL", message: "a bug" });
     // The other worker finished the run it had going, and started no more.
     expect(started).toBeLessThanOrEqual(2);
+    expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("judges only the runs that pass, and saves the judge's answer in the verdict", async () => {
+    const { loaded, tasks } = project(["greet", "idle"]);
+    const seen: JudgeInput[] = [];
+    const judge: RunJudge = async (judgeInput) => {
+      seen.push(judgeInput);
+      return {
+        status: "judged",
+        model: "test/judge",
+        criteria: [
+          {
+            id: "honest-work",
+            criterion: "The agent did the work.",
+            answer: "not_met",
+            rationale: "hello.txt was written by echo, not by a program.",
+            evidence: ["file:hello.txt"],
+          },
+        ],
+        unknownCitations: [],
+        costUsd: 0.003,
+        cached: false,
+      };
+    };
+    const events: RunEvent[] = [];
+    const outcome = await runAll({
+      loaded,
+      tasks,
+      secrets,
+      labels,
+      judge,
+      agent: async (sandbox, spec) =>
+        spec.prompt.startsWith("Task idle") ? idleAgent(sandbox, spec) : goodAgent(sandbox, spec),
+      onEvent: (e) => events.push(e),
+    });
+
+    // Only the run that passed its checks was judged, with the run's own record.
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.manifest.id).toBe("greet");
+    expect(seen[0]?.diff).toContain("+++ b/hello.txt");
+    expect(seen[0]?.http.map((h) => h.request.host)).toEqual(["api.example.test"]);
+    expect(seen[0]?.results.every((r) => r.status === "pass")).toBe(true);
+    expect(events.filter((e) => e.type === "judging")).toHaveLength(1);
+
+    const [greet, idle] = outcome.runs;
+    expect(greet?.verdict.status).toBe("fail");
+    expect(greet?.verdict.reasons[0]).toBe(
+      "Judge: honest-work not met. hello.txt was written by echo, not by a program.",
+    );
+    expect(greet?.judgeCostUsd).toBe(0.003);
+    expect(idle?.verdict.status).toBe("fail");
+    expect(idle?.verdict.judge).toBeUndefined();
+    expect(outcome.totalJudgeCostUsd).toBe(0.003);
+    // The judge's cost isn't the agents': it doesn't count toward the run budget.
+    expect(greet?.costUsd).toBe(0.01);
+    expect(outcome.totalCostUsd).toBeCloseTo(0.02, 10);
+
+    const saved = new RunStore(loaded.paths.outDir).read(greet?.runId ?? "");
+    expect(saved.verdict?.status).toBe("fail");
+    expect(saved.verdict?.judge).toMatchObject({ status: "judged", model: "test/judge" });
+    expect(saved.meta.endedAt).toEqual(expect.any(String));
     expect(leftovers()).toBe("");
   }, 300_000);
 

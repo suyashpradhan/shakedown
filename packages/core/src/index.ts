@@ -77,6 +77,24 @@ export {
 } from "./generate/prove.js";
 export type { SolutionFile, ValidTask } from "./generate/validate.js";
 export {
+  buildEvidence,
+  EVIDENCE_LIMITS,
+  type Evidence,
+  type EvidenceInput,
+} from "./judge/evidence.js";
+export {
+  applyJudge,
+  createJudge,
+  criteriaFor,
+  interpretAnswer,
+  JUDGE_SYSTEM,
+  type JudgeInput,
+  type JudgeWire,
+  JudgeWireSchema,
+  judgePrompt,
+  type RunJudge,
+} from "./judge/judge.js";
+export {
   LLM_CACHE_VERSION,
   LlmGateway,
   type LlmGatewayOptions,

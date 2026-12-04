@@ -5,6 +5,7 @@ import {
   type RunAllOptions,
   type RunAllResult,
   SCHEMA_VERSION,
+  Secret,
   ShakedownConfigSchema,
   ShakedownError,
   type Task,
@@ -32,6 +33,7 @@ const task = (id: string): Task => ({
     hosts: [],
     docsPages: [],
     checks: [{ id: "c", description: "C.", type: "fileExists", path: "a.txt" }],
+    rubric: [],
   },
 });
 
@@ -48,6 +50,7 @@ function finished(status: VerdictStatus, reasons: string[] = [], costUsd = 0.012
     exitReason: status === "error" ? "infra_error" : "completed",
     verdict: { schemaVersion: SCHEMA_VERSION, runId, status, reasons, checks: [] },
     costUsd,
+    judgeCostUsd: 0,
     durationMs: 41_234,
   };
 }
@@ -56,6 +59,7 @@ const outcome = (runs: FinishedRun[], extra: Partial<RunAllResult> = {}): RunAll
   runs,
   skipped: 0,
   totalCostUsd: runs.reduce((sum, r) => sum + r.costUsd, 0),
+  totalJudgeCostUsd: runs.reduce((sum, r) => sum + r.judgeCostUsd, 0),
   ...extra,
 });
 
@@ -103,6 +107,22 @@ describe("formatSummary", () => {
     );
     expect(text).toContain("1 run: 1 pass · pass rate 100%");
     expect(text).toContain("3 not started: the total budget of $1 is spent");
+  });
+
+  it("adds the judge's cost when the judge read any run", () => {
+    const plain = formatSummary(outcome([finished("pass")]), ".shakedown", false);
+    expect(plain).not.toContain("judge");
+    const run = finished("pass");
+    const judgedRun: FinishedRun = {
+      ...run,
+      judgeCostUsd: 0.004,
+      verdict: {
+        ...run.verdict,
+        judge: { status: "skipped", model: "m", reason: "the call failed" },
+      },
+    };
+    const text = formatSummary(outcome([judgedRun]), ".shakedown", false);
+    expect(text).toContain("pass rate 100% · $0.0123 · judge $0.0040");
   });
 });
 
@@ -152,7 +172,15 @@ describe("shakedown run", () => {
     hash: "c".repeat(64),
   };
 
-  function harness(runAll: CliDeps["runAll"]) {
+  const KEY = [
+    { secret: new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001"), hosts: ["openrouter.ai"] },
+  ];
+
+  function harness(
+    runAll: CliDeps["runAll"],
+    config: Record<string, unknown> = {},
+    secrets: ReturnType<CliDeps["resolveSecrets"]> = [],
+  ) {
     let out = "";
     let err = "";
     const calls: { runAll: RunAllOptions[]; loadTask: string[]; signal: string[] } = {
@@ -162,14 +190,20 @@ describe("shakedown run", () => {
     };
     const deps: CliDeps = {
       ...defaultDeps,
-      loadConfig: async () => structuredClone(loaded),
+      loadConfig: async () => ({
+        ...structuredClone(loaded),
+        config: ShakedownConfigSchema.parse({
+          models: [{ provider: "openrouter", id: "m/one" }],
+          ...config,
+        }),
+      }),
       loadTasks: () => [task("a"), task("b")],
       loadTask: (dir) => {
         calls.loadTask.push(dir);
         return task("only");
       },
       readEnvFile: () => ({}),
-      resolveSecrets: () => [],
+      resolveSecrets: () => secrets,
       installSignalCleanup: () => {
         calls.signal.push("installed");
         return () => calls.signal.push("uninstalled");
@@ -281,6 +315,44 @@ describe("shakedown run", () => {
     expect(code).toBe(ExitCode.EnvironmentError);
     expect(h.err()).toContain("cannot reach the Docker engine");
     expect(h.calls.signal).toEqual(["installed", "uninstalled"]);
+  });
+
+  it("judges only when the config turns the judge on, and not with --no-judge", async () => {
+    const off = harness(async () => outcome([finished("pass")]), {}, KEY);
+    await run(["node", "shakedown", "run"], off.io, off.deps);
+    expect(off.calls.runAll[0]?.judge).toBeUndefined();
+
+    const on = harness(async () => outcome([finished("pass")]), { judge: {} }, KEY);
+    await run(["node", "shakedown", "run"], on.io, on.deps);
+    expect(on.calls.runAll[0]?.judge).toBeTypeOf("function");
+
+    const skipped = harness(async () => outcome([finished("pass")]), { judge: {} }, KEY);
+    await run(["node", "shakedown", "run", "--no-judge"], skipped.io, skipped.deps);
+    expect(skipped.calls.runAll[0]?.judge).toBeUndefined();
+  });
+
+  it("refuses to start when the judge is on and the model key isn't set", async () => {
+    const h = harness(async () => outcome([finished("pass")]), { judge: {} }, []);
+    const code = await run(["node", "shakedown", "run"], h.io, h.deps);
+    expect(code).toBe(ExitCode.EnvironmentError);
+    expect(h.err()).toContain("not set: OPENROUTER_API_KEY");
+    expect(h.err()).toContain("--no-judge");
+    expect(h.calls.runAll).toEqual([]);
+    expect(h.calls.signal).toEqual([]);
+  });
+
+  it("says on stderr when it's judging a run", async () => {
+    const h = harness(
+      async (options) => {
+        options.onEvent?.({ type: "judging", runId: "r1" });
+        return outcome([finished("pass")]);
+      },
+      { judge: {} },
+      KEY,
+    );
+    await run(["node", "shakedown", "run"], h.io, h.deps);
+    expect(h.err()).toContain("  judging r1\n");
+    expect(h.out()).not.toContain("judging");
   });
 
   it("is listed in --help", async () => {
