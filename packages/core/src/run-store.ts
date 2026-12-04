@@ -1,17 +1,5 @@
 import { randomBytes } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-  writeSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   type HttpExchange,
@@ -25,6 +13,7 @@ import {
   type Verdict,
   VerdictSchema,
 } from "@shakedown-dev/schemas";
+import { writeAtomic } from "./atomic-write.js";
 import { parseHttpRecords } from "./checks.js";
 import type { Secret } from "./secrets.js";
 
@@ -255,26 +244,6 @@ export class RunWriter {
     }
     writeAtomic(join(this.dir, file), text);
   }
-}
-
-/**
- * Write to a temporary file in the same folder, flush it to disk, then rename
- * it over the target. A rename within a filesystem is atomic, so a reader (or
- * a crash) sees the old file or the new one, never half of one.
- */
-function writeAtomic(path: string, text: string): void {
-  const temporary = `${path}.${process.pid}-${randomBytes(4).toString("hex")}.tmp`;
-  const fd = openSync(temporary, "wx", 0o600);
-  try {
-    writeSync(fd, text);
-    fsyncSync(fd);
-  } catch (error) {
-    closeSync(fd);
-    rmSync(temporary, { force: true });
-    throw error;
-  }
-  closeSync(fd);
-  renameSync(temporary, path);
 }
 
 function json(value: unknown): string {
