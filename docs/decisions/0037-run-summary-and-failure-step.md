@@ -60,3 +60,10 @@ HTTP rules come before `bad_output` because a wrong request is upstream of wrong
 - `failedBeforeFirstHit` gives Phase 3 a measure that pass rate can't show: a docs fix can reduce guessing even when every run already passes.
 - The rules are heuristics, and they will misplace some runs. An example is a program that fails for a reason unrelated to the last file edit. Each failure step says which rule chose it and why, so a wrong one is easy to spot.
 - `checks.ts` now exports `matchesHttpCheck`, used by both the check and the summary, and `docs-reads.ts` exports `docsPageOf`, so a request counts as a docs read, a hit or a failure by the same rules everywhere.
+
+## Changes after the classifier's live test
+
+The placement rule let a call that had already finished claim a request. The classifier's live test (ADR 0038) had an agent fetch a URL, get a 404, then write a program that requested the same URL. That later request went to the old fetch, because it named the URL and had started less than 5 seconds before the shell step. The failure step pointed at the fetch instead of `node index.js`.
+
+Now a tool call whose result came back before the request, allowing the same 250 ms of skew, isn't considered. OpenCode records a result at the tool's end time, so the result marks when the call finished. Shell steps are recorded once, at their start, so they are always considered. If every call had finished, the latest one is still used. On the real esimadvice check none of the 225 requests moved; the fix only changes the case above.
+

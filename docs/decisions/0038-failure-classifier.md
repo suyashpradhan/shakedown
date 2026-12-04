@@ -48,7 +48,7 @@ A failed call, a spent budget or a file error comes back as `skipped` with the r
 
 ## Cost
 
-About **$0.02–0.05 per failed run that reaches the model, with Sonnet. This is an estimate, not a measurement.** A real esimadvice prompt was 11,517 characters plus a 2,324-character system prompt, with one docs page, which is roughly 3,500–4,000 input tokens. A run that shows six full pages approaches the 30,000-character cap, about 10,000 input tokens. Output is capped at 1,500 tokens. Every real failure so far was claimed by a rule, so the model path has not been run on a real failure. `classifier.live.test.ts` runs it on two made-up failures and prints what it spent; until that or a real check is measured, treat the figure as a guess. Runs that pass, and runs a rule claims, cost nothing.
+**Measured: $0.0067 per call** with Sonnet, from the live test (`classifier.live.test.ts`, 2026-12-04: $0.0134 for two calls). Those prompts are small: a short run and one short docs page. A real esimadvice prompt was 11,517 characters plus a 2,324-character system prompt (roughly 3,500–4,000 input tokens). A run showing six full pages approaches the 30,000-character docs cap (about 10,000 input tokens), and output is capped at 1,500 tokens. Cost grows with input, so expect real calls to cost several times the measured figure. The earlier estimate of $0.02–0.05 per call is a plausible ceiling but still unmeasured on real failures, because every real failure so far was claimed by a rule. Runs that pass, and runs a rule claims, cost nothing.
 
 ## Alternatives considered
 

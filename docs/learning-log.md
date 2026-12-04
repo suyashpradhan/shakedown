@@ -3070,3 +3070,55 @@ Guards broken on purpose (all 14 caught):
 **Q: Your system uses an LLM to decide why an agent failed. How do you keep its labels trustworthy?**
 
 **Model answer:** Three layers. First, code decides wherever it can be certain. A check that failed only because the agent explored, or a host no request ever reached, gets a label from a named rule, for free, and the model never sees it. I keep those rules narrow, because a wrong rule produces a confident wrong label. Second, the model gets the evidence it needs to decide, not just to sound sure. The hard call is "the docs didn't say it" versus "the agent didn't read it", so I show it the docs pages the task came from and the pages the agent read, each marked with whether it was read. Third, code checks the answer: every citation must point at a step or page it was actually shown, and an answer that cites nothing real is downgraded to low confidence. One more lesson came from breaking my own tests. My prompt-injection test passed even though nothing stopped an agent from writing a closing `</run>` tag. Fencing untrusted text with tags only works if the text can't contain those tags, so now it can't. What I haven't done yet is measure the labels against human ones. The judge has a calibration set; the classifier needs one before its labels drive anything automatically.
+
+## Fix: a finished call took credit for a later request
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0037](decisions/0037-run-summary-and-failure-step.md) (amended), [0038](decisions/0038-failure-classifier.md) (cost measured)
+**New dependencies:** none.
+
+### What we built
+
+`requestSteps` in `core/src/analyze/summary.ts` now skips tool calls that had already finished when a request was sent. There are two new tests in `summary.test.ts`. The live classifier test now also checks the failure step.
+
+### Why it exists
+
+You ran the classifier's live test. Both labels were right (`docs_gap`, `agent_limitation`, high confidence) and it cost $0.0134 for two calls. But `failureStep` came out as 5 and 4, when the failing request had come from `node index.js` (steps 8 and 7). The agent had fetched `/api/v1/prices` itself, got a 404, then wrote a program that requested the same URL. The 3.3 rule "among calls started in the last 5 seconds, the one naming the URL wins" gave the program's request to the old fetch.
+
+### How it works
+
+A tool call's result step is written at the tool's end time (`state.time.end` in the OpenCode adapter), so it marks when the call finished. A call whose result came back before the request, with the same 250 ms of skew, can't have made it, so it's left out. Shell steps are recorded only at their start, so they always stay in. If every call had finished, the latest one is still the best guess.
+
+On the real esimadvice check, none of the 225 requests moved. The fix only changes the case the live test found.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 681 tests passing and 15 skipped in 76 files. To re-run the live test (about $0.02):
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/analyze/classifier.live.test.ts)
+```
+
+Guards broken on purpose (both caught):
+
+| Break | Caught by |
+|---|---|
+| Finished calls still considered | "doesn't credit a finished call with its URL: the program re-requesting it made the request" |
+| No fallback when every call had finished | "puts a request after every call finished on the latest call" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| An adapter writes result steps at the call's start time | Every call looks finished at once; placement falls back to the latest call | Adapters must time results at the end; OpenCode does |
+| A tool keeps making requests after its result (a background job) | Those requests go to a later step | Rare for agent tools; shell is the usual way to start background work, and shell steps stay in |
+
+### Interview question
+
+**Q: Your unit tests passed and a live test passed. How did you still find a bug?**
+
+**Model answer:** I read the whole output, not just the green tick. The live test asserted the categories, and both were right, but the output also showed a failure step that didn't match the run I had built. I'd written the step numbers into the scenario myself, so I could see they were off. Reproducing it in isolation took one script: a URL fetched by a tool and then requested again by the agent's program got credited to the tool. The rule I'd written only asked "did this call start recently and name the URL?". The fix was to ask a question the data could already answer: had the call finished? Before shipping it, I compared all 225 real requests from an earlier check under the old and new rules, and none moved. That tells me the fix is narrow. Then I added the step numbers to the live test's assertions, so the same mistake fails loudly next time.
