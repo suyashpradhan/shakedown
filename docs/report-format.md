@@ -34,8 +34,8 @@ Everything lives under `.shakedown/` in the user's project. It's ignored by git 
       ├─ http.jsonl            # every request/response through the proxy (placeholder keys,
       │                        #   never real ones; large bodies truncated)
       ├─ workspace.diff        # git diff of the workspace against the task's fixtures
-      └─ verdict.json          # pass | fail | incomplete | error, with reasons and
-                               #   each check's result and evidence
+      └─ verdict.json          # pass | fail | incomplete | error, with reasons,
+                               #   each check's result and evidence, and the judge's answer
 ```
 
 The files are the source of truth. SQLite will only index them for fast listing and querying, so deleting `index.db` loses nothing. Phase 1 has no index: listing reads each run's files ([ADR 0023](decisions/0023-run-store.md)).
@@ -56,7 +56,7 @@ Each file maps to one schema in `@shakedown-dev/schemas`:
 | `generation.json` | `GenerationSchema` | One per `shakedown generate`. Each task idea is `accepted` (with `taskDir`) or `rejected` at `generate` (broke a rule) or `prove` (its solution failed in the sandbox), with `problems`, `runIds`, `repaired`, `docsPages` and `whyDocsNeeded`. `costUsd` is model spend |
 | `pages.json` | `PageMapSchema` | The docs as read ([ADR 0029](decisions/0029-docs-reader.md)) |
 | `solutions/<id>.json` | `ReferenceSolutionSchema` | `files` (`path`, `content`) and `commands`, run in order by a scripted agent |
-| `verdict.json` | `VerdictSchema` | `status` plus `reasons` and one `CheckResult` per check (`pass`, `fail` or `error`, with `evidence`). `error` means the check couldn't run, not that the agent failed it |
+| `verdict.json` | `VerdictSchema` | `status` plus `reasons` and one `CheckResult` per check (`pass`, `fail` or `error`, with `evidence`). `error` means the check couldn't run, not that the agent failed it. `judge` is present when the judge read the run (checks passed, judge on): `judged` with `model`, `criteria` (each `id`, `criterion`, `answer` `met`/`not_met`/`unsure`, `rationale`, `evidence` labels such as `S12`, `H3`, `file:index.js`), `unknownCitations`, `costUsd` and `cached`; or `skipped` with a `reason` ([ADR 0032](decisions/0032-judge.md)) |
 
 Task files are written by people, so their schemas (`TaskManifestSchema`, `CheckSpecSchema`) reject unknown keys: a typo fails loudly. The check types are `fileExists`, `fileContains`, `commandSucceeds`, `commandOutputMatches`, `httpRequestMade` and `noHttpErrorsFrom`. They are data, not code, so a generated task can't run code on the host. They run inside the sandbox; [ADR 0022](decisions/0022-checks-engine.md) gives each check's exact rules.
 

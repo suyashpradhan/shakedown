@@ -26,6 +26,7 @@ export default defineConfig({
 | `budget.maxUsdPerRun` | `2` | Meant to stop a run when its model cost reaches this (US dollars). **Not enforced yet**: cost is only read when a run ends ([ADR 0024](decisions/0024-orchestrator.md)). The timeout and the per-call output cap bound a run meanwhile |
 | `budget.maxUsdTotal` | `10` | No new runs start once total cost reaches this. Runs already going finish, so with `--concurrency` above 1 the total can go a little over |
 | `allowHosts` | `[]` | Extra hosts the sandbox may reach. The model provider and each task's target are allowed already |
+| `judge` | off | Turns on the judge for runs that pass their checks: `{ model, maxUsd }`. See [Judge](#judge) |
 | `secrets` | `[]` | Keys the product under test needs: `{ env, hosts }`. See below |
 
 Unknown fields are errors, so a typo such as `repeat: 3` fails instead of being ignored. Every problem is reported at once, with its path:
@@ -36,6 +37,24 @@ error [INVALID_CONFIG]: /path/to/shakedown.config.ts is invalid:
 ✖ Too small: expected array to have >=1 items
   → at models
 ```
+
+## Judge
+
+Checks decide every verdict. The judge adds what they can't see: whether a pass is genuine, and whether the work meets the task's [rubric](tasks.md#rubric). It reads only runs that passed every check, and can only turn a pass into a fail ([ADR 0032](decisions/0032-judge.md)).
+
+It's off unless the config has this section, because it makes one model call per passing run:
+
+```ts
+judge: {},                                                   // the defaults
+judge: { model: "anthropic/claude-sonnet-5.5", maxUsd: 2 },  // the same, spelled out
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `model` | `"anthropic/claude-sonnet-5.5"` | OpenRouter model id. It uses the agents' `OPENROUTER_API_KEY` |
+| `maxUsd` | `2` | The judge's own spend limit for one `shakedown run`, separate from `budget`. Once reached, later passes stand, marked "Not judged" |
+
+Answers are cached in `<outDir>/cache/llm/`, so judging the same evidence again costs nothing. `shakedown run --no-judge` turns the judge off for one run. Its accuracy hasn't been measured against hand-labelled runs yet; read its fails before trusting them.
 
 ## TypeScript support
 

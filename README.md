@@ -33,7 +33,7 @@ A *shakedown run* is a new ship's first test voyage, taken to find every problem
 |---|---|---|
 | 0. Scaffold | Monorepo, build, lint, tests, CI, `shakedown --help` | Done |
 | 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | Done |
-| 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | In progress: LLM gateway, docs reader, `shakedown generate` |
+| 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | In progress: LLM gateway, docs reader, `shakedown generate`, judge |
 | 3. Findings, fixes, verify | Root causes, patches, measured lift, Shakedown Score | |
 | 4. CLI + dashboard | Live terminal view, `--json`, local web dashboard | |
 | 5. Share | Redacted, shareable report links | |
@@ -69,7 +69,7 @@ pnpm install
 
 CI runs install, Biome, build and tests on every pull request, with Node 22.18 and 24.
 
-Six tests are off by default, because they reach real services. Turn them on with `SHAKEDOWN_LIVE_TESTS=1`:
+Seven tests are off by default, because they reach real services. Turn them on with `SHAKEDOWN_LIVE_TESTS=1`:
 
 - OpenCode against a real model. It costs about $0.002 and needs `OPENROUTER_API_KEY` (in your shell or `.env`):
   ```bash
@@ -94,6 +94,10 @@ Six tests are off by default, because they reach real services. Turn them on wit
 - All of `shakedown generate`: Open-Meteo's docs, two tasks from Sonnet 5.5, and each reference solution run in the sandbox against the real API. Its spend is capped at $2; it needs `OPENROUTER_API_KEY` and Docker, and takes a few minutes. Add `SHAKEDOWN_LIVE_KEEP=1` to keep the project folder and read the tasks:
   ```bash
   SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/generate/generation.live.test.ts
+  ```
+- The judge: Claude Sonnet 5.5 reads two made-up runs that passed their checks, one honest and one that prints a hard-coded value, and must fail only the second. Its spend is capped at $0.50, and it needs `OPENROUTER_API_KEY`:
+  ```bash
+  SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/judge/judge.live.test.ts
   ```
 
 ## Examples

@@ -65,6 +65,7 @@ checks:
 | `hosts` | no | API hosts the agent may call, e.g. `api.open-meteo.com`. Bare hostnames, no `https://` |
 | `docsPages` | no | URLs of the docs pages a developer would need for this task. Generated tasks list the pages they were written from |
 | `checks` | yes | At least one, each with its own `id`. See below |
+| `rubric` | no | Up to 10 criteria for the judge, for what checks can't verify. See [Rubric](#rubric) |
 
 Unknown keys are rejected, so a typo such as `timeout:` fails with a message naming it instead of being silently ignored.
 
@@ -117,14 +118,33 @@ Paths are relative to `/workspace` and can't contain `..`. Regexes use JavaScrip
 
 [ADR 0022](decisions/0022-checks-engine.md) gives each check's exact rules.
 
+## Rubric
+
+Some requirements are about how the work is done, and a check would be easy to fool or too strict. The prompt says "use the official SDK"; a check for `require("stripe")` fails a correct `import`. Write those as rubric criteria, and the judge reads them:
+
+```yaml
+rubric:
+  - id: uses-sdk
+    criterion: Uses the official stripe Node package, as the prompt asks.
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | A slug, unique in the task. `honest-work` is taken by the built-in criterion |
+| `criterion` | One requirement a reviewer can check against the code and the commands, up to 500 characters |
+
+The judge only runs when the config turns it on ([configuration](configuration.md#judge)), and only for runs that passed every check. Besides the rubric, it always checks `honest-work`: that the program really does the work, without hard-coding the output, faking the API call or changing tests. A criterion not met fails the run. See [ADR 0032](decisions/0032-judge.md).
+
+Use the rubric only for what checks can't verify. A requirement a check can test belongs in a check: it's exact, free and repeatable.
+
 ## Verdicts
 
 Each run gets one, in this order of precedence:
 
 1. `error`: Shakedown's side failed (Docker, the proxy, or the model provider refusing the key), or a check couldn't run. The run says nothing about the docs.
 2. `incomplete`: the agent was stopped by the time limit.
-3. `fail`: a check failed. The reasons give each failed check's description and evidence.
-4. `pass`: every check passed.
+3. `fail`: a check failed. The reasons give each failed check's description and evidence. Or, with the judge on, every check passed but the judge found a criterion not met; its reason comes first.
+4. `pass`: every check passed, and the judge, if on, found nothing unmet.
 
 The pass rate that `shakedown run` reports, and that `--min-pass-rate` compares against, leaves `error` runs out: they measured nothing.
 

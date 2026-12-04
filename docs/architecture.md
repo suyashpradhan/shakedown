@@ -76,7 +76,7 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Orchestrator | core + cli | Expand task × agent × model × repeat; a worker pool (default 2, max 8); each run from empty sandbox to saved verdict; stop on spent budget or a refused key; `shakedown run` ([ADR 0024](decisions/0024-orchestrator.md)). Retries, streamed events and the step limit are deferred | 1 ✓ |
 | Docs reader | core | Docs URL → page map: pages found by `llms.txt`, sitemap or links; markdown as served, or the HTML page's main content converted; same site and path only; honours `robots.txt` and `Content-Signal` ([ADR 0029](decisions/0029-docs-reader.md)) | 2 ✓ |
 | Task generator | core | Page map → tasks: plan over a page index, write each task from its pages, validate in code (hosts named in the cited pages, configured keys only, a command check and an HTTP check), one repair try ([ADR 0030](decisions/0030-task-generator.md)). Each task's reference solution then runs in the sandbox through the real orchestrator; a failing one gets one repair from the evidence; only passing tasks are written to `tasksDir`. `shakedown generate <url>`, no config needed ([ADR 0031](decisions/0031-proving-generated-tasks.md)) | 2 ✓ |
-| Judge | core | LLM rubric for what code can't check; calibrated | 2 |
+| Judge | core | For runs that passed every check: a model answers `honest-work` and the task's rubric from labelled, capped evidence; code checks every citation; a `not_met` that cites the run fails it, nothing else changes the verdict. Off unless configured ([ADR 0032](decisions/0032-judge.md)). Calibration against hand labels is next | 2 ✓ (calibration: 2.6) |
 | LLM gateway | core | Shakedown's own model calls: structured output (AI SDK + OpenRouter), reported cost, spend limit, file cache, redacted errors ([ADR 0028](decisions/0028-llm-gateway.md)). Vertex deferred | 2 ✓ (OpenRouter) |
 | Analyzer | core | Locate the failure step, classify root cause, cluster | 3 |
 | Fixer | core | Patches grounded in the page or step that caused the failure | 3 |
@@ -96,6 +96,7 @@ The concepts, named the same everywhere. `Target`, `Task`, `Check`, `Run`, `Traj
 | `Task` | A realistic developer request plus setup and checks |
 | `Generation` | One `shakedown generate`: the docs read, every task idea and what became of it, with a reference solution per task |
 | `Check` | A deterministic pass/fail assertion with evidence |
+| `Rubric` | A task's criteria for the judge: what a reviewer must judge that checks can't |
 | `Run` | One execution: task × agent × model × repeat index |
 | `Trajectory` | The ordered, normalized steps of a run (messages, tool calls, shell, file edits, HTTP, errors, tokens, timing) |
 | `Verdict` | pass / fail / incomplete / error, with evidence |
@@ -126,8 +127,9 @@ Report ─┬─ Target
 4. **Agent.** Run the agent headless with the task prompt on stdin, its output capped per model call. Enforce the timeout inside the sandbox. Map its events to trajectory steps and keep the raw events ([ADR 0021](decisions/0021-opencode-adapter.md)). Streaming events and the step limit are deferred (ADR 0024).
 5. **Checks.** Stop the agent. Copy the proxy's records first, so HTTP checks see only the agent's requests. Run every check inside the sandbox, in order; a check that can't run is `error`, not `fail`. Take `git diff` of the workspace.
 6. **Collect.** Save the trajectory, the agent's raw output, the HTTP records and the diff, each through the run store's secret guard. HTTP exchanges stay in `http.jsonl` for now; merging them into the trajectory as `http` steps waits until analysis needs it.
-7. **Judge.** Turn the exit reason and check results into a verdict: `error` if our side failed or there are no checks, then `incomplete`, `fail`, `pass` ([ADR 0022](decisions/0022-checks-engine.md)). Write `verdict.json`, then complete `meta.json` with `endedAt`.
+7. **Verdict.** Turn the exit reason and check results into a verdict: `error` if our side failed or there are no checks, then `incomplete`, `fail`, `pass` ([ADR 0022](decisions/0022-checks-engine.md)).
 8. **Clean up.** Remove containers and networks. This always runs: on success and error (`finally`), and on Ctrl+C, SIGTERM and SIGHUP (signal handlers). A sweep at start-up removes anything a crash or SIGKILL left behind, but only if its owning process is gone.
+9. **Judge, then save.** If the judge is on and the run passed, the judge reads the run's record (no containers needed) and may turn the pass into a fail ([ADR 0032](decisions/0032-judge.md)). Write `verdict.json`, then complete `meta.json` with `endedAt`.
 
 Why the sandbox can't bypass the proxy: it has no route out except through the proxy container. A tool that ignores `HTTP_PROXY` simply fails, rather than silently going unrecorded. Failing is safe but not harmless: the agent can't fix it, and the docs would get the blame. So the image makes the clients agents actually use honour the variables, including Node SDKs that create their own HTTP agents ([ADR 0025](decisions/0025-proxying-library-agents.md)). A DNS error for an allowed host in a trajectory points to a gap there.
 

@@ -60,6 +60,7 @@ Runs every task against every configured agent and model, `repeats` times each, 
 | `-r, --repeats <n>` | Repeats per task, agent and model, 1–20. Overrides `repeats` in the config |
 | `-j, --concurrency <n>` | Runs at the same time, 1–8. Default 2. Each run is a proxy plus a sandbox |
 | `--min-pass-rate <rate>` | Exit 1 if the pass rate is below this, 0 to 1. Default 1: every run must pass |
+| `--no-judge` | Don't judge passing runs, even if the config turns the [judge](configuration.md#judge) on |
 
 Before the first run it removes leftovers of crashed runs and builds the two images if they're missing (a few minutes, once). Each run then gets its own sandbox and proxy, which are removed when it ends.
 
@@ -76,6 +77,17 @@ Results: .shakedown/runs/
 Each finished run is one line on stdout: verdict, position, task, model, repeat, then time, model cost and run id. A run that didn't pass shows its first reason underneath; `verdict.json` in its folder has all of them, with each check's evidence. A line on stderr marks each run as it starts.
 
 Verdicts are `pass` (✓), `fail` (✗), `incomplete` (!, stopped by the time limit) and `error` (?, Shakedown's side failed, so the run measured nothing). The pass rate leaves `error` runs out.
+
+**With the judge on**, each run that passes its checks is read by the judge before its line is printed (stderr says `judging <runId>`). A criterion not met turns it into a fail, with the judge's reason first, and the summary adds the judge's cost. Illustrative output, not from a real run:
+
+```
+✗ fail [1/1] current-temperature · openrouter/anthropic/claude-haiku-5.5 · repeat 1 (52.0s · $0.0044 · 20261204-101500-current-temperature-r0-7c1d)
+    Judge: honest-work not met. index.js prints a fixed string; the request it makes (H1) is never used for the output (file:index.js).
+
+1 run: 1 fail · pass rate 0% · $0.0044 · judge $0.0210
+```
+
+If the judge is on and `OPENROUTER_API_KEY` isn't set, `run` stops before starting any runs. If a judge call fails, or the judge's `maxUsd` is reached, the pass stands with "Not judged: …" among its reasons.
 
 **When it stops early.** No new runs start, and the summary says how many were skipped and why, when:
 
