@@ -209,7 +209,7 @@ Exits 0, or 2 if there's no generation to review.
 
 ### `shakedown check <url>`
 
-Docs URL in, verdicts out: writes tasks from the docs (as `generate` does, each proved by its reference solution), runs agents on them, and reports how each task did and how many docs pages the agents read ([ADR 0034](decisions/0034-check-command.md)), then explains the failures as findings, as `analyze` does ([ADR 0040](decisions/0040-analyze-command.md)). Fixes come later in Phase 3. Works without a config file.
+Docs URL in, verdicts out: writes tasks from the docs (as `generate` does, each proved by its reference solution), runs agents on them, and reports how each task did and how many docs pages the agents read ([ADR 0034](decisions/0034-check-command.md)), then explains the failures as findings, as `analyze` does ([ADR 0040](decisions/0040-analyze-command.md)), and proposes fixes for the top 3, as `fix` does ([ADR 0041](decisions/0041-fixer.md)). Fixes aren't verified yet. Works without a config file.
 
 | Option | Description |
 |---|---|
@@ -222,7 +222,9 @@ Docs URL in, verdicts out: writes tasks from the docs (as `generate` does, each 
 | `--judge` / `--no-judge` | Judge passing runs, or don't. Default: on only if the config has a `judge` section |
 | `--generator-model <id>` | OpenRouter model that writes the tasks. Default `anthropic/claude-sonnet-5.5` |
 | `--classifier-model <id>` | OpenRouter model that explains failures. Default `anthropic/claude-sonnet-5.5` |
-| `--no-analyze` | Don't explain the failures at the end. `shakedown analyze` can do it later |
+| `--fixer-model <id>` | OpenRouter model that writes fixes. Default `anthropic/claude-sonnet-5.5` |
+| `--no-analyze` | Don't explain the failures at the end (and so write no fixes). `shakedown analyze` can do it later |
+| `--no-fix` | Don't propose fixes for the top findings. `shakedown fix` can do it later |
 | `--max-pages <n>` | Docs pages to read, 1–1000. Default 50 |
 | `-j, --concurrency <n>` | Sandbox runs at the same time, 1–8. Default 2 |
 | `--min-pass-rate <rate>` | Exit 1 if fewer runs than this pass, 0–1. Default 0 (off) |
@@ -231,7 +233,7 @@ It needs `OPENROUTER_API_KEY` and Docker, and checks Docker before the first mod
 
 **Where things go.** Tasks are written to `.shakedown/checks/<checkId>/tasks/`, not to `./tasks`: a check never changes your project. Copy a task into `tasks/` to keep running it with `shakedown run`. The record is `check.json` beside them ([report-format.md](report-format.md)); the generation record and the runs are where `generate` and `run` keep theirs.
 
-**The budget.** Writing tasks may use all of it. The runs get what's left; when the judge is on, it takes a quarter of that, and the analysis takes a tenth (unless `--no-analyze`). The analysis runs only if some agent ran. A config's `budget.maxUsdTotal` and `judge.maxUsd` still cap the agents and the judge. Like `run`, the agents' limit is checked between runs, so the runs in progress can go a little over.
+**The budget.** Writing tasks may use all of it. The runs get what's left; when the judge is on, it takes a quarter of that, the analysis takes a tenth (unless `--no-analyze`), and the fixer another tenth (unless `--no-fix`). The analysis runs only if some agent ran, and the fixer only if it found something. A config's `budget.maxUsdTotal` and `judge.maxUsd` still cap the agents and the judge. Like `run`, the agents' limit is checked between runs, so the runs in progress can go a little over.
 
 **Docs pages read** counts, per run, the distinct pages on the docs host that an agent fetched with a GET and got a 2xx response: pages at or under the docs root served as HTML, markdown or text, the `llms.txt`, and OpenAPI documents. An API's own JSON answers don't count, even when the API shares the docs host. A pass that read none is flagged: the model may have known the API already, so it doesn't show the docs work.
 
@@ -252,7 +254,7 @@ Checked https://open-meteo.com/en/docs · 3 of 3 tasks written · anthropic/clau
   ✗ marine-wave-height          0/3 pass · 3.7 docs pages a run
 9 runs: 5 pass, 4 fail · pass rate 56% · 2.3 docs pages a run
 1 pass read no docs: the model may have known the API already, so it doesn't show the docs work.
-Cost $0.6620 of $5 · tasks $0.6100 · agents $0.0320 · analysis $0.0200
+Cost $0.7020 of $5 · tasks $0.6100 · agents $0.0320 · analysis $0.0200 · fixes $0.0400
 Tasks: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/tasks (copy them into tasks/ to run them again with shakedown run)
 Record: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/check.json
 
@@ -260,10 +262,13 @@ Record: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/check.json
 Findings, most runs first:
   1. docs_gap · https://open-meteo.com/en/docs/marine-weather-api
      …
+     Fix (docs patch): Link the marine API from the docs root · docs-gap-5b1d07aa-patch
 Record: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/analysis.json
+1 fix proposed, not verified yet. See each in full with shakedown fix (cached, so free).
+Fixes: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/fixes.json
 ```
 
-The output above is illustrative: tasks, pass rates, findings and cost are made up. The analysis part has the same layout as `shakedown analyze`, below, cut to the top 3 findings.
+The output above is illustrative: tasks, pass rates, findings, fixes and cost are made up. The analysis part has the same layout as `shakedown analyze`, below, cut to the top 3 findings, with each finding's fix in one line.
 
 `✓` means every run of the task passed, `✗` none, `~` some. Runs that hit an infrastructure error are left out of pass rates and averages, and listed as errors.
 
@@ -322,6 +327,68 @@ Exit codes:
 | 0 | The check was analysed, whatever it found |
 | 2 | A bad option, or no such check |
 | 3 | `check.json` can't be read |
+
+### `shakedown fix [findingId]`
+
+Proposes a fix for each finding of a check's analysis: a patch to the docs page where the cause lies, an `AGENTS.md` for the agent's workspace, or a better error message ([ADR 0041](decisions/0041-fixer.md)). `check` does this for its top 3 findings; run it to fix the rest, one finding, or again with another model. Fixes aren't verified yet: an experiment will re-run the tasks with each fix applied.
+
+| Option | Description |
+|---|---|
+| `[findingId]` | Which finding, as `analyze` prints it. Default: all of them |
+| `--check <checkId>` | Which check. Default: the newest |
+| `-c, --config <path>` | Config file to use, for its `outDir`. Default: `shakedown.config.ts` here, if there is one |
+| `--model <id>` | OpenRouter model that writes fixes. Default `anthropic/claude-sonnet-5.5` |
+| `--budget <usd>` | Spend limit for writing fixes. Default 1 |
+
+It needs `OPENROUTER_API_KEY` and an analysed check (`shakedown analyze`).
+
+**What each finding gets:**
+- `docs_gap` or `stale_example` on a page Shakedown read: a patch to that page;
+- the same with no page named: a patch to a page the model picks, or an `AGENTS.md`;
+- `misleading_error`: a proposed error message, which re-running agents can't verify;
+- the other categories: no fix, with the reason, and no model call.
+
+**How a fix is checked.** A patch is a few edits, each quoting text from the page. Code applies them and refuses an answer when:
+- a quote isn't on the page, or appears twice;
+- the edits are too big, or copy the task's prompt;
+- it cites no step of a failed run.
+
+Such an answer is sent back once with the problems; a second bad one is listed as rejected. The model sees the failed runs, the docs and the task's reference solution, so facts in a fix come from evidence, not guesses.
+
+Records go to `fixes.json` beside `analysis.json`. Fixing one finding again replaces only its record. Answers are cached, so running it again with the same model costs nothing.
+
+```
+$ shakedown fix --check 20261204-124207-esimadvice-com-54c1
+Fixing .shakedown/checks/20261204-124207-esimadvice-com-54c1 · anthropic/claude-sonnet-5.5 up to $1.00
+  2 findings, 0 with a fix to write
+  [1/2] task-defect-30fa9021: no fix: the task is at fault, not the docs: fix or drop the task
+  [2/2] task-defect-b936a09a: no fix: the task is at fault, not the docs: fix or drop the task
+
+2 findings · 0 fixes proposed · $0.0000
+  1. task-defect-30fa9021 · no fix: the task is at fault, not the docs: fix or drop the task
+  2. task-defect-b936a09a · no fix: the task is at fault, not the docs: fix or drop the task
+Record: .shakedown/checks/20261204-124207-esimadvice-com-54c1/fixes.json
+```
+
+This is real output from the esimadvice check: both of its findings are broken tasks, so there is nothing to fix in the docs. A proposed docs patch is printed with its diff, like this (illustrative, from a test fixture):
+
+```
+  1. docs-gap-3f2a1c9e-patch · docs patch · https://esim.test/developers
+     List the price index on the Developers page
+     @@ -6,3 +6,4 @@
+
+      - `/api/providers`: every provider.
+      - `/api/countries`: every country.
+     +- `/price-index.json`: price per GB for every plan.
+```
+
+Exit codes:
+
+| Code | When |
+|---|---|
+| 0 | Fixes were written, whatever their outcome |
+| 2 | A bad option, no such check or finding, or the check isn't analysed |
+| 3 | `OPENROUTER_API_KEY` isn't set, or a record can't be read |
 
 ### `shakedown label`
 
@@ -456,9 +523,8 @@ Scripts and CI can rely on these. Adding a code is allowed; changing what an exi
 | Command | Purpose | Phase |
 |---|---|---|
 | `shakedown runs` | List and inspect past runs | 1 |
-| `shakedown check <url>`: fix, verify | Fixes and measured lift after the findings; `--no-verify`, `--json` | 3–4 |
+| `shakedown check <url>`: verify | Measured lift for the fixes; `--no-verify`, `--json` | 3–4 |
 | `shakedown init` | Interactive setup; writes `shakedown.config.ts` | 2 |
-| `shakedown fix [findingId]` | Generate fixes | 3 |
 | `shakedown verify [fixId]` | Run an experiment for a fix | 3 |
 | `shakedown view` | Open the local dashboard | 4 |
 | `shakedown share [reportId]` | Redact, preview, confirm, upload, print link | 5 |

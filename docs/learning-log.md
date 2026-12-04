@@ -3326,3 +3326,130 @@ Guards broken on purpose (all 11 caught):
 **Q: You add an expensive analysis step to the end of a pipeline that has one user-facing budget. How do you fit it in?**
 
 **Model answer:** First I decide whether it belongs in the pipeline at all. Here it's the point of the tool: a check that ends without saying why runs failed leaves the user to read trajectories. So it's on by default, with `--no-analyze` to turn it off, and a standalone command to redo it. For the money, I keep one budget, because two budgets are twice as hard to reason about. The analysis gets a fixed share, a tenth of what's left after the first stage, reserved up front and taken from the agents, so a run of expensive agents can't leave nothing to explain their failures. I size the share from a measured cost per call, not a guess, and say where that measurement is weak. The analysis only runs if there's something to analyse. And I write the main record before the analysis and again after it, so a failure in the new step can't lose what the old steps produced. Finally, a step that's cheap to repeat (cached model answers) can be generous about being re-run, so the standalone command is the escape hatch when the share wasn't enough.
+
+## Step 3.7: the fixer, `shakedown fix`, and fixes at the end of `check`
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0041](decisions/0041-fixer.md)
+**New dependencies:** `diff` 9.0.0 (jsdiff), BSD-3-Clause, no dependencies of its own, in `core`. You approved it for before/after diffs.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/fix.ts` | `DocsEditSchema`, `FixChangeSchema` (docs patch, agents file, error message), `FixRecordSchema` (proposed, rejected, skipped, not fixable) and `CheckFixesSchema` for `fixes.json` |
+| `core/src/fix/edits.ts` | `applyEdits` (anchored edits, each quote found exactly once), `sharedPhrase` (8 words in a row copied from the task's prompt), `docsDiff` |
+| `core/src/fix/fixer.ts` | `planFix` (which fix a finding gets), the prompts, `checkDocsFix` and `checkErrorFix` (code's rules), `createFixer` (model call, one repair) |
+| `core/src/fix/fixes.ts` | `fixCheck`: loads each finding's runs, tasks, reference solution and the docs, writes fixes, merges them into `fixes.json`. `selectFindings`, `readAnalysis`, `readFixes`, `readSolution` |
+| `core/src/fence.ts` | Two more fence tags (`finding`, `solution`) and `unfence`, so a quote copied with the escaping still matches the page |
+| `core/src/check-session/session.ts` | `check` writes fixes for the top 3 fixable findings with a tenth of the budget left after writing tasks; `costUsd.fixes` |
+| `cli/src/commands/fix.ts` | `shakedown fix [findingId]` with `--check`, `--model`, `--budget`; `formatFixes` prints diffs; `fixLine` for `check` |
+| `cli/src/commands/check.ts`, `analyze.ts` | `--no-fix`, `--fixer-model`; each top finding shows its fix in one line |
+| Tests | `edits.test.ts` (7), `fixer.test.ts` (17), `fixes.test.ts` (6), `fix.test.ts` (cli, 7), new cases in `session.test.ts`, `check.test.ts` and `fence.test.ts`; `fixer.live.test.ts` (off by default) |
+
+### Why it exists
+
+Findings say why runs failed. The point of Shakedown is the next sentence: what to change, proven. The fixer writes the change; the experiment (next step) proves it. So a fix must be small enough for a maintainer to review, exact enough for code to apply to the page the proxy will serve, and built only from evidence, or the experiment would measure an API the model made up.
+
+### How it works
+
+**One fix per finding, chosen in code.** You chose "one, matched to target":
+- a docs gap or stale example on a page Shakedown read → a patch to that page;
+- no page named → the model picks a page shown in full, or writes an `AGENTS.md`;
+- a misleading error → a proposed error message, marked not verifiable;
+- task defects, environment, agent limitations, SDK bugs, missing capabilities and unknowns → no fix, with the reason, and no model call.
+
+**Anchored edits** (your choice). The model doesn't rewrite the page or write a diff. It returns edits like "insert after `` - `/api/countries`: every country. `` this text". Code finds each quote, insists it occurs exactly once, checks edits don't overlap, and builds the patched page. A unified diff for people comes from the `diff` package. This is the same idea as code-editing agents' search-and-replace tools: models copy text reliably and count lines badly.
+
+**What the model sees.** The tasks' prompts, the finding's root causes, up to 3 of its runs with steps labelled `R1.S12`, the page (or the candidate pages), and the task's reference solution as `REF`.
+
+The solution is my call, recorded in the ADR. It's the only evidence known to work against the live API. Without it, the fixer would have to invent the very fact the docs are missing.
+
+**Rules code checks** on every answer:
+- at least one step of a failed run is cited (grounding);
+- quotes are found once;
+- at most 6 edits and 3,000 added characters (or 4,000 for an `AGENTS.md`);
+- no 8 words in a row copied from a task's prompt, because a fix that restates the task would raise the pass rate without helping anyone else.
+
+A broken answer goes back once with its problems, as the generator does. A second broken answer is `rejected`.
+
+**Saved and merged.** `fixes.json` holds one record per finding. Fixing one finding again replaces only its record. A fix's id is the finding's plus its kind (`docs-gap-3f2a1c9e-patch`), so `verify [fixId]` can name it.
+
+**In `check`** (your choice, "yes, for the top 3"): the fixer gets a tenth of the budget left after writing tasks, taken from the agents. It runs only when the analysis found something, and prints one line under each top finding.
+
+**OpenAPI pages can't be patched.** The fixer sees them as markdown written out from the JSON, so an edit to that text couldn't be served as the spec. A gap there gets a patch to another page or an `AGENTS.md`.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm build && pnpm test
+```
+
+Expect 753 tests passing and 16 skipped in 84 files.
+
+On the real esimadvice check. Both findings are broken tasks, so no model is called and it costs $0:
+
+```bash
+node packages/cli/dist/bin.js fix --check 20261204-124207-esimadvice-com-54c1
+```
+
+```
+Fixing .shakedown/checks/20261204-124207-esimadvice-com-54c1 · anthropic/claude-sonnet-5.5 up to $1.00
+  2 findings, 0 with a fix to write
+  [1/2] task-defect-30fa9021: no fix: the task is at fault, not the docs: fix or drop the task
+  [2/2] task-defect-b936a09a: no fix: the task is at fault, not the docs: fix or drop the task
+
+2 findings · 0 fixes proposed · $0.0000
+  1. task-defect-30fa9021 · no fix: the task is at fault, not the docs: fix or drop the task
+  2. task-defect-b936a09a · no fix: the task is at fault, not the docs: fix or drop the task
+Record: .shakedown/checks/20261204-124207-esimadvice-com-54c1/fixes.json
+```
+
+To see the model write real fixes (paid, capped at $0.50; prints the cost and both fixes):
+
+```bash
+cd /Users/suyashpradhan/Learnings/shakedown && (set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/fix/fixer.live.test.ts)
+```
+
+Then try `shakedown fix docs-gap-00000000` (exit 2, listing the check's finding ids).
+
+Guards broken on purpose (all 19 caught):
+
+| Break | Caught by |
+|---|---|
+| A quote found twice is accepted | "refuses a quote that isn't on the page, or is there twice, and says what to do" |
+| Overlapping edits are accepted | "refuses edits that overlap, change nothing, or insert nothing" (the first version of this break didn't compile; re-run as a check that is never true) |
+| A fenced quote isn't matched | "finds a quote the model copied with the prompt's fence escaping" |
+| Copying the prompt allowed up to 20 words | "refuses a fix that copies the task's prompt" |
+| `agent_limitation` gets a docs fix | "gives no fix where the fix isn't in the docs, with the reason" and "calls no model for a finding with no fix" |
+| An OpenAPI page can be patched | "lets the model choose a page or an AGENTS.md…" and "refuses an unknown page, an OpenAPI page, …" |
+| Any label counts as grounding | "requires a cited step of a run…", "rejects the fix when the second answer is broken too", "skips, with the reason, …" |
+| No repair attempt | "sends a broken answer back once…", "rejects the fix…", "skips…" |
+| A named page's finding may get an AGENTS.md | "writes an AGENTS.md when the model picks no page, only where choosing is allowed" |
+| The first attempt's cost is lost | "sends a broken answer back once…" and "rejects the fix…" |
+| Page text not fenced | "labels each run's steps, the tasks, the page and the solution, and fences the data" |
+| A second fix drops the other findings' fixes | "replaces the records it rewrites, keeps the rest, and drops findings the analysis lost" |
+| The limit counts findings with no fix | "takes the first fixable ones up to the limit, with the unfixable ranked above them" |
+| The oldest attempt's solution is used | "gives the fixer the finding's runs, its tasks with their solution, …" and "reads the solution from the latest attempt…" |
+| The fixer's share isn't taken from the agents | "gives the fixer another tenth when fixes are on, and none without an analysis" |
+| Fixes written with no finding | "writes no fixes when nothing was found, or when asked not to" |
+| Fix cost left out of the total | "writes fixes for the top findings with its share, and adds the cost to check.json" |
+| `--no-fix` ignored | "proposes fixes for the top findings, shows each under its finding, and can be told not to" |
+| The finding id isn't passed | "takes a finding, a check, a model and a budget" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The model path on a real finding is untested | The only real check has no docs findings | Run `fixer.live.test.ts`, then a check on EyeWall, and read the diffs |
+| Quotes copied with small differences (whitespace, smart quotes) | Fixes `rejected` with "the quote isn't on the page" | Count how often in real runs; normalise whitespace in matching if it's common |
+| A fix states a fact the evidence doesn't show | Looks plausible in review; the experiment shows no lift, or agents now fail differently | Experiments are the check; a reviewer reads the rationale's sources |
+| Lift measured on the tasks the fixer saw | Optimistic numbers | Held-out tasks in experiments (3.8 decision) |
+| Patched HTML page served as markdown | A format change, not the fix, causes the lift | Serve the baseline the same way (3.8 decision) |
+| The tenth runs out on big pages | Later fixes `skipped: … reached the limit` | `shakedown fix` with a bigger budget; earlier answers are cached |
+
+### Interview question
+
+**Q: You have an LLM propose edits to a document that code must apply exactly. How do you design the interface?**
+
+**Model answer:** I'd ask for anchored edits: each edit quotes text from the document and says replace it or insert after it. Then code finds the quote, requires exactly one match, rejects overlaps and no-ops, and builds the result. Models copy text well and count lines badly, so a unified diff with line numbers often doesn't apply, and a whole-document rewrite costs tokens in proportion to the page and can silently change unrelated text. Requiring a unique match turns ambiguity into an explicit error, and that error goes back to the model once with what to fix ("quote more so it occurs once"), which repairs most mistakes cheaply. The edits are the stored artifact; the diff for humans is computed from them. Then I check content, not just form: every fix must cite a step of a failed run, facts must come from evidence I show (including a reference solution proven against the live API), and a deterministic overlap check stops it from pasting the task's own wording into the docs. Finally I'd say plainly what this doesn't prove: a well-formed, grounded patch can still not help. Only re-running the agents with it applied measures that.
