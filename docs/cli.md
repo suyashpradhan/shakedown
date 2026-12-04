@@ -140,7 +140,7 @@ Running 1 repaired tasks again
   ✓ tasks/current-temperature-berlin
   …
 Record: .shakedown/generated/20261204-153012-open-meteo-com-3fa9/generation.json
-Read the tasks before trusting a score, then: shakedown run
+Read the tasks before trusting a score: shakedown review, then shakedown run
 ```
 
 The output above is illustrative: task names, reasons and cost depend on the docs and the model.
@@ -155,6 +155,57 @@ Exit codes:
 | 1 | No task survived |
 | 2 | A bad option or config, or the spend limit was reached before any task was proved |
 | 3 | Docker or the key isn't ready, the docs couldn't be read, or the model call for planning failed |
+
+### `shakedown review [generationId]`
+
+Walks through the tasks a generation wrote, one at a time, so you can keep or delete each ([ADR 0035](decisions/0035-task-review.md)). Use it after `generate` (or `check`), before trusting a score.
+
+| Option | Description |
+|---|---|
+| `[generationId]` | Which generation, as named under `.shakedown/generated/`. Default: the newest |
+| `-c, --config <path>` | Config file to use, for its `outDir`. Default: `shakedown.config.ts` here, if there is one |
+| `--again` | Go through tasks that were already reviewed too |
+
+For each task it shows the prompt, every check with what it really tests, the rubric, why the task needs the docs, the pages it relies on, the hosts the agent may call, and the reference solution that passed every check (with the run that proved it). Ask: would a developer really ask this? Do the checks test what the prompt asks, not more and not less? Does it need the docs?
+
+Type `k` (keep), `d` (delete: removes the task's folder), `s` (skip) or `q` (stop), then an optional note. To fix a task rather than delete it, edit the files in the folder it shows. Decisions are saved to `review.json` beside `generation.json` after every task, so stopping (`q`, Ctrl+D or Ctrl+C) loses nothing; run it again to carry on.
+
+```
+━━━ Task current-temperature (1 of 2)
+Print the current temperature in Berlin · easy
+Folder: /home/you/project/tasks/current-temperature
+
+Prompt (what the agent is asked):
+  Write a Node.js script, `index.js`, that prints the current air temperature in Berlin, …
+
+Checks:
+  - prints-temperature: It prints one line in the form "Berlin: 3.2 °C".
+    $ node index.js → stdout matches /^Berlin: -?\d+(\.\d+)? °C$/
+  - asked-for-current-weather: It asked the forecast API for current conditions, not a forecast.
+    a GET to api.open-meteo.com with path matching /^/v1/forecast\?(?=.*\bcurrent(_weather)?=)/, status 200
+
+Why the docs are needed: …
+Docs pages it relies on:
+  https://open-meteo.com/en/docs
+Hosts the agent may call: api.open-meteo.com
+
+Reference solution (passed every check in run 20261204-121000-current-temperature-r0-ab12):
+  index.js:
+    const url = new URL("https://api.open-meteo.com/v1/forecast");
+    …
+  Commands:
+    $ node index.js
+
+  Keep, delete, skip or quit? [k/d/s/q] k
+  Note (Enter for none): fair task
+
+Kept 1, deleted 0; 1 still to review.
+Record: .shakedown/generated/20261204-120000-open-meteo-com-ab12/review.json
+```
+
+The output above is shortened, from a test generation built from an example task.
+
+Exits 0, or 2 if there's no generation to review.
 
 ### `shakedown check <url>`
 

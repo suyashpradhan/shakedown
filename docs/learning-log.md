@@ -2556,3 +2556,83 @@ Guards broken on purpose (all 25 caught):
 **Q: Your tool reports that coding agents pass 80% of tasks against some API's docs. What would make you distrust that number, and how did you design against it?**
 
 **Model answer:** Three things. First, the tasks: if a model wrote them, they might be wrong or trivially easy. So every generated task has to pass with its own reference solution in the same sandbox before it counts, and it has to hinge on something the docs teach that a model might not know. Second, the passes might not be genuine. An agent can print a constant and make one throwaway request so the checks pass. That's what the judge's `honest-work` criterion is for, and it can only turn a pass into a fail. Third, and easiest to miss: a genuine pass doesn't mean the docs helped. If the model already knew the API from training, the docs could be useless and you'd still see 80%. Because every request goes through a recording proxy, I count in code how many docs pages each run actually loaded, report the average per task, and flag passes that read no docs at all. And all of it is computed in code from recorded evidence, never estimated by a model, with infrastructure errors left out so a flaky Docker setup doesn't look like bad docs.
+
+## Step 2.8: `shakedown review`
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADR:** [0035](decisions/0035-task-review.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/generation.ts` | `TaskReviewSchema` and `GenerationReviewSchema` (`review.json`) |
+| `core/src/generate/review.ts` | `findGeneration` (the newest, or one by id), `solutionFor` (the solution that passed), `describeTask` (one screen per task) and `reviewTasks` (keep, delete, skip or quit, saved after every task) |
+| `cli/src/commands/review.ts` | `shakedown review [generationId] [--again]` |
+| `cli/src/commands/generate.ts` | The summary now points at `shakedown review` |
+| Tests | Finding generations, picking the solution, what's shown, keep and delete, resuming, `--again`, bad answers, skips, missing folders, a damaged record, and the command with stand-ins |
+
+### Why it exists
+
+Checking Phase 2 against the spec before the PR turned up a gap: the spec lists a "task review flow", and we hadn't built one. You chose to add it before the PR. Proving a task shows its checks *can* be passed. It doesn't show the task is worth running: that a developer would really ask it, that its checks test what the prompt asks, and that it needs the docs. Only a person can judge that. The best evidence for it, the reference solution that passed, sat in a folder nobody would think to open.
+
+### How it works
+
+**One screen per task, in reading order.** The prompt as the agent sees it, then each check in plain words. `commandOutputMatches` becomes `$ node index.js → stdout matches /…/`, so you can compare what the prompt asks with what is actually tested. Then the rubric, why the docs are needed (from the generation record), the pages and hosts, and finally the reference solution with the run that proved it. A repaired task's solution comes from the latest attempt, the one that passed. That's a test, because the first attempt's solution is still on disk.
+
+**Keep, delete, skip, quit.** Delete removes the task's folder. To fix a task you edit its files; the folder is printed. Every decision is written to `review.json` straight away. Quitting, Ctrl+D or Ctrl+C keeps what's done, and the next run carries on. A skip records nothing, so the task stays "to review". It reuses the line prompt from `shakedown label`, so piping answers works too.
+
+**Deleting can't hit the wrong folder.** The record is a JSON file someone could edit or damage. So `review` only deletes a folder that's named after the task and has a `task.yaml`, and only for tasks marked `accepted`. Two ids are guarded as well: a generation id is reduced to its last path segment, so `review ../../x` can't load a record from outside `.shakedown/generated/`.
+
+**It covers `check` as well,** because `check` records its generation in the same place.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 599 tests passing and 14 skipped in 70 files. Docker must be running.
+
+After a real `generate` (or `check`), from the same folder:
+
+```bash
+node packages/cli/dist/bin.js review
+```
+
+Keep one task with a note, delete another, then quit with `q`. Check that the deleted folder is gone, `review.json` holds both decisions, and running `review` again offers only the rest.
+
+Guards broken on purpose (all 14 caught; two only after fixing the tests):
+
+| Break | Caught by |
+|---|---|
+| A generation id can name a folder outside `generated/` | "finds the newest generation, or the one named, and refuses anything else". **First went uncaught**: the test's `../` path led to a folder without a record, so it failed either way. It now points at a real record outside `generated/` |
+| The oldest generation picked | the same test |
+| The first attempt's solution shown, not the one that passed | "takes the solution from the latest attempt that ran the task" (and 1 more) |
+| Rejected ideas offered for review | "shows each task…", "keeps or deletes each task…". **First went uncaught**: the fixture's rejected idea had no folder, so the status check never mattered. Now it names a real task folder, which must never be offered |
+| Delete trusts the record's folder | "lists tasks whose folder is gone, and never deletes a folder that isn't the task's" |
+| Delete doesn't remove the folder | "keeps or deletes each task, with a note, and saves after every one" |
+| Reviewed tasks offered again without `--again` | "keeps decisions made before quitting, and carries on from there next time" |
+| `--again` ignored | the same test |
+| A skip recorded as a keep | "asks again after an answer it doesn't understand, and records nothing for a skip" (and 1 more) |
+| Decisions saved only at the end | "keeps decisions made before quitting…" |
+| Ctrl+D read as keep | the same test |
+| A repaired task not marked | "shows each task with its checks…" |
+| CLI: `--again` not passed | "passes the generation id and --again through" |
+| `generate` no longer points at `review` | "lists written tasks by folder and rejected ones by why" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A reviewer edits a check wrongly | The task fails every agent, or passes anything | Nothing re-proves edited tasks yet; read the first runs' reasons |
+| Tasks moved or renamed by hand | Listed as "Already gone" | Review them by reading the folder; the record still has their history |
+| A very long solution file | Cut at 4,000 characters, with the count left | Open the solution JSON under `attempt-<n>/solutions/` |
+| Reviews ignored | Unreviewed tasks still run in `run` and `check` | By design for now; the dashboard can show reviewed and unreviewed apart |
+
+### Interview question
+
+**Q: Your system generates test cases with an LLM and validates them automatically. Why add human review, and how do you make it worth a person's time?**
+
+**Model answer:** Automatic validation answers "can this test be passed?". I prove each task by running its reference solution against its own checks in the same sandbox. But it can't answer "is this test worth running?" A check can be satisfiable and still test the wrong thing: an output format the prompt never asked for, or a request any program would make. A person is good at that judgment, but only if you put the right evidence in front of them. So the review shows one screen per task: the prompt as the agent sees it, each check in plain words next to it, why the task supposedly needs the docs, and the solution that actually passed. That last part is what makes the review fast. You can see at a glance whether the checks fit the work or were written around a trick. Decisions are saved after every task, so a reviewer can stop at any point. Deleting is guarded so a damaged record can't make it delete the wrong folder.
