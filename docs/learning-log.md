@@ -2440,3 +2440,119 @@ Guards broken on purpose (all 23 caught; three of them only after fixing the tes
 **Q: How do you know whether an LLM judge is good enough to trust?**
 
 **Model answer:** I measure it against people on a fixed set, and I make sure the set can actually show it failing. Most runs an evaluator sees are honest passes, so a judge that always says "pass" looks accurate on real data alone. I mix in reference solutions and planted cheats, programs written to pass every check while hard-coding output or ignoring a requirement, so the set has real negatives. A person labels every run blind: they see exactly the evidence the judge sees, never how the run was made, otherwise I'd be measuring the build script. Then I report Cohen's kappa rather than raw agreement, because kappa corrects for the chance agreement you get when one answer dominates. And I count the two kinds of error separately. For us a false fail is much worse than a miss, because it blames the docs for an agent's success. I also check the labeller: when a label contradicts how a planted run was built, it's flagged first. The set and labels are committed, so when the model or prompt changes I can rerun the same measurement and compare. Finally I'm honest about sample size: twenty runs tells me whether a judge is clearly good or clearly bad, not which of two similar models is better.
+
+## Step 2.7: `shakedown check <url>`
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADR:** [0034](decisions/0034-check-command.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/check-session.ts` | `CheckSessionSchema` (`check.json`): the tasks a check wrote, its runs with their docs pages read, per-task and overall pass rates, and the cost split |
+| `core/src/check-session/docs-reads.ts` | `docsPagesRead`: distinct docs pages a run fetched successfully, from its `http.jsonl` |
+| `core/src/check-session/session.ts` | `runCheckSession`: generation into the check's own folder, then the agents with what's left of the budget, then the summary. `splitBudget` and `summarize` |
+| `core/src/check-session/session.live.test.ts` | One small real check against Open-Meteo, capped at $1. Off by default |
+| `cli/src/commands/check.ts` | `shakedown check <url>`: flags and defaults, the key and Docker checked before any model call, progress, the summary and exit codes |
+| `cli/src/commands/generate.ts`, `run.ts` | Their progress printers and number parsers exported, so `check` prints exactly what they print |
+| Tests | Docs-page rules, the budget split, the session with stand-in generation and stand-in runs that write real run folders, the schema, and the command with stand-ins |
+
+### Why it exists
+
+This is the command the whole tool is named for: someone with only a docs URL finds out how well coding agents do with those docs. Phase 2's goal says "`shakedown check <url>` gives verdicts for generated tasks". Everything it needs was already built (the docs reader, the generator, proving, the orchestrator, the judge), so this step is mostly about the decisions that sit between them: where the tasks go, who pays for what, and what a pass actually means.
+
+### How it works
+
+**It joins existing parts and adds no new way to run anything.** `runCheckSession` calls `runGeneration` (the same code as `generate`), loads the tasks that survived, then calls `runAll` (the same code as `run`). New code only decides folders and budgets and adds up the results. A bug in proving or running would show up in `generate` and `run` too, where it's already tested.
+
+**Its own folder (your choice).** Tasks go to `.shakedown/checks/<checkId>/tasks/`. The project's `tasks/` folder is never touched, so a first try has no side effects, and a second check doesn't run the first one's tasks. `generate` is still the way to add tasks to a project. The summary says how to keep a task.
+
+**One budget (your choice).** `--budget` (default $5) covers everything. Generation can use all of it, because what it costs depends on the docs and is known before any run starts. The runs get what's left. When the judge is on, it takes a quarter of that and the agents get the rest. A config's own limits still cap each share. If writing the tasks used the whole budget, no run starts and the command exits 2 with the reason. That's tested, and so is the split.
+
+**The judge stays off (your choice)** unless `--judge` or a config's `judge` section turns it on. It isn't calibrated yet (2.6), and a false fail would blame the docs.
+
+**Docs pages read (your choice).** A pass doesn't prove the docs work if the model already knew the API from training. The proxy records every request, so code counts, for each run, the distinct pages on the docs host, at or under the docs root (or its `llms.txt`), that loaded with a 2xx. Query strings and trailing slashes don't make a page new. Redirects, 404s and blocked requests don't count. Each task shows its pass rate and the average pages read. Passes that read nothing are flagged. That follows the spec's rule: numbers come from code, never from a model.
+
+**Defaults for a stranger.** Without a config: Haiku as the agent, 3 repeats (one run per task tells you little about a pass rate), 6 tasks. With a config: its models and repeats. The CLI uses `fromFile` to tell a config that sets `repeats` apart from the schema's default of 1.
+
+**Exit codes.** A low pass rate is what `check` found out about the docs. It isn't a failure of the command, so it exits 0 unless `--min-pass-rate` asks for more. It exits 1 when no task survived, 2 for bad input or a budget used up before any run, and 3 when the environment isn't ready.
+
+**A name clash, caught by the compiler.** I first called the function `runCheck` and its result `CheckResult`. Both names were already taken, by the checks engine (one deterministic check) and the schemas (one check's result). TypeScript refused the duplicate export. "Check" now means two things in this codebase, so the new concept is a **check session** everywhere: `runCheckSession`, `CheckSessionSchema`, `core/src/check-session/`.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 589 tests passing and 14 skipped (the live tests and the calibration builder) in 68 files. Docker must be running.
+
+Without a key, in an empty folder, it stops before any work (exit 3):
+
+```bash
+(bin="$PWD/packages/cli/dist/bin.js"; cd "$(mktemp -d)" && env -u OPENROUTER_API_KEY node "$bin" check https://open-meteo.com/en/docs)
+```
+
+A small real check (capped at $1; prints the cost, each task's pass rate and the runs' docs pages read):
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 SHAKEDOWN_LIVE_KEEP=1 pnpm vitest run packages/core/src/check-session/session.live.test.ts)
+```
+
+The real command, from a scratch folder so nothing lands in the repository:
+
+```bash
+(set -a; . ./.env; set +a; bin="$PWD/packages/cli/dist/bin.js"; cd "$(mktemp -d)" && node "$bin" check https://open-meteo.com/en/docs -n 2 -r 2 --budget 2)
+```
+
+Open `check.json`, pick a run with 0 docs pages, and read its `http.jsonl` to confirm the count.
+
+Guards broken on purpose (all 25 caught):
+
+| Break | Caught by |
+|---|---|
+| Redirects and error pages count as docs read | "counts only 2xx responses: not redirects, errors, blocked or failed requests" |
+| Blocked requests count | the same test |
+| Any host counts | "leaves out other hosts, pages outside the root, the API, and look-alike paths" |
+| `/en/docsearch` counts as under `/en/docs` | the same test |
+| Query strings make a page distinct | "counts distinct pages at or under the docs root that loaded" |
+| `llms.txt` outside the docs path not counted | "counts llms.txt anywhere on the docs host" |
+| Tasks written into the project's `tasks/` | "writes tasks into its own folder, runs agents on them, and sums up each task" |
+| The OpenRouter key handed to tasks | the same test |
+| Generation not capped by the budget | the same test |
+| The agents get the whole budget, not what's left | that test, and "gives the judge its own share…" |
+| The judge gets no share | "gives the judge its own share…", "uses the default judge model…" |
+| The config's agent limit ignored | "keeps the config's limits, and never goes below nothing" |
+| The config's judge limit ignored | that test, and "gives the judge its own share…" |
+| Runs start with no budget left | "runs nothing, and says why, when writing the tasks spent the budget" |
+| The check's repeats ignored | "writes tasks into its own folder…" |
+| The config's judge model ignored | "gives the judge its own share of what's left, from the config's judge model". Before running the breaks I saw that nothing could observe the judge's model or limit, so I added a `createJudge` stand-in and two tests first |
+| The judge turned on when asked to be off | "writes tasks into its own folder…" |
+| Infrastructure errors count in the pass rate | that test, and "leaves infrastructure errors out of the pass rate and the docs average" |
+| Passes without docs not counted | the same two |
+| CLI: the schema's 1 repeat used without a config | "without a config: Haiku, 3 repeats, $5, no judge…" |
+| CLI: the config's judge section ignored | "takes the config's models, repeats and judge, and the flags over them" |
+| CLI: no Docker check before model calls | "without a config…", "stops before any model call when Docker isn't running…" |
+| CLI: a low pass rate fails the command by default | "without a config…" |
+| CLI: a budget spent before any run exits 0 | "exits 1 with no task, 2 when the budget ran out first, 3 when nothing could be judged" |
+| CLI: duplicate `--models` accepted | "reads comma-separated OpenRouter ids, and refuses none, duplicates or too many" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| No generated task survives | "No task survived", exit 1 | Read `generation.json`; try more `--max-pages` or another docs root |
+| Generation uses most of the budget | Few or no runs; "not run: the budget … was spent writing the tasks" | Raise `--budget`, or lower `--tasks` and `--max-pages` |
+| The agent reads docs another way (built-in knowledge, a search API on another host) | Many "read no docs" passes that did use docs | The count is a lower bound; read the run's `http.jsonl` |
+| The API lives under the docs path on the same host | API calls counted as docs pages | Visible in `http.jsonl`; narrow the rule if a real site does this |
+| Runs in progress overshoot the agents' share | Agents' cost a little above their share | Same as `run`: the budget is checked between runs |
+| Model-written checks are wrong in a way their reference solution doesn't expose | Agents fail tasks for the task's fault, not the docs' | Read the failing tasks; this is why `generate` says to read tasks before trusting a score. The judge and Phase 3's analysis help |
+| A stranger runs it in their repo | `.shakedown/` appears | It's gitignored by its own `.gitignore`; nothing else changes |
+
+### Interview question
+
+**Q: Your tool reports that coding agents pass 80% of tasks against some API's docs. What would make you distrust that number, and how did you design against it?**
+
+**Model answer:** Three things. First, the tasks: if a model wrote them, they might be wrong or trivially easy. So every generated task has to pass with its own reference solution in the same sandbox before it counts, and it has to hinge on something the docs teach that a model might not know. Second, the passes might not be genuine. An agent can print a constant and make one throwaway request so the checks pass. That's what the judge's `honest-work` criterion is for, and it can only turn a pass into a fail. Third, and easiest to miss: a genuine pass doesn't mean the docs helped. If the model already knew the API from training, the docs could be useless and you'd still see 80%. Because every request goes through a recording proxy, I count in code how many docs pages each run actually loaded, report the average per task, and flag passes that read no docs at all. And all of it is computed in code from recorded evidence, never estimated by a model, with infrastructure errors left out so a flaky Docker setup doesn't look like bad docs.

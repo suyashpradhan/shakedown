@@ -156,6 +156,67 @@ Exit codes:
 | 2 | A bad option or config, or the spend limit was reached before any task was proved |
 | 3 | Docker or the key isn't ready, the docs couldn't be read, or the model call for planning failed |
 
+### `shakedown check <url>`
+
+Docs URL in, verdicts out: writes tasks from the docs (as `generate` does, each proved by its reference solution), runs agents on them, and reports how each task did and how many docs pages the agents read ([ADR 0034](decisions/0034-check-command.md)). Findings and fixes come in Phase 3. Works without a config file.
+
+| Option | Description |
+|---|---|
+| `<url>` | The docs site's root, e.g. `https://resend.com/docs` |
+| `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` here, if there is one |
+| `-n, --tasks <n>` | Tasks to aim for, 1–20. Default 6. Fewer may survive |
+| `-r, --repeats <n>` | Runs per task and model, 1–20. Default: the config's `repeats`, or 3 without a config |
+| `--models <ids>` | The agent's OpenRouter models, comma-separated, up to 5. Default: the config's, or `anthropic/claude-haiku-5.5` |
+| `--budget <usd>` | The whole check's spend limit: writing tasks, the agents and the judge. Default 5 |
+| `--judge` / `--no-judge` | Judge passing runs, or don't. Default: on only if the config has a `judge` section |
+| `--generator-model <id>` | OpenRouter model that writes the tasks. Default `anthropic/claude-sonnet-5.5` |
+| `--max-pages <n>` | Docs pages to read, 1–1000. Default 50 |
+| `-j, --concurrency <n>` | Sandbox runs at the same time, 1–8. Default 2 |
+| `--min-pass-rate <rate>` | Exit 1 if fewer runs than this pass, 0–1. Default 0 (off) |
+
+It needs `OPENROUTER_API_KEY` and Docker, and checks Docker before the first model call.
+
+**Where things go.** Tasks are written to `.shakedown/checks/<checkId>/tasks/`, not to `./tasks`: a check never changes your project. Copy a task into `tasks/` to keep running it with `shakedown run`. The record is `check.json` beside them ([report-format.md](report-format.md)); the generation record and the runs are where `generate` and `run` keep theirs.
+
+**The budget.** Writing tasks may use all of it. The runs get what's left; when the judge is on, it takes a quarter of that. A config's `budget.maxUsdTotal` and `judge.maxUsd` still cap the agents and the judge. Like `run`, the agents' limit is checked between runs, so the runs in progress can go a little over.
+
+**Docs pages read** counts, per run, the distinct pages on the docs host at or under the docs root (or its `llms.txt`) that loaded with a 2xx response. A pass that read none is flagged: the model may have known the API already, so it doesn't show the docs work.
+
+```
+$ shakedown check https://open-meteo.com/en/docs -n 3
+Read 50 pages from https://open-meteo.com/en/docs (found by links) · stopped at --max-pages
+Writing 3 tasks: …
+Running 3 reference solutions in the sandbox
+  ✓ current-temperature-berlin
+  …
+Running agents: 3 tasks, 9 runs · agents up to $4.39
+✓ pass [1/9] current-temperature-berlin · openrouter/anthropic/claude-haiku-5.5 · repeat 1 (41.2s · $0.0021 · …)
+…
+
+Checked https://open-meteo.com/en/docs · 3 of 3 tasks written · anthropic/claude-haiku-5.5 · 3 repeats
+  ✓ current-temperature-berlin  3/3 pass · 1.3 docs pages a run
+  ~ air-quality-pm25            2/3 pass · 2.0 docs pages a run
+  ✗ marine-wave-height          0/3 pass · 3.7 docs pages a run
+9 runs: 5 pass, 4 fail · pass rate 56% · 2.3 docs pages a run
+1 pass read no docs: the model may have known the API already, so it doesn't show the docs work.
+Cost $0.6420 of $5 · tasks $0.6100 · agents $0.0320
+Tasks: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/tasks (copy them into tasks/ to run them again with shakedown run)
+Record: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/check.json
+```
+
+The output above is illustrative: no real check has been run yet, so tasks, pass rates and cost are made up.
+
+`✓` means every run of the task passed, `✗` none, `~` some. Runs that hit an infrastructure error are left out of pass rates and averages, and listed as errors.
+
+Exit codes:
+
+| Code | When |
+|---|---|
+| 0 | The check ran (a low pass rate is a finding, not a failure), and the pass rate is at least `--min-pass-rate` |
+| 1 | No task survived, or the pass rate is below `--min-pass-rate` |
+| 2 | A bad option or config, or the budget was spent writing tasks before any run |
+| 3 | Docker or the key isn't ready, the docs couldn't be read, every run hit an infrastructure error, or the provider refused the key |
+
 ### `shakedown label`
 
 Shows each run of the calibration set as the judge would see it, and records your answer for each criterion ([calibration.md](calibration.md), [ADR 0033](decisions/0033-calibration.md)). How a run was made isn't shown.
@@ -289,7 +350,7 @@ Scripts and CI can rely on these. Adding a code is allowed; changing what an exi
 | Command | Purpose | Phase |
 |---|---|---|
 | `shakedown runs` | List and inspect past runs | 1 |
-| `shakedown check <url>` | Generate → run → analyze → fix → verify → summary. Flags: `--tasks N`, `--repeats N`, `--models a,b`, `--budget $`, `--no-verify`, `--json` | 2–3 |
+| `shakedown check <url>`: analyze, fix, verify | Findings, fixes and measured lift after the runs; `--no-verify`, `--json` | 3–4 |
 | `shakedown init` | Interactive setup; writes `shakedown.config.ts` | 2 |
 | `shakedown analyze [runId]` | Findings for completed runs | 3 |
 | `shakedown fix [findingId]` | Generate fixes | 3 |

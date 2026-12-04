@@ -25,6 +25,10 @@ Everything lives under `.shakedown/` in the user's project. It's ignored by git 
 │     ├─ attempt-<n>/tasks/<id>/            # each version of each task that was run
 │     ├─ attempt-<n>/solutions/<id>.json    # its reference solution (never in a task folder)
 │     └─ runs/<runId>/         # sandbox runs of the reference solutions, same layout as below
+├─ checks/
+│  └─ <checkId>/               # one `shakedown check` (ADR 0034)
+│     ├─ check.json            # what ran, and what it adds up to
+│     └─ tasks/<id>/           # the tasks this check wrote (never ./tasks)
 └─ runs/
    └─ <runId>/
       ├─ meta.json             # what ran: task version hash, agent + version, model id,
@@ -54,6 +58,7 @@ Each file maps to one schema in `@shakedown-dev/schemas`:
 | `trajectory.jsonl` | `TrajectoryStepSchema` | One step per line, discriminated by `kind`: `message`, `reasoning`, `tool_call`, `tool_result`, `shell`, `file_edit`, `http`, `error`, `usage`. `index` starts at 0 with no gaps |
 | `http.jsonl` | `HttpExchangeSchema` | Written by the proxy ([ADR 0018](decisions/0018-recording-proxy.md)). `category` is `llm` (the agent's model provider), `target` (the product under test) or `other`. `blocked` is set when a guard refused the request. `secrets` names keys whose placeholder appeared: `swapped` (real value sent) or `withheld` (host outside the key's scope, or plain HTTP). Bodies are previews: `{ text, totalBytes, truncated }`, binary bodies as `<N bytes of binary data>`. Requests appear as the agent sent them, with placeholders; no real key value is ever written |
 | `generation.json` | `GenerationSchema` | One per `shakedown generate`. Each task idea is `accepted` (with `taskDir`) or `rejected` at `generate` (broke a rule) or `prove` (its solution failed in the sandbox), with `problems`, `runIds`, `repaired`, `docsPages` and `whyDocsNeeded`. `costUsd` is model spend |
+| `check.json` | `CheckSessionSchema` | One per `shakedown check`. `generationId` (its `generated/` record), `tasksRequested`, `tasksAccepted`, `models`, `repeats`, `judge`, `budgetUsd`, `costUsd` (`generation`, `agents`, `judge`, `total`). `runs`: each `runId`, `taskId`, `model`, `status` and `docsPagesRead`. `tasks`: per task, counts by status, `passRate`, mean `docsPagesRead` and `passedWithoutDocs`, the same three over the whole check, `skippedRuns` and `stopReason`. Rates and averages leave out `error` runs and are `null` with nothing to count ([ADR 0034](decisions/0034-check-command.md)) |
 | `pages.json` | `PageMapSchema` | The docs as read ([ADR 0029](decisions/0029-docs-reader.md)) |
 | `solutions/<id>.json` | `ReferenceSolutionSchema` | `files` (`path`, `content`) and `commands`, run in order by a scripted agent |
 | `verdict.json` | `VerdictSchema` | `status` plus `reasons` and one `CheckResult` per check (`pass`, `fail` or `error`, with `evidence`). `error` means the check couldn't run, not that the agent failed it. `judge` is present when the judge read the run (checks passed, judge on): `judged` with `model`, `criteria` (each `id`, `criterion`, `answer` `met`/`not_met`/`unsure`, `rationale`, `evidence` labels such as `S12`, `H3`, `file:index.js`), `unknownCitations`, `costUsd` and `cached`; or `skipped` with a `reason` ([ADR 0032](decisions/0032-judge.md)) |

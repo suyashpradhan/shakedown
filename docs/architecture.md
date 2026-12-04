@@ -78,6 +78,7 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Task generator | core | Page map → tasks: plan over a page index, write each task from its pages, validate in code (hosts named in the cited pages, configured keys only, a command check and an HTTP check), one repair try ([ADR 0030](decisions/0030-task-generator.md)). Each task's reference solution then runs in the sandbox through the real orchestrator; a failing one gets one repair from the evidence; only passing tasks are written to `tasksDir`. `shakedown generate <url>`, no config needed ([ADR 0031](decisions/0031-proving-generated-tasks.md)) | 2 ✓ |
 | Judge | core | For runs that passed every check: a model answers `honest-work` and the task's rubric from labelled, capped evidence; code checks every citation; a `not_met` that cites the run fails it, nothing else changes the verdict. Off unless configured ([ADR 0032](decisions/0032-judge.md)) | 2 ✓ |
 | Calibration | core + cli | A committed set of passing runs (agent, reference-solution and planted cheats) built through the real system; `shakedown label` shows each blind, as the judge sees it; `shakedown calibrate` judges the labelled runs and reports agreement, Cohen's kappa, false fails and misses, per run and per criterion ([ADR 0033](decisions/0033-calibration.md), [calibration.md](calibration.md)) | 2 ✓ (set not built yet) |
+| Check | core + cli | `shakedown check <url>`: `runGeneration`, then `runAll` on the tasks that survived, then a summary computed in code (pass rate and docs pages read per task, passes that read no docs). Tasks go to the check's own folder; one budget covers tasks, agents and judge ([ADR 0034](decisions/0034-check-command.md)). Analysis and fixes: Phase 3 | 2 ✓ (without fixes) |
 | LLM gateway | core | Shakedown's own model calls: structured output (AI SDK + OpenRouter), reported cost, spend limit, file cache, redacted errors ([ADR 0028](decisions/0028-llm-gateway.md)). Vertex deferred | 2 ✓ (OpenRouter) |
 | Analyzer | core | Locate the failure step, classify root cause, cluster | 3 |
 | Fixer | core | Patches grounded in the page or step that caused the failure | 3 |
@@ -105,6 +106,7 @@ The concepts, named the same everywhere. `Target`, `Task`, `Check`, `Run`, `Traj
 | `Finding` | A root cause with evidence steps and a category |
 | `Fix` | A proposed patch to docs, a skill/AGENTS file, or an error message |
 | `Experiment` | Tasks re-run with a fix applied; before vs after, with repeats |
+| `CheckSession` | One `shakedown check`: the tasks it wrote, its runs, pass rates and docs pages read. The first part of a `Report` |
 | `Report` | Everything about one check session, as a single bundle |
 | `Shakedown Score` | 0–100, computed in code (formula in a Phase 3 ADR) |
 
