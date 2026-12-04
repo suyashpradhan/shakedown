@@ -64,7 +64,9 @@ function project(config: Partial<ShakedownConfigInput> = {}): LoadedConfig {
 function fakeGeneration(ids: string[], costUsd: number, calls: RunGenerationOptions[] = []) {
   return async (options: RunGenerationOptions) => {
     calls.push(options);
-    const tasksDir = options.tasksDir ?? "";
+    const { tasksDir } = options;
+    // Never fall back to the current folder: a check must say where its tasks go.
+    if (tasksDir === undefined) throw new Error("runGeneration was given no tasksDir");
     const generation: Generation = {
       schemaVersion: SCHEMA_VERSION,
       generationId: "20261204-120000-open-meteo-test-ab12",
