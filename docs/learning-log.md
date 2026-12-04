@@ -1801,3 +1801,100 @@ Guards broken on purpose:
 **Q: You scope API keys to hosts in an egress proxy. What did that miss?**
 
 **Model answer:** The scheme. A host allowlist says where a key may go, not how it travels. Allowed hosts accepted port 80, so an agent writing `http://api.stripe.com` got the real key put into a plain-text request, and the proxy sent it across the internet before Stripe could refuse it. I fixed it in the one place that decides: the swap now requires `scheme == "https"`. The plain-HTTP request still goes through, with the placeholder, so the agent sees what it would see in real life. The interesting part is how it hid: the integration test checked the swap against a plain-HTTP echo server, so it was asserting the bug. The test now uses an HTTPS server with a certificate the proxy verifies, plus a plain-HTTP one that must receive only the placeholder. In general: when a test needs a shortcut, like plain HTTP to avoid certificates, check that the shortcut isn't the behavior under test.
+
+## Step 2.1: The LLM gateway
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADR:** [0028](decisions/0028-llm-gateway.md)
+**New dependencies:** `ai` 7.0.184 (the Vercel AI SDK) and `@openrouter/ai-sdk-provider` 3.1.0, both pinned exactly. `zod` 4.6.7 is now a direct dependency of `core`, since the gateway takes zod schemas.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/llm-gateway.ts` | `LlmGateway.generateObject`: one structured answer, with its cost, a spend limit, a file cache and redacted errors |
+| `core/src/atomic-write.ts` | `writeAtomic`, moved out of the run store so the cache can use it too |
+| `schemas/src/errors.ts` | `LLM_FAILED` (environment) and `BUDGET_EXCEEDED` (config) |
+| `core/src/llm-gateway.test.ts` | 26 tests against a local server that answers like OpenRouter |
+| `core/src/llm-gateway.live.test.ts` | One real call to Claude Sonnet 5.5 and one cached repeat, off by default |
+
+### Why it exists
+
+Phase 2 is the first time Shakedown calls a model for itself. The task generator (2.3) and the judge (2.5) both need the same things from every call:
+
+- an answer in a known shape;
+- its cost, counted against a limit;
+- no repeat charge for a question already answered;
+- errors that never print the key.
+
+Putting all of that in one place means neither feature has to get it right on its own, and a test of the gateway covers both.
+
+### How it works
+
+**Structured output.** In AI SDK v7, `generateObject` is deprecated. The supported form is `generateText` with `output: Output.object({ schema })`. We checked this in the installed package's types and docs, not from memory. The SDK turns the zod schema into JSON Schema and sends it as `response_format` with `strict: true`. The provider then constrains the model to that shape, and the SDK validates the answer again on the way back. Strict mode wants every property required, so answer schemas use `.nullable()` where a field may be empty.
+
+**Cost.** OpenRouter can return the dollar cost of each call with the response (usage accounting). The gateway turns it on for every call and reads `providerMetadata.openrouter.usage.cost`. If that number is missing, the gateway throws rather than assuming $0. Otherwise the limit would silently stop working, and that would be failing open.
+
+**The spend limit.** Before each call: if what we've spent so far is at or over `maxUsd`, refuse with `BUDGET_EXCEEDED`, without calling. It's a check, not a reservation: we don't know a call's price until it returns. So calls already in flight can each add their own cost, and the total can pass the limit by one call per concurrent caller. `maxOutputTokens` is required on every request, so that one call is bounded.
+
+**The cache.** The key is a SHA-256 over the canonical JSON of everything that shapes the answer:
+
+- the model, system prompt and prompt;
+- the JSON schema actually sent, so editing a field description counts as a new request;
+- the token limit and temperature;
+- a version number we can bump.
+
+Each answer is a file, written atomically. On the way back in it's validated again: a damaged file, or one that no longer fits the schema, is treated as a miss. Like the run store, the gateway refuses to write a file containing the key's value. Temperature defaults to 0, so a repeat is meant to give the same answer, and getting it free from the cache is exactly what we want.
+
+**Errors.** AI SDK errors come in a few kinds:
+
+- `APICallError`, with an HTTP status;
+- `RetryError`, wrapping the last error once retries run out;
+- `NoObjectGeneratedError`, when the answer doesn't fit the schema.
+
+Each becomes an `LLM_FAILED` with a hint (401 → check the key, 402 → out of credits, 404 → check the model id). The message is redacted: the key's value is replaced with `[secret OPENROUTER_API_KEY]`. The raw SDK error isn't attached as `cause`, because we don't control what it holds.
+
+**Testing without mocks.** `ai/test` in this version doesn't export a language-model mock. So the tests start a small HTTP server on `127.0.0.1` that speaks OpenRouter's chat completions format, and point the provider at it with `baseURL`. The real provider and the real SDK run unchanged. That's how we know the request really carries `usage: { include: true }`, `temperature: 0` and a strict JSON schema, which a mock couldn't show us.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 361 tests passing and 6 skipped (the live tests) in 37 files.
+
+The real thing, for well under a cent (run it from the repo root):
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/llm-gateway.live.test.ts)
+```
+
+It asks Claude Sonnet 5.5 to classify HTTP 404 into `{ status, family, meaning }`. It checks the answer and that a cost came back, then asks again and checks the second answer came from the cache at $0.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Spend check removed | "refuses calls once the reported cost reaches the limit" |
+| Redaction returns the text unchanged | "keeps the key out of errors, even when the server echoes it" |
+| Schema left out of the cache key | "makes a new call when the schema description changes" (a changed *field* is caught anyway: the saved answer fails revalidation) |
+| Cached answer not revalidated | "calls again when a saved answer is damaged or no longer fits the schema" |
+| Missing cost treated as $0 | "is an error when OpenRouter doesn't report the cost" |
+| Key check on cache writes removed | "never writes the key to the cache, even if the model repeats it" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A model that doesn't support strict JSON schema | `LLM_FAILED` from OpenRouter (400) on every call | Pick another model, or turn off `strict` for it (the provider has a setting) |
+| An answer schema with `.optional()` fields | OpenAI-routed models reject the schema | Use `.nullable()` |
+| OpenRouter stops reporting cost | Every call fails with "didn't report what the call cost" | ADR 0028 consequence: decide another bound before using that provider |
+| A bad answer gets cached | The same wrong answer every run | Change the prompt, or delete the cache folder |
+| Many concurrent callers near the limit | Total spend slightly over `maxUsd` | Expected and bounded (one call each); lower `maxOutputTokens` if it matters |
+
+### Interview question
+
+**Q: Your tool calls an LLM with users' money. How do you make sure it can't overspend, and what's the honest limit of that guarantee?**
+
+**Model answer:** Every call goes through one gateway. It reads the cost the provider reports for each call, adds it up, and refuses to start a new call once the total reaches the limit. Two details matter. First, if the provider doesn't report a cost, the call is an error. Treating it as zero would quietly turn the limit off, and a safety control should fail closed. Second, the check happens before a call, but the price is only known after it, so concurrent calls can each go over by one call. I bound that by requiring a maximum output length on every request, and I state the overshoot in the docs instead of claiming a hard cap. A reservation scheme would need a price table, and price tables go out of date. On top of that, a content-addressed cache means asking the same question twice costs nothing. That's both a saving and what makes the judge repeatable.

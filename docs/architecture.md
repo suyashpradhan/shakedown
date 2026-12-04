@@ -77,7 +77,7 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Docs reader | core | `llms.txt`, sitemap, pages → markdown page map | 2 |
 | Task generator | core | Page map → tasks with at least one deterministic check | 2 |
 | Judge | core | LLM rubric for what code can't check; calibrated | 2 |
-| LLM gateway | core | One interface over providers; structured output; cost; cache; budget | 2 |
+| LLM gateway | core | Shakedown's own model calls: structured output (AI SDK + OpenRouter), reported cost, spend limit, file cache, redacted errors ([ADR 0028](decisions/0028-llm-gateway.md)). Vertex deferred | 2 ✓ (OpenRouter) |
 | Analyzer | core | Locate the failure step, classify root cause, cluster | 3 |
 | Fixer | core | Patches grounded in the page or step that caused the failure | 3 |
 | Experiments | core | Re-run with a fix applied; lift across repeats | 3 |
