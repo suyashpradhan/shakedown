@@ -3214,3 +3214,115 @@ Guards broken on purpose (all 13 caught):
 **Q: How would you cluster LLM-generated root-cause descriptions of failures?**
 
 **Model answer:** I'd start from what the clusters are for, not from the text. Here each cluster drives one fix and one experiment, so a cluster should be "one place a fix goes": the category plus the docs page the classifier named, the task for a broken task, the rule for a sandbox problem. That key is structured data the classifier already returns. Grouping by it is free, deterministic and explainable: I can say exactly why two runs are in one finding. Clustering the free-text root causes, with a model or embeddings, sounds smarter, but the same cause is worded differently each call, similar wording doesn't mean the same fix, and a wrong merge sends one fix to solve two problems. I kept every distinct root-cause sentence inside the finding, so nothing is lost, and gave each finding a stable id from its key so the same problem can be tracked across checks. If real data shows the same problem split under two pages, a model merge step can be added on top. That's a decision for evidence, not for the first version.
+
+## Step 3.6: `shakedown analyze`, and analysis at the end of `check`
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0040](decisions/0040-analyze-command.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/analysis.ts` | The run summary types (`RunSummarySchema` and its parts) moved here from `core/src/analyze/summary.ts` as zod schemas, so they can be saved and read back; `CheckAnalysisSchema` for `analysis.json` |
+| `schemas/src/check-session.ts` | `costUsd.analysis` in `check.json` |
+| `core/src/analyze/analysis.ts` | `analyzeCheck`: every run of a check summarised, failed runs classified four at a time, findings grouped, `analysis.json` saved. `findCheck` (newest or named) and `readCheck` |
+| `core/src/analyze/classifier.ts` | `createClassifier` accepts no gateway: then only the rules run |
+| `core/src/check-session/session.ts` | `check` analyses at its end: a tenth of the budget left after writing tasks, only if some agent ran; `check.json` rewritten with the analysis cost |
+| `cli/src/commands/analyze.ts` | `shakedown analyze [checkId]` with `--model` and `--budget`; `formatAnalysis`, shared with `check` |
+| `cli/src/commands/check.ts` | `--no-analyze`, `--classifier-model`; prints progress, the analysis cost and the top 3 findings |
+| Tests | `analysis.test.ts` (5), new cases in `session.test.ts`, `analyze.test.ts` (cli, 7), a new case in `check.test.ts` |
+
+### Why it exists
+
+Steps 3.3 to 3.5 built the parts: a summary per run, a classifier per failure, findings per fix target. Nothing ran them on a real check or kept the result. The fixer, next, works from a saved finding (`shakedown fix [findingId]`), and the report shows them. This step is the pipe that joins them, and the first time a person sees "why did my runs fail?" from the CLI.
+
+### How it works
+
+**A check, not a run.** You chose `analyze [checkId]` over the spec's `[runId]`. A finding counts failed runs out of a task's runs and groups tasks that point at one page, so it needs a set of runs. The classifier needs the task's prompt and the docs it was written from. The check has all three in one place: `check.json` lists the runs, `tasks/` holds the tasks, and its generation holds `pages.json` and each task's `whyDocsNeeded`.
+
+**The flow** in `analyzeCheck`:
+1. read the generation's page map and record (a missing page map means the classifier works without docs, and `docsShown: false` says so);
+2. for each run: load the task, read its files, summarise it. A run that can't be read goes into `unreadable` with the reason; only a Shakedown bug stops the analysis;
+3. classify failed and incomplete runs, four at a time, each with the prompt, the docs reason and the page map. Rules first, model only if no rule applies;
+4. group into findings, with each task's run count from the summaries, so "3/3 runs" means three of all three;
+5. save `analysis.json` atomically, after parsing it with `CheckAnalysisSchema`.
+
+**No key, still useful.** Without `OPENROUTER_API_KEY`, `analyze` runs the rules, says so, and lists the rest as not classified. `classifierModel` is `null`, so the file doesn't claim a model that never ran.
+
+**Inside `check`** (you chose "yes, at the end"):
+- the classifier's share is a tenth of what's left after writing tasks, taken from the agents' share, as the judge's quarter is;
+- it runs only if some agent ran. While writing the session test for "nothing left to spend, only rules run", the test passed without exercising anything: agents only run when money is left, so the share is never empty when analysis starts. The branch was dead code, so I removed it and rewrote the test as "skips analysis when no run happened";
+- `check.json` is written before the analysis, then again with `costUsd.analysis`, so a failed analysis never loses the check's record;
+- the summary ends with the top 3 findings.
+
+**Why the summary types moved to schemas.** They were TypeScript interfaces. Saving them to disk means a later step (the fixer, the dashboard) reads them back, and a file read from disk is untrusted input until it's parsed. As zod schemas they're checked on write and on read, and a compile-time check keeps `CheckTypeSchema` equal to the task's check types.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm build && pnpm test
+```
+
+Expect 711 tests passing and 15 skipped in 79 files.
+
+On the real esimadvice check (no model call is made: every failure is explained by a rule):
+
+```bash
+node packages/cli/dist/bin.js analyze 20261204-124207-esimadvice-com-54c1
+```
+
+```
+Analyzing .shakedown/checks/20261204-124207-esimadvice-com-54c1 · 12 runs · anthropic/claude-sonnet-5.5 up to $1.00
+  [1/4] 20261204-124326-esim-dataset-headline-stats-r0-d2b9: task_defect (rule strict_process_check)
+  [2/4] 20261204-124538-esim-price-index-top3-per-gb-r0-56af: task_defect (rule strict_process_check)
+  [3/4] 20261204-124550-esim-price-index-top3-per-gb-r1-e8a5: task_defect (rule strict_process_check)
+  [4/4] 20261204-124620-esim-price-index-top3-per-gb-r2-4c86: task_defect (rule strict_process_check)
+
+12 runs · 4 failed: 4 by rule, 0 by model · $0.0000
+Findings, most runs first:
+  1. task_defect · task esim-price-index-top3-per-gb
+     The work passed every outcome check; only no-http-errors failed, after a failed request while the agent explored.
+     3/3 runs of esim-price-index-top3-per-gb · task-defect-30fa9021
+  2. task_defect · task esim-dataset-headline-stats
+     The work passed every outcome check; only no-http-errors failed, after a failed request while the agent explored.
+     1/3 runs of esim-dataset-headline-stats · task-defect-b936a09a
+task_defect means the test was wrong, not the docs: fix or drop the task.
+Record: .shakedown/checks/20261204-124207-esimadvice-com-54c1/analysis.json
+```
+
+Then try: no argument (the newest check), a made-up id (exit 2 with a hint), and `--budget 0` (exit 2 before anything is read).
+
+Guards broken on purpose (all 11 caught):
+
+| Break | Caught by |
+|---|---|
+| Any error reading a run stops the analysis | "lists a run it can't read instead of stopping, and analyses the rest" (the first version of this break didn't compile; re-run as `if (error instanceof Error) throw error`) |
+| Page map not passed to the classifier | "summarizes every run, classifies the failed ones with the docs, and saves analysis.json" |
+| Task's docs reason not passed | the same test |
+| `totalRuns` counts only failed runs | the same test, and "analyses the runs at the end with its share, and adds the cost to check.json" |
+| Newest check is the oldest | "finds the newest check, or the one named, and says how to make one when there's none" |
+| Analysis cost left out of the total | "analyses the runs at the end with its share, and adds the cost to check.json" |
+| `check.json` not rewritten with the analysis cost | the same test |
+| Classifier's share not taken from the agents | "gives the classifier a tenth of what's left when analysis is on" |
+| Analyses even when no run happened | "skips analysis when no run happened" |
+| Rules-only still reports a classifier model | "runs only the rules when the model key isn't set" |
+| `--no-analyze` ignored | "analyses by default, prints the top findings, and can be told not to" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The model path on a real failure | Untested so far: the real check's failures were all explained by rules | Run a check on a target whose failures the rules don't explain (EyeWall is next) and read the classifications |
+| Full-size prompts cost more than the measured $0.0067 | The tenth runs out; later failures show as "not classified: the spend limit was reached" | Raise `--budget`, or run `shakedown analyze` again with a bigger one: cached answers are free |
+| Concurrency of four hits a rate limit | Classifications fail after the gateway's two retries and are listed as not classified | Lower `ANALYSIS_CONCURRENCY` |
+| A run's files are deleted or broken | Listed under "Couldn't read", left out of counts | Expected; re-run the task if it matters |
+| The generation folder is gone | `docsShown: false`; the model classifies without the docs, with less to go on | Keep `generated/` with the check |
+| Runs from `shakedown run` | Can't be analysed | A later step can wrap them in a check-like record if the fixer needs it |
+
+### Interview question
+
+**Q: You add an expensive analysis step to the end of a pipeline that has one user-facing budget. How do you fit it in?**
+
+**Model answer:** First I decide whether it belongs in the pipeline at all. Here it's the point of the tool: a check that ends without saying why runs failed leaves the user to read trajectories. So it's on by default, with `--no-analyze` to turn it off, and a standalone command to redo it. For the money, I keep one budget, because two budgets are twice as hard to reason about. The analysis gets a fixed share, a tenth of what's left after the first stage, reserved up front and taken from the agents, so a run of expensive agents can't leave nothing to explain their failures. I size the share from a measured cost per call, not a guess, and say where that measurement is weak. The analysis only runs if there's something to analyse. And I write the main record before the analysis and again after it, so a failure in the new step can't lose what the old steps produced. Finally, a step that's cheap to repeat (cached model answers) can be generous about being re-run, so the standalone command is the escape hatch when the share wasn't enough.
