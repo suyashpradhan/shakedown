@@ -125,6 +125,8 @@ const EventSchema = z.discriminatedUnion("type", [
         cache: z.looseObject({ read: Count, write: Count }).catch({ read: 0, write: 0 }),
       }),
       cost: z.number().nonnegative().optional(),
+      /** Why the model call ended: `stop` (the agent's answer) or `tool-calls` (it wants tools run, then another call). */
+      reason: z.string().optional(),
     }),
   }),
   z.looseObject({
@@ -169,6 +171,8 @@ export interface ParsedOpenCodeOutput {
   errors: string[];
   /** Lines that weren't JSON, or events this adapter can't read. */
   unrecognized: number;
+  /** Why the last model call ended, as OpenCode reported it; undefined if none did. */
+  lastStepReason: string | undefined;
 }
 
 export interface ParseOptions {
@@ -190,6 +194,7 @@ function draftsFromOutput(output: string, previewBytes: number) {
   const usage: OpenCodeUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0, modelCalls: 0 };
   const errors: string[] = [];
   let unrecognized = 0;
+  let lastStepReason: string | undefined;
 
   for (const line of output.split("\n")) {
     if (line.trim() === "") continue;
@@ -236,6 +241,7 @@ function draftsFromOutput(output: string, previewBytes: number) {
         usage.outputTokens += step.outputTokens;
         usage.costUsd += cost ?? 0;
         usage.modelCalls++;
+        lastStepReason = e.part.reason;
         break;
       }
       case "error": {
@@ -249,7 +255,7 @@ function draftsFromOutput(output: string, previewBytes: number) {
       }
     }
   }
-  return { drafts, usage, errors, unrecognized };
+  return { drafts, usage, errors, unrecognized, lastStepReason };
 }
 
 /**
@@ -342,6 +348,7 @@ export interface OpenCodeRunResult {
   /** The prompt as a user message, then everything OpenCode reported. */
   steps: TrajectoryStep[];
   usage: OpenCodeUsage;
+  /** OpenCode's error events, and {@link CUT_SHORT} when the turn was cut short. */
   errors: string[];
   unrecognized: number;
   /** OpenCode's output exactly as printed: kept with the run as its raw events. */
@@ -350,12 +357,23 @@ export interface OpenCodeRunResult {
 }
 
 /**
+ * Why a run that OpenCode ended with exit code 0 is still an infrastructure
+ * error: its last model call ended asking for tools, so another call was due,
+ * and none came. An agent that finishes ends on a `stop` call. Seen when the
+ * host slept mid-run: the pending call's connection died and OpenCode exited
+ * cleanly, without an error event.
+ */
+export const CUT_SHORT =
+  "OpenCode stopped in the middle of the agent's turn: its last model call asked for tools, and the call that should have followed never finished. The connection to the model was probably lost.";
+
+/**
  * Runs OpenCode once in the sandbox and returns its normalized trajectory.
  *
  * Exit reasons: `timeout` when the time limit stopped it. `infra_error` when
  * OpenCode reported an error (its errors are all about reaching the model:
- * the provider refused, ran out of credit, or failed) or exited non-zero
- * without saying why. Either way the run says nothing about the docs.
+ * the provider refused, ran out of credit, or failed), exited non-zero
+ * without saying why, or exited cleanly in the middle of the agent's turn
+ * (see {@link CUT_SHORT}). Either way the run says nothing about the docs.
  * Otherwise `completed`, whatever the agent achieved: checks judge that.
  */
 export async function runOpenCode(
@@ -373,11 +391,16 @@ export async function runOpenCode(
     ...parsed.drafts,
   ];
 
+  const errors = [...parsed.errors];
   let exitReason: OpenCodeRunResult["exitReason"] = "completed";
   if (result.timedOut) {
     exitReason = "timeout";
   } else if (parsed.errors.length > 0) {
     exitReason = "infra_error";
+  } else if (result.exitCode === 0 && parsed.lastStepReason === "tool-calls") {
+    exitReason = "infra_error";
+    errors.push(CUT_SHORT);
+    drafts.push({ kind: "error", at: endedAt, source: "runner", message: CUT_SHORT });
   } else if (result.exitCode !== 0) {
     exitReason = "infra_error";
     const tail = result.stderr.trim().split("\n").slice(-5).join("\n");
@@ -397,7 +420,7 @@ export async function runOpenCode(
     endedAt,
     steps: numbered(drafts),
     usage: parsed.usage,
-    errors: parsed.errors,
+    errors,
     unrecognized: parsed.unrecognized,
     rawEvents: result.stdout,
     stderr: result.stderr,

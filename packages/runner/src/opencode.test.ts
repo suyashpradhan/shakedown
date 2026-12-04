@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { TrajectoryStepSchema } from "@shakedown-dev/schemas";
 import { describe, expect, it } from "vitest";
 import {
+  CUT_SHORT,
   DEFAULT_MAX_OUTPUT_TOKENS,
   OPENCODE_AGENT,
   OPENCODE_SESSION_TITLE,
@@ -291,6 +292,29 @@ describe("runOpenCode", () => {
       source: "runner",
       message: "OpenCode exited with 139: line 1\nSegmentation fault",
     });
+  });
+
+  it("calls a clean exit in the middle of the agent's turn an infrastructure failure", async () => {
+    // The first model call of a real run, which asked for tools, and nothing
+    // after: what OpenCode printed when the host slept and the next call's
+    // connection died. It still exited 0.
+    const firstCall = fixture("write-and-cat.jsonl").split("\n").slice(0, 4).join("\n");
+    const { sandbox } = fakeSandbox({ stdout: firstCall, exitCode: 0 });
+    const result = await runOpenCode(sandbox, spec);
+    expect(result.exitReason).toBe("infra_error");
+    expect(result.errors).toEqual([CUT_SHORT]);
+    expect(result.steps.at(-1)).toMatchObject({
+      kind: "error",
+      source: "runner",
+      message: CUT_SHORT,
+    });
+  });
+
+  it("calls a run that ends on the agent's answer completed, and reads why each call ended", async () => {
+    const { sandbox } = fakeSandbox({ stdout: fixture("write-and-cat.jsonl") });
+    expect((await runOpenCode(sandbox, spec)).exitReason).toBe("completed");
+    expect(parseOpenCodeOutput(fixture("write-and-cat.jsonl")).lastStepReason).toBe("stop");
+    expect(parseOpenCodeOutput("").lastStepReason).toBeUndefined();
   });
 
   it("reports the time limit as a timeout, keeping what happened before it", async () => {

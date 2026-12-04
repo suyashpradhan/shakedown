@@ -8,10 +8,18 @@ import {
   ShakedownConfigSchema,
   ShakedownError,
 } from "@shakedown-dev/schemas";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import type { LoadedConfig } from "./config.js";
+import { HostPauseWatch } from "./host-pause.js";
 import type { JudgeInput, RunJudge } from "./judge/judge.js";
-import { type AgentRunner, planRuns, type RunArm, type RunEvent, runAll } from "./orchestrator.js";
+import {
+  type AgentRunner,
+  hostPausedReason,
+  planRuns,
+  type RunArm,
+  type RunEvent,
+  runAll,
+} from "./orchestrator.js";
 import { RUN_FILES, RunStore } from "./run-store.js";
 import { Secret } from "./secrets.js";
 import { loadTasks } from "./tasks.js";
@@ -377,6 +385,61 @@ describe("runAll", () => {
     // The other worker finished the run it had going, and started no more.
     expect(started).toBeLessThanOrEqual(2);
     expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("calls a run the computer slept through an infrastructure error, whatever its checks saw", async () => {
+    const { loaded, tasks } = project(["slept", "awake"]);
+    // The watch's clock stands still except when the agent moves it: the
+    // first run's agent "closes the lid" for 7 minutes while it works.
+    let clock = Date.parse("2026-12-04T17:43:00Z");
+    const hostPause = new HostPauseWatch({ now: () => clock });
+    const outcome = await runAll({
+      loaded,
+      tasks,
+      secrets,
+      labels,
+      concurrency: 1,
+      hostPause,
+      agent: async (sandbox, spec) => {
+        const done = await goodAgent(sandbox, spec);
+        if (spec.prompt.startsWith("Task slept")) clock += 7 * 60_000;
+        clock += 1_000;
+        return done;
+      },
+    });
+
+    const byTask = (id: string) => outcome.runs.find((r) => r.run.task.manifest.id === id);
+    const slept = byTask("slept");
+    const awake = byTask("awake");
+    expect(slept?.exitReason).toBe("infra_error");
+    expect(slept?.verdict).toMatchObject({
+      status: "error",
+      reasons: [hostPausedReason(7 * 60_000 + 1_000)],
+    });
+    expect(slept?.verdict.reasons[0]).toContain("about 7 minutes");
+    // Its checks passed, and are kept, but they don't decide this run.
+    expect(slept?.verdict.checks.every((c) => c.status === "pass")).toBe(true);
+    const saved = new RunStore(loaded.paths.outDir).read(slept?.runId ?? "");
+    expect(saved.meta.exitReason).toBe("infra_error");
+    // Tasks run in name order, so "awake" ran first: the pause came after it.
+    expect(awake?.verdict.status).toBe("pass");
+    expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("runs a watch of its own for the call, ticking, and stops it after", async () => {
+    // Without ticks, the watch would take the time between two runs for a pause.
+    const start = vi.spyOn(HostPauseWatch.prototype, "start");
+    const stop = vi.spyOn(HostPauseWatch.prototype, "stop");
+    try {
+      const { loaded, tasks } = project(["idle"]);
+      const outcome = await runAll({ loaded, tasks, secrets, labels, agent: idleAgent });
+      expect(outcome.runs[0]?.verdict.status).toBe("fail");
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(stop).toHaveBeenCalledTimes(1);
+    } finally {
+      start.mockRestore();
+      stop.mockRestore();
+    }
   }, 300_000);
 
   it("judges only the runs that pass, and saves the judge's answer in the verdict", async () => {

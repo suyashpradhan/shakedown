@@ -211,6 +211,15 @@ export {
 } from "./generate/review.js";
 export type { SolutionFile, ValidTask } from "./generate/validate.js";
 export {
+  aboutDuration,
+  HOST_PAUSE_GAP_MS,
+  HOST_PAUSE_SLACK_MS,
+  HOST_PAUSE_TICK_MS,
+  type HostPause,
+  HostPauseWatch,
+  type HostPauseWatchOptions,
+} from "./host-pause.js";
+export {
   buildEvidence,
   dropNoisyFiles,
   EVIDENCE_LIMITS,
@@ -242,6 +251,7 @@ export {
   type AgentRunner,
   DEFAULT_CONCURRENCY,
   type FinishedRun,
+  hostPausedReason,
   MAX_CONCURRENCY,
   type PlannedRun,
   planRuns,

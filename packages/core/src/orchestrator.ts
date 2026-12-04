@@ -29,6 +29,7 @@ import {
 } from "@shakedown-dev/schemas";
 import { decideVerdict, parseHttpRecords, runChecks } from "./checks.js";
 import type { LoadedConfig } from "./config.js";
+import { aboutDuration, HostPauseWatch } from "./host-pause.js";
 import { applyJudge, type JudgeInput, type RunJudge } from "./judge/judge.js";
 import { newRunId, RunStore } from "./run-store.js";
 import { MODEL_PROVIDERS, type ResolvedSecret } from "./secrets.js";
@@ -150,6 +151,8 @@ export interface RunAllOptions {
   docker?: DockerCliOptions;
   /** An experiment's sides: each planned run runs once per arm (ADR 0042). */
   arms?: readonly RunArm[];
+  /** Notices the computer sleeping (ADR 0043). Default: one started for this call. Tests pass their own. */
+  hostPause?: HostPauseWatch;
 }
 
 export interface RunAllResult {
@@ -176,7 +179,6 @@ export interface RunAllResult {
  *   finish and clean up first.
  */
 export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
-  const { loaded, tasks, onEvent = () => {} } = options;
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > MAX_CONCURRENCY) {
     throw new ShakedownError("INVALID_ARGUMENT", `concurrency must be 1 to ${MAX_CONCURRENCY}`);
@@ -188,6 +190,20 @@ export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
   await ensureImage(PROXY_IMAGE, options.docker);
   await ensureImage(SANDBOX_IMAGE, options.docker);
 
+  const hostPause = options.hostPause ?? new HostPauseWatch().start();
+  try {
+    return await runPlan(options, concurrency, hostPause);
+  } finally {
+    if (options.hostPause === undefined) hostPause.stop();
+  }
+}
+
+async function runPlan(
+  options: RunAllOptions,
+  concurrency: number,
+  hostPause: HostPauseWatch,
+): Promise<RunAllResult> {
+  const { loaded, tasks, onEvent = () => {} } = options;
   const store = new RunStore(loaded.paths.outDir);
   const plan = planRuns(tasks, loaded.config, options.arms);
   const runs: FinishedRun[] = [];
@@ -213,7 +229,14 @@ export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
       if (run === undefined) return;
       let finished: FinishedRun;
       try {
-        finished = await runOne(run, { ...options, store, position, total: plan.length, onEvent });
+        finished = await runOne(run, {
+          ...options,
+          store,
+          position,
+          total: plan.length,
+          onEvent,
+          hostPause,
+        });
       } catch (error) {
         fatal ??= { error };
         return;
@@ -256,7 +279,13 @@ function providerRefusal(run: FinishedRun): string | undefined {
   return run.verdict.reasons.find((r) => /\((401|402|403)\)/.test(r));
 }
 
+/** Why a run the computer slept through is an infrastructure error. */
+export function hostPausedReason(pausedMs: number): string {
+  return `Infrastructure error: the computer slept or paused for ${aboutDuration(pausedMs)} during the run, so the sandbox froze and the agent's connections and time ran out. The run says nothing about the docs.`;
+}
+
 interface RunOneContext extends RunAllOptions {
+  hostPause: HostPauseWatch;
   store: RunStore;
   position: number;
   total: number;
@@ -308,6 +337,7 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
     await baseline(env);
 
     const agent = ctx.agent ?? runOpenCode;
+    const agentStarted = ctx.hostPause.now();
     const result = await agent(env, {
       model,
       prompt: task.prompt,
@@ -327,7 +357,12 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
     const results = await runChecks(task.manifest.checks, { sandbox: env, http: records });
     const workspaceDiff = await diff(env);
     writer.writeDiff(workspaceDiff);
+    // From the agent's start to its checks' end: a pause in there froze the
+    // sandbox and cut the agent's connections, whatever the checks then saw.
+    const pausedMs = ctx.hostPause.pausedMs(agentStarted);
+    if (pausedMs > 0) exitReason = "infra_error";
     verdict = decideVerdict({ runId, exitReason, checks: task.manifest.checks, results });
+    if (pausedMs > 0) verdict = { ...verdict, reasons: [hostPausedReason(pausedMs)] };
     judgeInput = {
       manifest: task.manifest,
       prompt: task.prompt,
