@@ -11,6 +11,7 @@ import {
   type Verdict,
 } from "@shakedown-dev/schemas";
 import { z } from "zod";
+import { fenceSafe } from "../fence.js";
 import type { LlmGateway } from "../llm-gateway.js";
 import { buildEvidence, type Evidence } from "./evidence.js";
 
@@ -74,17 +75,7 @@ export function judgePrompt(input: JudgeInput, evidence: Evidence): string {
   const criteria = criteriaFor(input.manifest)
     .map((c) => `- ${c.id}: ${c.criterion}`)
     .join("\n");
-  return `The task the agent was given:
-
-<task>
-${input.prompt.trim()}
-</task>
-
-Criteria:
-${criteria}
-
-<run>
-Checks:
+  const run = `Checks:
 ${evidence.checks}
 
 The agent's steps:
@@ -94,7 +85,18 @@ The agent's requests to the product:
 ${evidence.http || "(none)"}
 
 The workspace diff (what the agent changed):
-${evidence.diff}
+${evidence.diff}`;
+  return `The task the agent was given:
+
+<task>
+${fenceSafe(input.prompt.trim())}
+</task>
+
+Criteria:
+${criteria}
+
+<run>
+${fenceSafe(run)}
 </run>
 
 Answer every criterion by its id.`;
@@ -184,7 +186,7 @@ export function createJudge(options: { llm: LlmGateway; model: string }): RunJud
 }
 
 /** An error from the operating system, like ENOSPC or EACCES, rather than from code. */
-function isSystemError(error: unknown): error is NodeJS.ErrnoException {
+export function isSystemError(error: unknown): error is NodeJS.ErrnoException {
   // ShakedownError has a string code too (INTERNAL for the secret guard): not one of these.
   return (
     error instanceof Error &&

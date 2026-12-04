@@ -9,6 +9,21 @@ export {
 } from "@shakedown-dev/runner";
 export * from "@shakedown-dev/schemas";
 export {
+  CLASSIFIER_LIMITS,
+  CLASSIFIER_SYSTEM,
+  type ClassifierWire,
+  ClassifierWireSchema,
+  type ClassifyInput,
+  classifierPrompt,
+  createClassifier,
+  DEFAULT_CLASSIFIER_MODEL,
+  interpretClassification,
+  pagesFor,
+  type RunClassifier,
+  type ShownPage,
+} from "./analyze/classifier.js";
+export { classifyByRules, type RuleId, type RuleInput, type RuleMatch } from "./analyze/rules.js";
+export {
   type CheckKind,
   checkKind,
   type EventKind,
