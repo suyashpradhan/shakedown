@@ -10,6 +10,7 @@ import {
   readEnvFile,
   resolveSecrets,
   runAll,
+  runCheckSession,
   runDoctor,
   runGeneration,
 } from "@shakedown-dev/core";
@@ -43,6 +44,7 @@ export interface CliDeps {
   installSignalCleanup: typeof installSignalCleanup;
   loadConfigOrDefaults: typeof loadConfigOrDefaults;
   runGeneration: typeof runGeneration;
+  runCheckSession: typeof runCheckSession;
   dockerVersion: typeof dockerVersion;
   labelRuns: typeof labelRuns;
   calibrate: typeof calibrate;
@@ -60,6 +62,7 @@ export const defaultDeps: CliDeps = {
   installSignalCleanup,
   loadConfigOrDefaults,
   runGeneration,
+  runCheckSession,
   dockerVersion,
   labelRuns,
   calibrate,

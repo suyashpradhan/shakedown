@@ -112,7 +112,7 @@ export function registerGenerate(program: Command, ctx: CliContext): void {
           maxPages,
           concurrency,
           ...(options.tasksDir === undefined ? {} : { tasksDir: options.tasksDir }),
-          onEvent: (event) => printEvent(event, ctx, color),
+          onEvent: (event) => printGenerationEvent(event, ctx, color),
         }));
       } finally {
         uninstall();
@@ -130,7 +130,11 @@ function painter(color: boolean) {
 }
 
 /** Progress on stderr: what was read, written, run and repaired. */
-function printEvent(event: GenerationEvent, ctx: CliContext, color: boolean): void {
+export function printGenerationEvent(
+  event: GenerationEvent,
+  ctx: CliContext,
+  color: boolean,
+): void {
   const paint = painter(color);
   const say = (text: string) => ctx.io.stderr(`${text}\n`);
   switch (event.type) {
@@ -219,7 +223,7 @@ function first(problems: readonly string[]): string {
   return text.length > 200 ? `${text.slice(0, 200)}…` : text;
 }
 
-function integer(flag: string, value: string | undefined, min: number, max: number): number {
+export function integer(flag: string, value: string | undefined, min: number, max: number): number {
   const n = Number(value);
   if (value === undefined || !Number.isInteger(n) || n < min || n > max) {
     throw new ShakedownError(

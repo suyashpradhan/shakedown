@@ -22,6 +22,21 @@ export {
   readCalibrationSet,
   readLabels,
 } from "./calibration/set.js";
+export { docsPagesRead } from "./check-session/docs-reads.js";
+export {
+  CHECK_FILE,
+  CHECKS_DIR,
+  type CheckSessionEvent,
+  type CheckSessionResult,
+  DEFAULT_AGENT_MODEL,
+  DEFAULT_CHECK_BUDGET_USD,
+  DEFAULT_CHECK_REPEATS,
+  JUDGE_BUDGET_SHARE,
+  type RunCheckSessionOptions,
+  runCheckSession,
+  splitBudget,
+  summarize,
+} from "./check-session/session.js";
 export {
   type CheckContext,
   decideVerdict,

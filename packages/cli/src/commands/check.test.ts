@@ -1,0 +1,335 @@
+import { join } from "node:path";
+import {
+  type CheckSession,
+  type LoadedConfig,
+  type RunCheckSessionOptions,
+  SCHEMA_VERSION,
+  Secret,
+  ShakedownConfigSchema,
+  ShakedownError,
+} from "@shakedown-dev/core";
+import { describe, expect, it } from "vitest";
+import { type CliDeps, defaultDeps } from "../context.js";
+import { ExitCode } from "../exit-codes.js";
+import { run } from "../program.js";
+import { checkExitCode, formatCheckSummary, parseModels } from "./check.js";
+
+const cwd = process.cwd();
+const HAIKU = { provider: "openrouter" as const, id: "anthropic/claude-haiku-5.5" };
+
+function session(overrides: Partial<CheckSession> = {}): CheckSession {
+  const run = (taskId: string, status: CheckSession["runs"][number]["status"], pages: number) => ({
+    runId: `20261204-121000-${taskId}-r0-ab12`,
+    taskId,
+    model: HAIKU,
+    status,
+    docsPagesRead: pages,
+  });
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    checkId: "20261204-120000-open-meteo-test-ab12",
+    startUrl: "https://open-meteo.test/en/docs",
+    startedAt: "2026-12-04T12:00:00.000Z",
+    endedAt: "2026-12-04T12:30:00.000Z",
+    generationId: "20261204-120000-open-meteo-test-cd34",
+    tasksRequested: 3,
+    tasksAccepted: 3,
+    models: [HAIKU],
+    repeats: 2,
+    judge: false,
+    budgetUsd: 5,
+    costUsd: { generation: 0.61, agents: 0.0123, judge: 0, total: 0.6223 },
+    runs: [
+      run("current-temperature", "pass", 2),
+      run("current-temperature", "pass", 0),
+      run("air-quality", "pass", 1),
+      run("air-quality", "fail", 3),
+      run("marine", "fail", 1),
+      run("marine", "error", 0),
+    ],
+    tasks: [
+      {
+        taskId: "current-temperature",
+        title: "Current temperature",
+        runs: 2,
+        pass: 2,
+        fail: 0,
+        incomplete: 0,
+        error: 0,
+        passRate: 1,
+        docsPagesRead: 1,
+        passedWithoutDocs: 1,
+      },
+      {
+        taskId: "air-quality",
+        title: "Air quality",
+        runs: 2,
+        pass: 1,
+        fail: 1,
+        incomplete: 0,
+        error: 0,
+        passRate: 0.5,
+        docsPagesRead: 2,
+        passedWithoutDocs: 0,
+      },
+      {
+        taskId: "marine",
+        title: "Marine",
+        runs: 2,
+        pass: 0,
+        fail: 1,
+        incomplete: 0,
+        error: 1,
+        passRate: 0,
+        docsPagesRead: 1,
+        passedWithoutDocs: 0,
+      },
+    ],
+    passRate: 0.6,
+    docsPagesRead: 1.4,
+    passedWithoutDocs: 1,
+    skippedRuns: 0,
+    ...overrides,
+  };
+}
+
+const DIR = join(cwd, ".shakedown/checks/20261204-120000-open-meteo-test-ab12");
+
+describe("formatCheckSummary", () => {
+  it("shows each task's passes and docs read, flags passes without docs, and the cost", () => {
+    expect(formatCheckSummary(session(), DIR, false)).toBe(
+      [
+        "",
+        "Checked https://open-meteo.test/en/docs · 3 of 3 tasks written · anthropic/claude-haiku-5.5 · 2 repeats",
+        "  ✓ current-temperature  2/2 pass · 1.0 docs page a run",
+        "  ~ air-quality          1/2 pass · 2.0 docs pages a run",
+        "  ✗ marine               0/1 pass · 1.0 docs page a run · 1 error",
+        "6 runs: 3 pass, 2 fail, 1 error · pass rate 60% · 1.4 docs pages a run",
+        "1 pass read no docs: the model may have known the API already, so it doesn't show the docs work.",
+        "Cost $0.6223 of $5 · tasks $0.6100 · agents $0.0123",
+        "Tasks: .shakedown/checks/20261204-120000-open-meteo-test-ab12/tasks (copy them into tasks/ to run them again with shakedown run)",
+        "Record: .shakedown/checks/20261204-120000-open-meteo-test-ab12/check.json",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("says when nothing was run, and why", () => {
+    const none = formatCheckSummary(
+      session({ tasksAccepted: 0, tasks: [], runs: [], passRate: null, docsPagesRead: null }),
+      DIR,
+      false,
+    );
+    expect(none).toContain("No task survived, so nothing was run.");
+    expect(none).not.toContain("Tasks:");
+    const spent = formatCheckSummary(
+      session({
+        runs: [],
+        skippedRuns: 6,
+        stopReason: "the budget of $1 was spent writing the tasks ($1.0200)",
+        judge: true,
+      }),
+      DIR,
+      false,
+    );
+    expect(spent).toContain("6 not run: the budget of $1 was spent writing the tasks ($1.0200)");
+    expect(spent).toContain("· judged");
+    expect(spent).toContain("· judge $0.0000");
+  });
+});
+
+describe("checkExitCode", () => {
+  it("exits 0 when the check ran, whatever the pass rate, unless a minimum is asked for", () => {
+    expect(checkExitCode(session(), 0)).toBe(ExitCode.Success);
+    expect(checkExitCode(session(), 0.6)).toBe(ExitCode.Success);
+    expect(checkExitCode(session(), 0.7)).toBe(ExitCode.TasksFailed);
+  });
+
+  it("exits 1 with no task, 2 when the budget ran out first, 3 when nothing could be judged", () => {
+    expect(checkExitCode(session({ tasksAccepted: 0, runs: [] }), 0)).toBe(ExitCode.TasksFailed);
+    expect(checkExitCode(session({ runs: [], skippedRuns: 6 }), 0)).toBe(
+      ExitCode.UsageOrConfigError,
+    );
+    expect(checkExitCode(session({ passRate: null }), 0)).toBe(ExitCode.EnvironmentError);
+    expect(
+      checkExitCode(session({ stopReason: "the model provider refused the request: (401)" }), 0),
+    ).toBe(ExitCode.EnvironmentError);
+  });
+});
+
+describe("parseModels", () => {
+  it("reads comma-separated OpenRouter ids, and refuses none, duplicates or too many", () => {
+    expect(parseModels("a/one, b/two")).toEqual([
+      { provider: "openrouter", id: "a/one" },
+      { provider: "openrouter", id: "b/two" },
+    ]);
+    for (const bad of [",", "a/one,a/one", "a,b,c,d,e,f"]) {
+      expect(() => parseModels(bad)).toThrow(ShakedownError);
+    }
+  });
+});
+
+describe("shakedown check", () => {
+  const modelKey = {
+    secret: new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001"),
+    hosts: ["openrouter.ai"],
+  };
+
+  function harness(
+    config: Record<string, unknown> = {},
+    fromFile = false,
+    overrides: Partial<CliDeps> = {},
+  ) {
+    let out = "";
+    let err = "";
+    const order: string[] = [];
+    const calls: { session: RunCheckSessionOptions[]; config: unknown[] } = {
+      session: [],
+      config: [],
+    };
+    const loaded: LoadedConfig = {
+      path: join(cwd, "shakedown.config.ts"),
+      config: ShakedownConfigSchema.parse({ models: [HAIKU], ...config }),
+      paths: { tasksDir: join(cwd, "tasks"), outDir: join(cwd, ".shakedown") },
+      hash: "c".repeat(64),
+    };
+    const deps: CliDeps = {
+      ...defaultDeps,
+      loadConfigOrDefaults: async (options) => {
+        calls.config.push(options);
+        return { ...loaded, fromFile };
+      },
+      readEnvFile: () => ({}),
+      resolveSecrets: () => [modelKey],
+      dockerVersion: async () => {
+        order.push("docker");
+        return {
+          client: { version: "29.0.0", context: "default" },
+          server: { version: "29.0.0", apiVersion: "1.52", os: "linux", arch: "arm64" },
+        };
+      },
+      installSignalCleanup: () => () => {},
+      runCheckSession: async (options) => {
+        order.push("check");
+        calls.session.push(options);
+        options.onEvent?.({ type: "running", tasks: 3, runs: 6, agentsUsd: 4.39, judgeUsd: 0 });
+        return { check: session(), dir: DIR };
+      },
+      ...overrides,
+    };
+    const io = {
+      stdout: (t: string) => {
+        out += t;
+      },
+      stderr: (t: string) => {
+        err += t;
+      },
+    };
+    return { deps, io, calls, order, out: () => out, err: () => err };
+  }
+
+  const check = (h: ReturnType<typeof harness>, ...args: string[]) =>
+    run(["node", "shakedown", "check", "https://open-meteo.test/en/docs", ...args], h.io, h.deps);
+
+  it("without a config: Haiku, 3 repeats, $5, no judge; Docker checked before any model call", async () => {
+    const h = harness();
+    expect(await check(h)).toBe(ExitCode.Success);
+    expect(h.order).toEqual(["docker", "check"]);
+    expect(h.calls.config).toEqual([{ defaultModel: HAIKU }]);
+    expect(h.calls.session[0]).toMatchObject({
+      startUrl: "https://open-meteo.test/en/docs",
+      modelKey: modelKey.secret,
+      budgetUsd: 5,
+      models: [HAIKU],
+      repeats: 3,
+      judge: false,
+      generatorModel: "anthropic/claude-sonnet-5.5",
+      count: 6,
+      maxPages: 50,
+      concurrency: 2,
+    });
+    expect(h.err()).toContain("Running agents: 3 tasks, 6 runs · agents up to $4.39");
+    expect(h.out()).toContain("pass rate 60%");
+  });
+
+  it("takes the config's models, repeats and judge, and the flags over them", async () => {
+    const config = {
+      models: [{ provider: "openrouter", id: "m/config" }],
+      repeats: 5,
+      judge: {},
+    };
+    const fromConfig = harness(config, true);
+    await check(fromConfig);
+    expect(fromConfig.calls.session[0]).toMatchObject({
+      models: [{ provider: "openrouter", id: "m/config" }],
+      repeats: 5,
+      judge: true,
+    });
+
+    const flags = harness(config, true);
+    await check(
+      flags,
+      "--models",
+      "a/one,b/two",
+      "-r",
+      "2",
+      "--no-judge",
+      "--budget",
+      "1.5",
+      "-n",
+      "4",
+      "--generator-model",
+      "m/writer",
+    );
+    expect(flags.calls.session[0]).toMatchObject({
+      models: [
+        { provider: "openrouter", id: "a/one" },
+        { provider: "openrouter", id: "b/two" },
+      ],
+      repeats: 2,
+      judge: false,
+      budgetUsd: 1.5,
+      count: 4,
+      generatorModel: "m/writer",
+    });
+
+    const judged = harness();
+    await check(judged, "--judge");
+    expect(judged.calls.session[0]?.judge).toBe(true);
+  });
+
+  it("refuses a bad budget or URL before doing anything", async () => {
+    for (const args of [
+      ["--budget", "0"],
+      ["--budget", "abc"],
+      ["-r", "0"],
+    ]) {
+      const h = harness();
+      expect(await check(h, ...args)).toBe(ExitCode.UsageOrConfigError);
+      expect(h.order).toEqual([]);
+    }
+    const h = harness();
+    expect(await run(["node", "shakedown", "check", "open-meteo.test"], h.io, h.deps)).toBe(
+      ExitCode.UsageOrConfigError,
+    );
+  });
+
+  it("stops before any model call when Docker isn't running, or the key isn't set", async () => {
+    const noDocker = harness({}, false, {
+      dockerVersion: async () => {
+        throw new ShakedownError("DOCKER_UNAVAILABLE", "Docker isn't running");
+      },
+    });
+    expect(await check(noDocker)).toBe(ExitCode.EnvironmentError);
+    expect(noDocker.calls.session).toEqual([]);
+
+    const noKey = harness({}, false, { resolveSecrets: () => [] });
+    expect(await check(noKey)).toBe(ExitCode.EnvironmentError);
+    expect(noKey.order).toEqual([]);
+    expect(noKey.err()).toContain("not set: OPENROUTER_API_KEY");
+  });
+
+  it("exits 1 below --min-pass-rate", async () => {
+    expect(await check(harness(), "--min-pass-rate", "0.8")).toBe(ExitCode.TasksFailed);
+  });
+});

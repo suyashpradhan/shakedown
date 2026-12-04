@@ -74,7 +74,7 @@ export function registerRun(program: Command, ctx: CliContext): void {
           secrets,
           concurrency,
           ...(judge === undefined ? {} : { judge }),
-          onEvent: (event) => printEvent(event, ctx, color),
+          onEvent: (event) => printRunEvent(event, ctx, color),
         });
       } finally {
         uninstall();
@@ -117,7 +117,7 @@ function label(run: FinishedRun["run"]): string {
 }
 
 /** Progress on stderr; each finished run on stdout, with its first reason when it didn't pass. */
-function printEvent(event: RunEvent, ctx: CliContext, color: boolean): void {
+export function printRunEvent(event: RunEvent, ctx: CliContext, color: boolean): void {
   const paint = (style: Parameters<typeof styleText>[0], text: string) =>
     color ? styleText(style, text, { validateStream: false }) : text;
   if (event.type === "started") {
@@ -213,7 +213,7 @@ function integer(flag: string, value: string, min: number, max: number): number 
   return n;
 }
 
-function rate(flag: string, value: string): number {
+export function rate(flag: string, value: string): number {
   const n = Number(value);
   if (value.trim() === "" || !Number.isFinite(n) || n < 0 || n > 1) {
     throw new ShakedownError(
