@@ -31,6 +31,18 @@ export {
   runDoctor,
 } from "./doctor.js";
 export {
+  DEFAULT_GENERATOR_MODEL,
+  DEFAULT_TASK_COUNT,
+  type GenerateEvent,
+  type GenerateTasksOptions,
+  type GenerateTasksResult,
+  generateTasks,
+  MAX_TASK_COUNT,
+  type RejectedTask,
+} from "./generate/generator.js";
+export type { KeyInfo } from "./generate/prompts.js";
+export type { GeneratedTask, SolutionFile } from "./generate/validate.js";
+export {
   LLM_CACHE_VERSION,
   LlmGateway,
   type LlmGatewayOptions,

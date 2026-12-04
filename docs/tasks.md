@@ -63,6 +63,7 @@ checks:
 | `maxSteps` | yes | 1–1000. Recorded, but **not enforced yet**; see [ADR 0024](decisions/0024-orchestrator.md) |
 | `tags` | no | Slugs, for grouping in reports |
 | `hosts` | no | API hosts the agent may call, e.g. `api.open-meteo.com`. Bare hostnames, no `https://` |
+| `docsPages` | no | URLs of the docs pages a developer would need for this task. Generated tasks list the pages they were written from |
 | `checks` | yes | At least one, each with its own `id`. See below |
 
 Unknown keys are rejected, so a typo such as `timeout:` fails with a message naming it instead of being silently ignored.

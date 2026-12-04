@@ -41,6 +41,11 @@ export const TaskManifestSchema = z.strictObject({
    * host is allowed automatically; everything else is blocked by the proxy.
    */
   hosts: z.array(HostnameSchema).default([]),
+  /**
+   * Docs pages a developer would need to read to do the task. Generated tasks
+   * list the pages they were written from; Phase 3 checks whether agents read them.
+   */
+  docsPages: z.array(z.httpUrl()).default([]),
   /** How success is decided. At least one: a task with no checks verifies nothing. */
   checks: z
     .array(CheckSpecSchema)

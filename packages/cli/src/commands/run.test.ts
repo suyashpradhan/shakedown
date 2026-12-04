@@ -30,6 +30,7 @@ const task = (id: string): Task => ({
     maxSteps: 20,
     tags: [],
     hosts: [],
+    docsPages: [],
     checks: [{ id: "c", description: "C.", type: "fileExists", path: "a.txt" }],
   },
 });
