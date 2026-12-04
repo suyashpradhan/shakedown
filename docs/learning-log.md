@@ -2716,3 +2716,90 @@ Guards broken on purpose:
 **Q: Your judge's failures are sorted into "skip and keep going" and "a bug: stop everything". How did a full disk end up in the wrong group, and how did you fix it without hiding bugs?**
 
 **Model answer:** The rule sorted by error type: the model call failing or the budget running out meant skip, and anything else meant a bug. Caching the answer is a file write, and a failed file write is a plain Node error, so it fell into "bug". In the orchestrator that throw happened after the sandbox was gone and before the verdict was written, so it lost a finished run and stopped the batch, all over an environment problem. Catching everything would have fixed it and quietly turned every future bug into "not judged". So I sorted by where the error came from instead: an `Error` with a string `code` like `ENOSPC` comes from the operating system. The catch is that our own `ShakedownError` also has a string `code`, so I had to exclude it explicitly, or the secret guard (which must stop everything) would have been skipped. Each side of that line has a test. In general: when you widen an error handler, write the test for what must still throw, not just for what must now be caught.
+
+## Step 3.2: reading `llms.txt` and OpenAPI documents
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0036](decisions/0036-llms-txt-and-openapi-pages.md) (amends 0029 and 0034)
+**New dependencies:** none (`yaml` was already in core).
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/docs/openapi.ts` | `parseOpenApi` (JSON, then YAML with an alias cap) and `openApiToMarkdown`: servers, authentication, one `## METHOD /path` section per operation with parameters, their limits, request body and responses. `shape` writes schemas TypeScript-style |
+| `core/src/docs/discover.ts` | `looksLikeSpec` (`openapi*.json`, `swagger*.yaml`, …) and `findSpecUrls`: specs a page points at in links, data attributes or inline scripts |
+| `core/src/docs/reader.ts` | The `llms.txt` becomes the first page. Specs become `openapi` pages. `DocsScope.admits` lets a spec on the same origin in, wherever its path |
+| `schemas/src/docs.ts` | `DocsPage.format` gains `openapi` |
+| `core/src/check-session/docs-reads.ts` | A docs read must be a GET of a page (HTML, markdown, text), an `llms.txt` or a spec. API JSON no longer counts |
+| Tests | The converter (3.1, 2.0, YAML, refs, cycles, caps, an alias bomb), spec discovery, the reader against fake sites (Scalar-only page, spec outside the path, spec on another site, robots), docs reads (API on the docs host, case of headers, POSTs) |
+
+### Why it exists
+
+Step 3.1 looked for a real Phase 3 target: a keyless API that a cheap model is unlikely to know, so failures come from the docs and not from memory. Three good candidates came up, and our reader couldn't use two of them. EyeWall and ForLab publish an `llms.txt`, an `openapi.json`, and a reference page that Scalar draws in the browser with JavaScript. The reader skipped all three: the `llms.txt` was only a list of links, JSON wasn't a page, and the page had no text without JavaScript. API-first products often publish docs like this. If Shakedown can't read them, it can't test them.
+
+### How it works
+
+**The `llms.txt` is the model-facing overview,** so its text is now a page, first. On these sites it's where the base URL, authentication, rate limits and licence are written. Its links are still used to find pages, but only when some are in scope. ForLab's root `llms.txt` links only a spec outside `/docs` and the Scalar page, so before this step it found nothing.
+
+**A spec is plain data, so we write it out instead of rendering it.** Scalar, Redoc and Swagger UI all draw the same thing: the OpenAPI document. Reading the document directly gives everything those pages show, without a browser. `openApiToMarkdown` writes compact text, for example `{ id: string (uuid), wind?: number | null, track?: Point[] }`, with `$ref`s followed, cycles stopped by name, and caps on depth, enums, properties and length. Parameters show their limits (`integer (default 20, 1–100)`), because breaking one gets a 400. EyeWall's spec goes from 97,383 characters of JSON to 44,453 of markdown. That matters, because the generator shares 120,000 characters between the pages a task cites.
+
+**Finding the spec behind a JavaScript page.** `findSpecUrls` takes any quoted string in the HTML that ends in a spec-like file name. So `"url": "/openapi.json"` inside Scalar's config script counts as a link, and so do `data-openapi-url`, Redoc's `spec-url` and a plain `<a>`. The Scalar page itself is still skipped ("no text…"), but its links are followed first.
+
+**Scope gets one narrow exception.** Specs often live under the API's path (`/geo/v1/openapi.json`), not the docs' (`/docs`). `admits(url)` accepts a spec-like URL anywhere on the same origin. A spec on another origin is never fetched, for the same reason redirects to other origins aren't followed. A spec-named file that turns out not to be a spec is skipped as "outside the docs".
+
+**Docs reads stop counting API calls.** EyeWall's docs root is the whole host, and the API is on that host too. So every successful API call counted as reading a docs page, and "passed without reading docs" could never fire. Now, under the docs root, only responses served as a page count (HTML, markdown, plain text, XHTML, or no content type). The `llms.txt` and specs count anywhere on the host. Only GETs count. The proxy records headers in the server's casing (`Content-Type`), so the lookup ignores case.
+
+**What the real sites give now:**
+
+| Site | Before | After |
+|---|---|---|
+| esimadvice.com/developers | 1 page | 3: `llms.txt`, the HTML page, the spec (10,132 characters) |
+| api.eyewallanalytics.com | `DOCS_UNREADABLE` | 2: `llms.txt`, the spec (44,453 characters); `/docs` skipped |
+| api.forlab.io/docs | `DOCS_UNREADABLE` | 2: `llms.txt`, the spec (20,456 characters); `/docs/geo` skipped |
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 628 tests passing and 14 skipped in 71 files.
+
+Read a real site with the new reader (no key needed, a few requests to the site):
+
+```bash
+node --input-type=module -e 'const { readDocs } = await import("./packages/core/dist/index.js"); const m = await readDocs("https://api.eyewallanalytics.com/", { maxPages: 5 }); console.log(m.pages.map(p => `${p.format} ${p.url}`)); console.log(m.pages.find(p => p.format === "openapi").markdown.slice(0, 1500));'
+```
+
+Expect an `llms.txt` page and an `openapi` page, and the start of the reference: servers, then `## GET /v1/leagues`.
+
+Guards broken on purpose (all 6 caught):
+
+| Break | Caught by |
+|---|---|
+| `admits` drops the same-origin check (any spec-like URL) | "never reads a spec on another site" |
+| The `llms.txt` page ignores `robots.txt` | "leaves out an llms.txt that robots.txt disallows, with the reason" |
+| Docs reads count any content type under the root | "leaves out the API's JSON when the docs are at the root of the API's host" (and 1 more) |
+| The content-type lookup is case-sensitive | the same two tests |
+| YAML aliases unlimited | "refuses a YAML alias bomb instead of expanding it" |
+| Parameter limits not shown | "writes one ## section per operation, with merged parameters and shapes" |
+
+Two test expectations of mine were wrong at first and the code was right. A response schema nested 4 levels deep shows `Point[]` by name, as designed. A `$ref` that doesn't resolve shows its name, which says more than `unknown`. The tests did find a real bug: an array of objects was wrapped in parentheses, `({ … })[]`, whenever any field inside was nullable, because the check looked for ` | ` anywhere. `isUnion` now looks only at the top level.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Docs on `docs.x.com`, spec on `api.x.com` | The spec isn't read; pages that only render it are skipped | By design (no other origins). A `--spec <url>` flag the user gives is the likely follow-up |
+| A spec over 2 MB | Skipped as too large | Raise the page cap for specs, or write out only the operations tasks cite |
+| A huge spec (hundreds of operations) | The spec page takes most of a task's 120,000-character share | Split the spec page by tag; for now schemas are capped, operations aren't |
+| Detail left out of the written-out spec (property descriptions, examples) | Generated tasks miss a field's meaning | The agents read the real spec, so runs aren't affected; add descriptions if tasks show the gap |
+| A site whose `llms.txt` covers many products | One extra, partly unrelated page | It's one page; the planner picks the pages each task needs |
+| An API that answers JSON as `text/plain` on the docs host | API calls count as docs reads again | Rare; would show as high docs-read counts on API-heavy runs |
+
+### Interview question
+
+**Q: Your crawler can't run JavaScript, and a growing number of API docs render in the browser. How do you handle that without shipping a headless browser?**
+
+**Model answer:** First I'd ask what the JavaScript is rendering. For API references it's almost always an OpenAPI document: Scalar, Redoc and Swagger UI are viewers for it. The document is static JSON or YAML that the page loads from a URL. So I read the source instead of the rendering. I find the spec URL wherever the page names it: a link, a data attribute, or the config object in an inline script. Then I parse the spec and write it out as compact markdown for the model, one section per operation, with schemas as short TypeScript-like types. That's 2.2× shorter than the JSON on a real spec, and more useful in a prompt than a screenshot of the page. There are guardrails, because I'm now following URLs found in scripts: same origin only, a cap on YAML aliases, size caps, and the document must actually be OpenAPI. A headless browser stays the fallback for docs whose prose only exists in JavaScript, but I'd want evidence that's common before adding hundreds of megabytes of Chromium.

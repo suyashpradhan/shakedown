@@ -74,3 +74,9 @@ A page with no text after extraction is skipped with "may only render with JavaS
 - The start URL is what the user says it is. Pointing at one page (`/docs/quickstart`) reads only that page and its children. The CLI help will say to give the docs root.
 - Docs that render only with JavaScript come back mostly empty and get a clear error. If that turns out to be common, a headless-browser mode is the follow-up, not a default.
 - The page map isn't saved yet. `generate` (2.4) will store it next to the tasks it produced.
+
+## Changes after ADR 0036
+
+- An `llms.txt` is also read as a page, first, and its links are used only when some are in scope.
+- OpenAPI and Swagger documents (JSON or YAML) are pages too, written out as markdown with `format: "openapi"`. They are found wherever a page points at one, scripts included, so docs that render a spec with JavaScript can now be read.
+- A spec may sit anywhere on the docs origin, not only under the start path. Other origins are still never fetched.

@@ -113,7 +113,7 @@ Reads a docs site, has a model write tasks from it, and keeps each task only if 
 
 | Option | Description |
 |---|---|
-| `<url>` | The docs site's root, e.g. `https://resend.com/docs`. Only pages at or under it are read |
+| `<url>` | The docs site's root, e.g. `https://resend.com/docs`. Only pages at or under it are read, plus the site's `llms.txt` and any OpenAPI document its pages point at on the same site |
 | `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` here, if there is one |
 | `-n, --count <n>` | Tasks to aim for, 1–20. Default 6. Fewer may survive |
 | `--max-pages <n>` | Docs pages to read, 1–1000. Default 50 |
@@ -231,7 +231,7 @@ It needs `OPENROUTER_API_KEY` and Docker, and checks Docker before the first mod
 
 **The budget.** Writing tasks may use all of it. The runs get what's left; when the judge is on, it takes a quarter of that. A config's `budget.maxUsdTotal` and `judge.maxUsd` still cap the agents and the judge. Like `run`, the agents' limit is checked between runs, so the runs in progress can go a little over.
 
-**Docs pages read** counts, per run, the distinct pages on the docs host at or under the docs root (or its `llms.txt`) that loaded with a 2xx response. A pass that read none is flagged: the model may have known the API already, so it doesn't show the docs work.
+**Docs pages read** counts, per run, the distinct pages on the docs host that an agent fetched with a GET and got a 2xx response: pages at or under the docs root served as HTML, markdown or text, the `llms.txt`, and OpenAPI documents. An API's own JSON answers don't count, even when the API shares the docs host. A pass that read none is flagged: the model may have known the API already, so it doesn't show the docs work.
 
 ```
 $ shakedown check https://open-meteo.com/en/docs -n 3
