@@ -8,6 +8,21 @@ export {
   type SignalCleanupOptions,
 } from "@shakedown-dev/runner";
 export * from "@shakedown-dev/schemas";
+export {
+  type CheckKind,
+  checkKind,
+  type EventKind,
+  type FailedCheck,
+  type FailureRule,
+  type FailureStep,
+  loadRunSummary,
+  type RunSummary,
+  requestSteps,
+  SUMMARY_LIMITS,
+  type SummarizeInput,
+  type SummaryEvent,
+  summarizeRun,
+} from "./analyze/summary.js";
 export { agreement, compareLabels, labelMismatches, type Pair } from "./calibration/agreement.js";
 export { assembleSet, buildCalibrationSet, type CollectedRun } from "./calibration/build.js";
 export { type CalibrateEvent, calibrate } from "./calibration/calibrate.js";
@@ -22,7 +37,7 @@ export {
   readCalibrationSet,
   readLabels,
 } from "./calibration/set.js";
-export { docsPagesRead } from "./check-session/docs-reads.js";
+export { docsPageOf, docsPagesRead } from "./check-session/docs-reads.js";
 export {
   CHECK_FILE,
   CHECKS_DIR,

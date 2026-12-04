@@ -22,32 +22,38 @@ const PAGE_TYPE =
  * Blocked and failed requests, redirects and error pages don't count.
  */
 export function docsPagesRead(exchanges: readonly HttpExchange[], docsUrl: string): number {
-  const root = new URL(docsUrl);
-  const rootPath = withoutTrailingSlash(root.pathname);
   const pages = new Set<string>();
   for (const exchange of exchanges) {
-    const status = exchange.response?.status;
-    if (exchange.blocked !== undefined || status === undefined || status < 200 || status > 299) {
-      continue;
-    }
-    if (exchange.request.method.toUpperCase() !== "GET") continue;
-    let url: URL;
-    try {
-      url = new URL(exchange.request.url);
-    } catch {
-      continue;
-    }
-    if (url.hostname !== root.hostname) continue;
-    const path = withoutTrailingSlash(url.pathname);
-    if (/\/llms(-full)?\.txt$/.test(path) || looksLikeSpec(url.href)) {
-      pages.add(path);
-      continue;
-    }
-    const underRoot = rootPath === "" || path === rootPath || path.startsWith(`${rootPath}/`);
-    const type = header(exchange.response?.headers ?? {}, "content-type");
-    if (underRoot && (type === undefined || PAGE_TYPE.test(type.trim()))) pages.add(path);
+    const page = docsPageOf(exchange, docsUrl);
+    if (page !== undefined) pages.add(page);
   }
   return pages.size;
+}
+
+/**
+ * The docs page an exchange read, by its path without a trailing slash, or
+ * undefined if it didn't read one (by the rules of `docsPagesRead`).
+ */
+export function docsPageOf(exchange: HttpExchange, docsUrl: string): string | undefined {
+  const status = exchange.response?.status;
+  if (exchange.blocked !== undefined || status === undefined || status < 200 || status > 299) {
+    return undefined;
+  }
+  if (exchange.request.method.toUpperCase() !== "GET") return undefined;
+  let url: URL;
+  try {
+    url = new URL(exchange.request.url);
+  } catch {
+    return undefined;
+  }
+  const root = new URL(docsUrl);
+  if (url.hostname !== root.hostname) return undefined;
+  const path = withoutTrailingSlash(url.pathname);
+  if (/\/llms(-full)?\.txt$/.test(path) || looksLikeSpec(url.href)) return path;
+  const rootPath = withoutTrailingSlash(root.pathname);
+  const underRoot = rootPath === "" || path === rootPath || path.startsWith(`${rootPath}/`);
+  const type = header(exchange.response?.headers ?? {}, "content-type");
+  return underRoot && (type === undefined || PAGE_TYPE.test(type.trim())) ? path : undefined;
 }
 
 /** A header's value, whatever its case in the record: the proxy keeps the server's casing. */
