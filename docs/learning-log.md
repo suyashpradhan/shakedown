@@ -2003,3 +2003,106 @@ Guards broken on purpose:
 **Q: Your tool reads a URL the user gives, then follows links found in files on that site. What could go wrong, and what did you do about it?**
 
 **Model answer:** The links come from a file someone else controls, so following them blindly is a server-side request forgery risk. A docs site's `llms.txt` could point the crawler at a cloud metadata address, an internal service, or another company's site. I made scope a hard rule: the start URL's origin, and its path as a prefix. Everything outside is dropped before any request. The subtle part is redirects. `fetch` follows them by default, so an in-scope URL could bounce the request elsewhere and the request would already have been made by the time I saw the final URL. So redirects are manual, and every `Location` is checked before the next hop. The test runs a second server and asserts it receives nothing. On top of that come the things a polite crawler does: honour `robots.txt` and the site's AI-use signal, identify itself, limit concurrency, time and size, and record each failed page with a reason instead of failing the whole run.
+
+## Step 2.3: The task generator
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADR:** [0030](decisions/0030-task-generator.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/generate/generator.ts` | `generateTasks({pageMap, llm, count, keys})`: plan, write, validate, repair once |
+| `core/src/generate/wire.ts` | The shapes the model answers in: a plan, and a flat task with flat checks |
+| `core/src/generate/prompts.ts` | System prompt (task rules, the sandbox, check types), page index, plan, task and repair prompts |
+| `core/src/generate/validate.ts` | A model's task → a real `TaskManifest`, prompt and reference solution, or a list of problems |
+| `core/src/map-limit.ts` | A small worker pool, now shared by the docs reader and the generator |
+| `schemas/src/task.ts` | `docsPages`: the docs pages a task depends on (optional, URLs) |
+| `core/src/generate/*.test.ts` | 35 tests: validation rules, prompts, and the generator against a fake OpenRouter |
+| `core/src/generate/generator.live.test.ts` | Open-Meteo pages → two tasks from Sonnet 5.5; off by default |
+
+### Why it exists
+
+`shakedown check <url>` has to work for a product nobody has written tasks for. Writing good tasks by hand takes an hour each: you have to read the docs, find what an agent could get wrong, and design checks that can't be gamed. The generator does a first pass of that. Everything after it in Phase 2 (running reference solutions, judging, calibration) assumes tasks exist.
+
+### How it works
+
+**Two stages, because a site doesn't fit in one prompt.** First the model sees an *index*: every page's id, title, URL, headings and first few words. From that it plans `count` task ideas, each naming the pages it needs. Then, for each idea, a separate call gets the *full text* of just those pages and writes the whole task. Planning across the index spreads tasks over the product. Writing from full pages lets the model quote exact parameter names instead of half-remembering them.
+
+**The model proposes; code decides.** The model's output decides two security-relevant things: which hosts the sandbox allows, and which shell commands the checks run. So nothing it says is accepted because it said it. `validateTask` checks:
+
+- every host appears in the text of the pages the task cites;
+- every key it mentions is one the user configured;
+- there's a command check *and* an `httpRequestMade` check (output can be hard-coded, a recorded request can't);
+- HTTP checks point at hosts the task can reach;
+- solution files stay inside the workspace;
+- the result passes the same `TaskManifestSchema` as a hand-written task.
+
+Code also fills in what the model has no business choosing: time and step limits by difficulty, `version`, `target.docsUrl`, slugs.
+
+**Problems are written for the model to fix.** Each problem is an instruction, like "hosts: evil.test isn't mentioned in the pages the task cites" or "checks: add an httpRequestMade check on the API host". A task with problems goes back once, with its own answer and the list. Most slips are fixed on the second try. A task that still fails is rejected, and the result says why, so the CLI can explain why fewer tasks than asked came back.
+
+**A flat schema on the wire, the real one in code.** Strict JSON-schema mode needs every field present, so fields that can be empty are nullable, never optional. Providers also handle big unions badly, and our six check types form exactly such a union. So the model fills one flat check object, with nulls for unused fields, and `toCheck` converts it into the real discriminated union. That's where the model gets a useful message like "httpRequestMade needs host", not a schema rejection.
+
+**One task's failure doesn't sink the batch, but the budget does.** If one write call fails (`LLM_FAILED`), that task is rejected and the others continue. `BUDGET_EXCEEDED` is rethrown, because a spend limit that only stops one task isn't a limit.
+
+**Testing a model-driven feature without a model.** The tests run the real gateway and the real OpenRouter provider against a local HTTP server that plays the model. It picks its answer by the schema name in the request (`task_plan` or `task`) and the task's title in the prompt. So the tests cover everything except the model's judgement: request shape, page selection, repair, failure handling, cost totals. The live test covers the judgement.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 458 tests passing and 10 skipped (the live tests) in 47 files.
+
+Generate two real tasks from Open-Meteo's docs (capped at $1; needs `OPENROUTER_API_KEY` in `.env`; run from the repo root):
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 SHAKEDOWN_LIVE_PRINT=1 pnpm vitest run packages/core/src/generate/generator.live.test.ts)
+```
+
+Read what comes back: is each prompt something a developer would write? Does `whyDocsNeeded` name a real fact from the docs? Would the checks catch an agent that faked the output?
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Hosts not checked against the cited pages | "refuses a host the cited pages don't mention", plus 2 more |
+| `secretsUsed` not checked | "allows only configured keys" |
+| Key names in the prompt, solution or commands not checked | "catches a key used in a solution or check without being declared", plus 1 more |
+| No `httpRequestMade` required | "requires a command check and an HTTP check", "rejects a task that is still wrong after the second try" |
+| No command check required | "requires a command check and an HTTP check" |
+| HTTP check host not required to be reachable | "refuses an HTTP check on a host the task can't reach" |
+| Solution paths not checked | "refuses solution paths outside the workspace, duplicates, and an empty prompt" |
+| Unknown page ids allowed | "refuses page ids that weren't given" |
+| npm registry not added for `npm` setups | "cleans hosts written as URLs, and adds npm when the setup installs packages" |
+| Only one attempt | "sends the problems back once…", "rejects a task that is still wrong…" |
+| Repair sends the original prompt without the problems | "sends the problems back once, and accepts the fixed task" |
+| `LLM_FAILED` stops everything | "loses only the task whose model call fails" |
+| Every error (including the budget) becomes a rejection | "stops everything when the spend limit is reached" |
+| Ideas with no real pages written anyway | "rejects an idea whose pages don't exist, without writing it" |
+| More ideas written than asked for | "keeps only as many ideas as asked for…" |
+| Clashing ids kept | the same test |
+| Write calls left out of the cost | "plans, then writes each task from its own pages" |
+| Count not range-checked | "rejects a count of 0", "… of 21" |
+| Every page sent with every task | "plans, then writes each task from its own pages" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A task passes validation but can't be passed (a regex the API's output never matches) | Not caught yet | 2.4 runs each reference solution in the sandbox and drops tasks that fail their own checks |
+| Tasks a model can do from memory | Every agent passes; nothing learned about the docs | `whyDocsNeeded` makes the model say what the docs add; Phase 3's metrics will show tasks with no spread |
+| A docs page with injected instructions | Odd tasks, or tasks that call a host the page names | Hosts must appear in cited pages, keys are allowlisted, solutions run only in the sandbox; review generated tasks before trusting a score |
+| The model keeps citing ids that don't exist | Many "plan named no pages" rejections | Visible in `rejected`; tighten the plan prompt |
+| Docs that need a key the user hasn't configured | Few or no tasks; the plan picks keyless corners | Configure the key, or write tasks by hand |
+| A very large site | The index loses its excerpts, then planning gets vaguer | Titles and headings always stay; `maxPages` limits the map |
+
+### Interview question
+
+**Q: An LLM writes test cases that your tool then executes. How do you keep that safe and useful?**
+
+**Model answer:** I treat the model's output as an untrusted proposal and validate it in code before anything runs. The output decides which hosts the sandbox can reach and which commands run, so those are the dangerous fields. A host is accepted only if it appears in the docs pages the task cites, so the model can't widen the network to something it made up. Keys must be ones the user configured, and the proxy only swaps a real key in for its own hosts over HTTPS. The reference solution is model-written code, so it only ever runs inside the sandbox. For usefulness, every task needs a check the agent can't fake: a recorded HTTP request, not just printed output. The model answers in a deliberately flat, loose schema, because strict structured output handles big unions badly. Then code maps that into the real types and returns problems phrased as instructions, so one repair round fixes most slips. Validation proves structure, not fairness. The next step is to run each reference solution and drop tasks it can't pass.

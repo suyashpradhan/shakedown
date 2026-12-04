@@ -75,7 +75,7 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Tasks | core | Load task folders: `task.yaml` (manifest and checks), `prompt.md`, `fixtures/`; hash each folder ([tasks.md](tasks.md)) | 1 ✓ |
 | Orchestrator | core + cli | Expand task × agent × model × repeat; a worker pool (default 2, max 8); each run from empty sandbox to saved verdict; stop on spent budget or a refused key; `shakedown run` ([ADR 0024](decisions/0024-orchestrator.md)). Retries, streamed events and the step limit are deferred | 1 ✓ |
 | Docs reader | core | Docs URL → page map: pages found by `llms.txt`, sitemap or links; markdown as served, or the HTML page's main content converted; same site and path only; honours `robots.txt` and `Content-Signal` ([ADR 0029](decisions/0029-docs-reader.md)) | 2 ✓ |
-| Task generator | core | Page map → tasks with at least one deterministic check | 2 |
+| Task generator | core | Page map → tasks: plan over a page index, write each task from its pages, validate in code (hosts named in the cited pages, configured keys only, a command check and an HTTP check), one repair try ([ADR 0030](decisions/0030-task-generator.md)). Running reference solutions and writing tasks out come in 2.4 | 2 ✓ (in memory) |
 | Judge | core | LLM rubric for what code can't check; calibrated | 2 |
 | LLM gateway | core | Shakedown's own model calls: structured output (AI SDK + OpenRouter), reported cost, spend limit, file cache, redacted errors ([ADR 0028](decisions/0028-llm-gateway.md)). Vertex deferred | 2 ✓ (OpenRouter) |
 | Analyzer | core | Locate the failure step, classify root cause, cluster | 3 |
