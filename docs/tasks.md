@@ -2,7 +2,7 @@
 
 A task is one realistic request a developer might give a coding agent, plus the checks that decide whether the agent succeeded. Shakedown runs each task in a fresh sandbox, records what the agent did, and runs the checks when it stops.
 
-Tasks are folders. Write them by hand for now; Phase 2 generates them from a docs site. [`examples/`](../examples/) has five working tasks, for Open-Meteo and Stripe, each with a reference solution.
+Tasks are folders. Write them by hand, or generate them from a docs site with [`shakedown generate <url>`](cli.md): it keeps a generated task only if its reference solution passes in the sandbox ([ADR 0031](decisions/0031-proving-generated-tasks.md)). [`examples/`](../examples/) has five working tasks, for Open-Meteo and Stripe, each with a reference solution.
 
 ## Layout
 

@@ -75,7 +75,7 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Tasks | core | Load task folders: `task.yaml` (manifest and checks), `prompt.md`, `fixtures/`; hash each folder ([tasks.md](tasks.md)) | 1 ✓ |
 | Orchestrator | core + cli | Expand task × agent × model × repeat; a worker pool (default 2, max 8); each run from empty sandbox to saved verdict; stop on spent budget or a refused key; `shakedown run` ([ADR 0024](decisions/0024-orchestrator.md)). Retries, streamed events and the step limit are deferred | 1 ✓ |
 | Docs reader | core | Docs URL → page map: pages found by `llms.txt`, sitemap or links; markdown as served, or the HTML page's main content converted; same site and path only; honours `robots.txt` and `Content-Signal` ([ADR 0029](decisions/0029-docs-reader.md)) | 2 ✓ |
-| Task generator | core | Page map → tasks: plan over a page index, write each task from its pages, validate in code (hosts named in the cited pages, configured keys only, a command check and an HTTP check), one repair try ([ADR 0030](decisions/0030-task-generator.md)). Running reference solutions and writing tasks out come in 2.4 | 2 ✓ (in memory) |
+| Task generator | core | Page map → tasks: plan over a page index, write each task from its pages, validate in code (hosts named in the cited pages, configured keys only, a command check and an HTTP check), one repair try ([ADR 0030](decisions/0030-task-generator.md)). Each task's reference solution then runs in the sandbox through the real orchestrator; a failing one gets one repair from the evidence; only passing tasks are written to `tasksDir`. `shakedown generate <url>`, no config needed ([ADR 0031](decisions/0031-proving-generated-tasks.md)) | 2 ✓ |
 | Judge | core | LLM rubric for what code can't check; calibrated | 2 |
 | LLM gateway | core | Shakedown's own model calls: structured output (AI SDK + OpenRouter), reported cost, spend limit, file cache, redacted errors ([ADR 0028](decisions/0028-llm-gateway.md)). Vertex deferred | 2 ✓ (OpenRouter) |
 | Analyzer | core | Locate the failure step, classify root cause, cluster | 3 |
@@ -94,6 +94,7 @@ The concepts, named the same everywhere. `Target`, `Task`, `Check`, `Run`, `Traj
 | `Target` | What's under test: docs URL, optional `llms.txt` and OpenAPI, package and version |
 | `PageMap` | The docs as read: each page's URL, title and markdown, how pages were found, and what was skipped |
 | `Task` | A realistic developer request plus setup and checks |
+| `Generation` | One `shakedown generate`: the docs read, every task idea and what became of it, with a reference solution per task |
 | `Check` | A deterministic pass/fail assertion with evidence |
 | `Run` | One execution: task × agent × model × repeat index |
 | `Trajectory` | The ordered, normalized steps of a run (messages, tool calls, shell, file edits, HTTP, errors, tokens, timing) |

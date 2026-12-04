@@ -95,6 +95,55 @@ Exit codes:
 | 2 | A bad option, config or task |
 | 3 | Docker, the images or a key isn't ready; every run was `error`; or the provider refused the key |
 
+### `shakedown generate <url>`
+
+Reads a docs site, has a model write tasks from it, and keeps each task only if its own reference solution passes in the sandbox ([ADR 0030](decisions/0030-task-generator.md), [ADR 0031](decisions/0031-proving-generated-tasks.md)). Accepted tasks are written to the tasks folder, where `shakedown run` finds them. Works without a config file. With one, it uses its `tasksDir`, `outDir` and `secrets`: tasks may then use those keys.
+
+| Option | Description |
+|---|---|
+| `<url>` | The docs site's root, e.g. `https://resend.com/docs`. Only pages at or under it are read |
+| `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` here, if there is one |
+| `-n, --count <n>` | Tasks to aim for, 1–20. Default 6. Fewer may survive |
+| `--max-pages <n>` | Docs pages to read, 1–1000. Default 50 |
+| `-m, --model <id>` | OpenRouter model that writes the tasks. Default `anthropic/claude-sonnet-5.5` |
+| `--max-usd <usd>` | Stop calling the model once it has cost this much. Default 2 |
+| `--tasks-dir <path>` | Where to write tasks. Default: the config's `tasksDir`, or `./tasks` |
+| `-j, --concurrency <n>` | Sandbox runs at the same time, 1–8. Default 2 |
+
+It needs `OPENROUTER_API_KEY` and Docker, and checks Docker before the first model call.
+
+```
+$ shakedown generate https://open-meteo.com/en/docs -n 3
+Read 50 pages from https://open-meteo.com/en/docs (found by links) · stopped at --max-pages
+Writing 3 tasks: Print the current temperature in Berlin; …
+Running 3 reference solutions in the sandbox
+  ✓ current-temperature-berlin
+  ✓ air-quality-pm25
+  ✗ marine-wave-height: Failed: It prints the wave height. Output didn't match …
+  sending marine-wave-height's failure back to the model
+Running 1 repaired tasks again
+  ✓ marine-wave-height
+
+3 of 3 tasks written · $…
+  ✓ tasks/current-temperature-berlin
+  …
+Record: .shakedown/generated/20261204-153012-open-meteo-com-3fa9/generation.json
+Read the tasks before trusting a score, then: shakedown run
+```
+
+The output above is illustrative: task names, reasons and cost depend on the docs and the model.
+
+A task whose solution fails gets one repair: the model sees the failed checks and the commands' output. Every idea, kept or not, is listed with its reasons in `generation.json` ([report-format.md](report-format.md)). A generated id never replaces a task already in the folder; it gets a `-2` suffix instead.
+
+Exit codes:
+
+| Code | When |
+|---|---|
+| 0 | At least one task was written |
+| 1 | No task survived |
+| 2 | A bad option or config, or the spend limit was reached before any task was proved |
+| 3 | Docker or the key isn't ready, the docs couldn't be read, or the model call for planning failed |
+
 ### Errors
 
 Usage mistakes print a one-line error and a hint to stderr, then exit 2:
@@ -164,7 +213,6 @@ Scripts and CI can rely on these. Adding a code is allowed; changing what an exi
 | Command | Purpose | Phase |
 |---|---|---|
 | `shakedown runs` | List and inspect past runs | 1 |
-| `shakedown generate <url>` | Generate tasks into `.shakedown/tasks/` for review | 2 |
 | `shakedown check <url>` | Generate → run → analyze → fix → verify → summary. Flags: `--tasks N`, `--repeats N`, `--models a,b`, `--budget $`, `--no-verify`, `--json` | 2–3 |
 | `shakedown init` | Interactive setup; writes `shakedown.config.ts` | 2 |
 | `shakedown analyze [runId]` | Findings for completed runs | 3 |

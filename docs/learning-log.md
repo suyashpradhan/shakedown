@@ -2106,3 +2106,103 @@ Guards broken on purpose:
 **Q: An LLM writes test cases that your tool then executes. How do you keep that safe and useful?**
 
 **Model answer:** I treat the model's output as an untrusted proposal and validate it in code before anything runs. The output decides which hosts the sandbox can reach and which commands run, so those are the dangerous fields. A host is accepted only if it appears in the docs pages the task cites, so the model can't widen the network to something it made up. Keys must be ones the user configured, and the proxy only swaps a real key in for its own hosts over HTTPS. The reference solution is model-written code, so it only ever runs inside the sandbox. For usefulness, every task needs a check the agent can't fake: a recorded HTTP request, not just printed output. The model answers in a deliberately flat, loose schema, because strict structured output handles big unions badly. Then code maps that into the real types and returns problems phrased as instructions, so one repair round fixes most slips. Validation proves structure, not fairness. The next step is to run each reference solution and drop tasks it can't pass.
+
+## Step 2.4: Proving generated tasks, and `shakedown generate`
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADR:** [0031](decisions/0031-proving-generated-tasks.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/generate/prove.ts` | `proveTasks`: write each task, load it back, run its reference solution through the real orchestrator with a scripted agent |
+| `core/src/generate/generation.ts` | `runGeneration`: docs → tasks → prove → one repair → prove again → write the passing tasks and `generation.json` |
+| `core/src/generate/generator.ts` | Tasks now carry their draft (idea, pages, answer). New `repairTask` for a second try from sandbox evidence |
+| `core/src/config.ts` | `loadConfigOrDefaults`: the config file if there is one, else defaults in the current folder |
+| `core/src/orchestrator.ts` | Agents are told the task id, so a scripted agent doesn't match tasks by prompt text |
+| `schemas/src/generation.ts` | `GenerationSchema` (`generation.json`) and `ReferenceSolutionSchema` |
+| `cli/src/commands/generate.ts` | `shakedown generate <url>` |
+| Tests | Sandbox runs of real solutions (Docker), the pipeline against a fake OpenRouter, the CLI with stand-ins, config defaults in real Node |
+| `generation.live.test.ts` | Open-Meteo → two tasks → proved against the real API; off by default |
+
+### Why it exists
+
+Step 2.3 checks that a generated task is *well-formed*. That isn't the same as *passable*. A model can write a regex its own program's output never matches, or a solution that installs packages and forgets to call the API. Validation can't see either. An agent would fail that task every time, and Shakedown would blame the docs. ADR 0026 already had the answer for hand-written examples: run a reference solution through the real pipeline. Every generated task has one, so this step runs it, and keeps only tasks that pass.
+
+### How it works
+
+**The proof goes through exactly what an agent goes through.** It isn't a separate checker. The task is written to disk and loaded back with the real loader, so a YAML problem shows up here, not in the user's first run. Then the real orchestrator runs it, in the real sandbox behind the real proxy, with a scripted agent in place of OpenCode. The agent writes the solution's files and runs its commands, and the real checks decide. Reusing `runAll` meant writing about 60 lines of agent instead of a second execution path that could drift from the real one.
+
+**A bug the design caught before it happened.** `httpRequestMade` looks at requests made while the *agent* works. The orchestrator copies the proxy's recording before the checks run, so a check's own traffic never counts. The 2.3 solution format only had `setup` commands like `npm install`. A solution like that would never make the API call, and every task would have failed its proof. So `setup` became `commands`: install, then run the program once, the way an agent finishes its work. The prompt explains why, and validation requires at least one command.
+
+**One repair, from evidence.** When a solution fails, the model gets back what a developer would look at: which check failed and why (the evidence from the checks engine), plus each command's exit code and the tail of its output. That's usually enough to see, for example, that the program printed `Berlin: 3.2°C` and the regex wanted `Berlin: 3.2 °C`. A failed repair is final. A run the sandbox couldn't judge (Docker or proxy trouble) isn't repaired, because it says nothing about the task.
+
+**Tasks land in `tasks/`, everything else in `.shakedown/`.** The plan said `.shakedown/tasks/`, and we changed that before building. `.shakedown/` is git-ignored because it holds recorded traffic, but generated tasks are worth reviewing and committing. In `tasks/`, `shakedown run` finds them with no extra flags. Reference solutions stay in the generation folder, as one JSON file per task. The agent never sees them, and model-chosen file paths never become paths on the host.
+
+**Never overwrite a person's work.** Generated ids avoid every task already in the folder (`alpha` becomes `alpha-2`). If a folder appears anyway while generation runs, it's left alone and the task is reported as not written. One guard break found a trap: `cpSync`'s `errorOnExist` does nothing unless `force: false` is also set. Node overwrites by default.
+
+**Fail before spending money.** The command checks Docker before the first model call. If the spend limit runs out during repairs, tasks that already passed are still written, and the record says which ones weren't repaired.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 489 tests passing and 11 skipped (the live tests) in 51 files. The `prove` tests start real sandboxes, so Docker must be running.
+
+Generate tasks for real, in an empty folder (needs Docker and `OPENROUTER_API_KEY`; spend capped with `--max-usd`):
+
+```bash
+mkdir -p /tmp/gen-demo && cd /tmp/gen-demo
+(set -a; . /Users/suyashpradhan/Learnings/shakedown/.env; set +a; node /Users/suyashpradhan/Learnings/shakedown/packages/cli/dist/bin.js generate https://open-meteo.com/en/docs -n 2 --max-pages 4 --max-usd 1)
+```
+
+Then look at `tasks/*/task.yaml` and `prompt.md`, and at `.shakedown/generated/*/generation.json` for the rejected ideas and their reasons. To see a proof for yourself, open the run under `.shakedown/generated/*/runs/` and read `verdict.json`.
+
+Or run it as a test:
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 SHAKEDOWN_LIVE_KEEP=1 pnpm vitest run packages/core/src/generate/generation.live.test.ts)
+```
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| A solution file's path spliced into the shell script | "passes a task whose solution meets its checks" (a file named `$(touch pwned)` ran) |
+| No `mkdir -p` for files in subfolders | the same test |
+| Commands keep going after one fails | "fails one whose solution doesn't…" |
+| Every configured repeat run | "runs each task once, whatever the config's models and repeats…" |
+| Every configured model run | the same test |
+| Proof runs saved in the project's `runs/` | the same test |
+| Command output left out of the repair problems | "fails one whose solution doesn't…" |
+| A run the sandbox couldn't judge gets repaired | "doesn't repair a task the sandbox couldn't judge" |
+| Ids of tasks already on disk not avoided | "never takes the id of a task already in the tasks folder" |
+| A spent budget during repairs stops everything | "still writes the tasks that passed when the budget runs out…" |
+| The first version written instead of the repair | "sends a failed solution back once, and keeps the task when the repair passes" |
+| The solution written inside the task folder | "writes tasks whose solutions pass, with the record, pages and solutions kept apart" |
+| An existing folder overwritten | "never writes over a task folder that appeared while it ran" (added after this break first went uncaught) |
+| A solution with no commands accepted | "records ideas the generator rejected…" |
+| A repair changes the task's id | "sends the same pages, the earlier answer and the failure, and keeps the id" |
+| The model key handed to the sandbox runs | "checks Docker first, then generates with the options and only the task keys" |
+| Docker not checked before spending | that test, and "stops before any model call when Docker isn't running" |
+| Option numbers not range-checked | "refuses …" (3 cases) |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A live value changes between the proof and an agent's run | A task that passed its proof fails later for everyone | Checks should match shape, not values (the prompt says so); calibration in 2.6 will show tasks that flake |
+| A task passable from memory | Passes the proof and every agent; tells us nothing about the docs | `whyDocsNeeded`; Phase 3's docs-read metric |
+| A solution that needs a key the user hasn't configured | Validation rejects it, or it fails its proof | Configure the key in `shakedown.config.ts` |
+| Many repairs | Generation is slow and costs more | Visible in `generation.json` (`repaired`); tighten the prompt if it's common |
+| Docker stops mid-generation | `DOCKER_UNAVAILABLE` after model spend | The cache means rerunning costs nothing for the same docs |
+
+### Interview question
+
+**Q: Your tool uses an LLM to generate test cases. How do you know a generated test is fair, rather than impossible to pass?**
+
+**Model answer:** The model writes a reference solution with every test, and the test is kept only if that solution passes. The important part is *how* it's run. It goes through exactly the path a real agent's work goes through: written to disk and loaded by the real loader, run in the real sandbox behind the real recording proxy, judged by the real checks. Only the agent is swapped, for a scripted one that writes the solution's files and runs its commands. A separate "test the test" path would drift from the real one, and I'd be proving the wrong thing. Doing it this way found a real design bug before it shipped. My HTTP checks only count requests made while the agent works, and the first solution format only had install commands, so no solution would ever have passed. When a solution fails, the model gets one repair with the evidence a developer would want: which check failed, and what the program actually printed. Failures that come from my own infrastructure are never repaired, because they say nothing about the test. Passing once proves a test is passable, not that it's good. Calibration against human labels and a docs-read metric come later for that.

@@ -17,7 +17,14 @@ Everything lives under `.shakedown/` in the user's project. It's ignored by git 
 .shakedown/
 ├─ .gitignore                  # "*": nothing here is ever committed
 ├─ index.db                    # SQLite index (Phase 3/4); derived, rebuildable from the files below
-├─ tasks/                      # generated tasks awaiting review (Phase 2)
+├─ cache/llm/                  # cached model answers, one file per request (ADR 0028)
+├─ generated/
+│  └─ <generationId>/          # one `shakedown generate` (ADR 0031)
+│     ├─ generation.json       # every task idea: accepted or rejected, why, run ids
+│     ├─ pages.json            # the page map the tasks were written from
+│     ├─ attempt-<n>/tasks/<id>/            # each version of each task that was run
+│     ├─ attempt-<n>/solutions/<id>.json    # its reference solution (never in a task folder)
+│     └─ runs/<runId>/         # sandbox runs of the reference solutions, same layout as below
 └─ runs/
    └─ <runId>/
       ├─ meta.json             # what ran: task version hash, agent + version, model id,
@@ -46,6 +53,9 @@ Each file maps to one schema in `@shakedown-dev/schemas`:
 | `meta.json` | `RunMetaSchema` | `endedAt` and `exitReason` are absent while a run is in progress or if Shakedown crashed. `exitReason`: `completed`, `timeout`, `max_steps`, `aborted`, `infra_error` |
 | `trajectory.jsonl` | `TrajectoryStepSchema` | One step per line, discriminated by `kind`: `message`, `reasoning`, `tool_call`, `tool_result`, `shell`, `file_edit`, `http`, `error`, `usage`. `index` starts at 0 with no gaps |
 | `http.jsonl` | `HttpExchangeSchema` | Written by the proxy ([ADR 0018](decisions/0018-recording-proxy.md)). `category` is `llm` (the agent's model provider), `target` (the product under test) or `other`. `blocked` is set when a guard refused the request. `secrets` names keys whose placeholder appeared: `swapped` (real value sent) or `withheld` (host outside the key's scope, or plain HTTP). Bodies are previews: `{ text, totalBytes, truncated }`, binary bodies as `<N bytes of binary data>`. Requests appear as the agent sent them, with placeholders; no real key value is ever written |
+| `generation.json` | `GenerationSchema` | One per `shakedown generate`. Each task idea is `accepted` (with `taskDir`) or `rejected` at `generate` (broke a rule) or `prove` (its solution failed in the sandbox), with `problems`, `runIds`, `repaired`, `docsPages` and `whyDocsNeeded`. `costUsd` is model spend |
+| `pages.json` | `PageMapSchema` | The docs as read ([ADR 0029](decisions/0029-docs-reader.md)) |
+| `solutions/<id>.json` | `ReferenceSolutionSchema` | `files` (`path`, `content`) and `commands`, run in order by a scripted agent |
 | `verdict.json` | `VerdictSchema` | `status` plus `reasons` and one `CheckResult` per check (`pass`, `fail` or `error`, with `evidence`). `error` means the check couldn't run, not that the agent failed it |
 
 Task files are written by people, so their schemas (`TaskManifestSchema`, `CheckSpecSchema`) reject unknown keys: a typo fails loudly. The check types are `fileExists`, `fileContains`, `commandSucceeds`, `commandOutputMatches`, `httpRequestMade` and `noHttpErrorsFrom`. They are data, not code, so a generated task can't run code on the host. They run inside the sandbox; [ADR 0022](decisions/0022-checks-engine.md) gives each check's exact rules.

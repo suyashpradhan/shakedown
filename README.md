@@ -33,7 +33,7 @@ A *shakedown run* is a new ship's first test voyage, taken to find every problem
 |---|---|---|
 | 0. Scaffold | Monorepo, build, lint, tests, CI, `shakedown --help` | Done |
 | 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | Done |
-| 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | In progress: LLM gateway, docs reader, task generator |
+| 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | In progress: LLM gateway, docs reader, `shakedown generate` |
 | 3. Findings, fixes, verify | Root causes, patches, measured lift, Shakedown Score | |
 | 4. CLI + dashboard | Live terminal view, `--json`, local web dashboard | |
 | 5. Share | Redacted, shareable report links | |
@@ -64,11 +64,12 @@ pnpm install
 | `pnpm shakedown --help` | Build and run the CLI from source |
 | `pnpm shakedown doctor` | Check Node, Docker, config and keys |
 | `pnpm shakedown run` | Run the tasks in `tasks/` and save results to `.shakedown/runs/` ([task format](docs/tasks.md)) |
+| `pnpm shakedown generate <url>` | Write tasks from a docs site into `tasks/`, keeping only those whose reference solution passes in the sandbox ([cli.md](docs/cli.md)) |
 | `pnpm changeset` | Describe a user-visible change for the next release |
 
 CI runs install, Biome, build and tests on every pull request, with Node 22.18 and 24.
 
-Five tests are off by default, because they reach real services. Turn them on with `SHAKEDOWN_LIVE_TESTS=1`:
+Six tests are off by default, because they reach real services. Turn them on with `SHAKEDOWN_LIVE_TESTS=1`:
 
 - OpenCode against a real model. It costs about $0.002 and needs `OPENROUTER_API_KEY` (in your shell or `.env`):
   ```bash
@@ -89,6 +90,10 @@ Five tests are off by default, because they reach real services. Turn them on wi
 - The task generator: reads four Open-Meteo docs pages, then asks Claude Sonnet 5.5 for two tasks. Its spend is capped at $1, and it needs `OPENROUTER_API_KEY`. Add `SHAKEDOWN_LIVE_PRINT=1` to print the tasks:
   ```bash
   SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/generate/generator.live.test.ts
+  ```
+- All of `shakedown generate`: Open-Meteo's docs, two tasks from Sonnet 5.5, and each reference solution run in the sandbox against the real API. Its spend is capped at $2; it needs `OPENROUTER_API_KEY` and Docker, and takes a few minutes. Add `SHAKEDOWN_LIVE_KEEP=1` to keep the project folder and read the tasks:
+  ```bash
+  SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/generate/generation.live.test.ts
   ```
 
 ## Examples

@@ -32,7 +32,7 @@ Why two stages: a whole docs site doesn't fit in one prompt, and one task only n
 | Rule | Why |
 |---|---|
 | Every cited page id exists, and there is at least one | `docsPages` and Phase 3's "did the agent read the right page?" depend on real pages |
-| Every host appears in the text of the cited pages. Exceptions: the docs host, and `registry.npmjs.org` (added automatically when the setup runs `npm`) | The model can't widen the sandbox's network to a host it made up |
+| Every host appears in the text of the cited pages. Exceptions: the docs host, and `registry.npmjs.org` (added automatically when the solution runs `npm`) | The model can't widen the sandbox's network to a host it made up |
 | `secretsUsed`, and every `*_KEY`/`*_TOKEN`/`*_SECRET`/`*_PASSWORD` name in the prompt, solution or check commands, is a configured key | A task that needs a key the user doesn't have can only fail |
 | At least one command check and one `httpRequestMade` check | Output alone can be hard-coded. A recorded request can't |
 | Every HTTP check's host is in the task's hosts (or is the docs host) | Otherwise the check can never pass |
