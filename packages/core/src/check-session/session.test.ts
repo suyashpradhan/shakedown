@@ -8,6 +8,7 @@ import {
   SCHEMA_VERSION,
   type ShakedownConfigInput,
   ShakedownConfigSchema,
+  ShakedownError,
   type Verdict,
   type VerdictStatus,
 } from "@shakedown-dev/schemas";
@@ -382,6 +383,33 @@ describe("runCheckSession", () => {
     expect(runCalls).toEqual([]);
     expect(check.skippedRuns).toBe(4);
     expect(check.stopReason).toBe("the budget of $1 was spent writing the tasks ($1.0200)");
+  });
+
+  it("refuses a start URL it can't read as http(s), before anything else", async () => {
+    const loaded = project();
+    const genCalls: RunGenerationOptions[] = [];
+    for (const startUrl of ["https://exa mple.com/docs", "https://", "ftp://example.com/docs"]) {
+      await expect(
+        runCheckSession(
+          options(loaded, { startUrl, runGeneration: fakeGeneration([], 0, genCalls) }),
+        ),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    }
+    expect(genCalls).toEqual([]);
+  });
+
+  it("leaves no check folder behind when the docs can't be read", async () => {
+    const loaded = project();
+    await expect(
+      runCheckSession(
+        options(loaded, {
+          runGeneration: async () => {
+            throw new ShakedownError("DOCS_UNREADABLE", "no docs page could be read");
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "DOCS_UNREADABLE" });
+    expect(existsSync(join(loaded.paths.outDir, "checks"))).toBe(false);
   });
 });
 

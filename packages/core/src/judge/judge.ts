@@ -134,8 +134,11 @@ export function interpretAnswer(
 }
 
 /**
- * A judge that asks `model` through `llm`. A failed call or a spent budget
- * becomes a `skipped` result, so the checks' verdict stands.
+ * A judge that asks `model` through `llm`. A failed call, a spent budget, or
+ * a file error (the answer couldn't be cached: a full disk, a cache folder
+ * that can't be written) becomes a `skipped` result, so the checks' verdict
+ * stands. A throw would lose this run's verdict and stop every other run, so
+ * only bugs and the secret guard still throw.
  */
 export function createJudge(options: { llm: LlmGateway; model: string }): RunJudge {
   const { llm, model } = options;
@@ -172,9 +175,22 @@ export function createJudge(options: { llm: LlmGateway; model: string }): RunJud
       ) {
         return { status: "skipped", model, reason: error.message };
       }
+      if (isSystemError(error)) {
+        return { status: "skipped", model, reason: `the judge failed: ${error.message}` };
+      }
       throw error;
     }
   };
+}
+
+/** An error from the operating system, like ENOSPC or EACCES, rather than from code. */
+function isSystemError(error: unknown): error is NodeJS.ErrnoException {
+  // ShakedownError has a string code too (INTERNAL for the secret guard): not one of these.
+  return (
+    error instanceof Error &&
+    !(error instanceof ShakedownError) &&
+    typeof (error as NodeJS.ErrnoException).code === "string"
+  );
 }
 
 /**

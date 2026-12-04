@@ -7,8 +7,10 @@ import {
   type CheckTaskSummary,
   DEFAULT_JUDGE_MODEL,
   type Generation,
+  HttpUrlSchema,
   type Model,
   SCHEMA_VERSION,
+  ShakedownError,
 } from "@shakedown-dev/schemas";
 import { writeAtomic } from "../atomic-write.js";
 import type { LoadedConfig } from "../config.js";
@@ -110,6 +112,7 @@ export function splitBudget(options: {
 }
 
 /**
+ * @throws ShakedownError `INVALID_ARGUMENT` for a start URL that isn't http(s)
  * @throws ShakedownError as `runGeneration` and `runAll` do: `DOCS_UNREADABLE`,
  *   `LLM_FAILED`, `BUDGET_EXCEEDED` (before any task was proved),
  *   `DOCKER_UNAVAILABLE`, `IMAGE_BUILD_FAILED`
@@ -121,10 +124,16 @@ export async function runCheckSession(
   const now = options.now ?? (() => new Date());
   const emit = options.onEvent ?? (() => {});
   const startedAt = now();
+  if (!HttpUrlSchema.safeParse(options.startUrl).success) {
+    throw new ShakedownError("INVALID_ARGUMENT", `not an http(s) URL: ${options.startUrl}`, {
+      hint: "Give the full address of your docs, e.g. https://example.com/docs",
+    });
+  }
   const checkId = newGenerationId(new URL(options.startUrl).hostname, startedAt);
+  // Created when there's something to put in it: a check whose docs can't be
+  // read leaves no empty folder behind.
   const dir = join(loaded.paths.outDir, CHECKS_DIR, checkId);
   const tasksDir = join(dir, "tasks");
-  mkdirSync(dir, { recursive: true });
   const cacheDir = join(loaded.paths.outDir, "cache", "llm");
   const docker = options.docker === undefined ? {} : { docker: options.docker };
   const labels = options.labels === undefined ? {} : { labels: options.labels };
@@ -221,6 +230,7 @@ export async function runCheckSession(
     skippedRuns: result.skipped,
     ...(result.stopReason === undefined ? {} : { stopReason: result.stopReason }),
   });
+  mkdirSync(dir, { recursive: true });
   writeAtomic(join(dir, CHECK_FILE), `${JSON.stringify(check, null, 2)}\n`);
   return { check, dir };
 }

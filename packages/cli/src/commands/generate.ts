@@ -1,4 +1,4 @@
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { styleText } from "node:util";
 import {
   DEFAULT_GENERATOR_MODEL,
@@ -111,7 +111,9 @@ export function registerGenerate(program: Command, ctx: CliContext): void {
           count,
           maxPages,
           concurrency,
-          ...(options.tasksDir === undefined ? {} : { tasksDir: options.tasksDir }),
+          // Absolute, because generation.json records where each task went, and
+          // `shakedown review` may be run from another folder.
+          ...(options.tasksDir === undefined ? {} : { tasksDir: resolve(options.tasksDir) }),
           onEvent: (event) => printGenerationEvent(event, ctx, color),
         }));
       } finally {

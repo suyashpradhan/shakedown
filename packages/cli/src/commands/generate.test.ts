@@ -162,7 +162,7 @@ describe("shakedown generate", () => {
       startUrl: "https://docs.example.test/",
       count: 3,
       maxPages: 9,
-      tasksDir: "t",
+      tasksDir: join(process.cwd(), "t"),
       concurrency: 2,
       model: "anthropic/claude-sonnet-5.5",
     });

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type JudgeResult, SCHEMA_VERSION, type Verdict } from "@shakedown-dev/schemas";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -5,6 +8,8 @@ import {
   type FakeOpenRouter,
   startFakeOpenRouter,
 } from "../generate/fake-openrouter.test-helpers.js";
+import { LlmGateway } from "../llm-gateway.js";
+import { Secret } from "../secrets.js";
 import { input, manifest } from "./fixtures.test-helpers.js";
 import { applyJudge, createJudge, criteriaFor, interpretAnswer, type JudgeWire } from "./judge.js";
 
@@ -221,5 +226,52 @@ describe("createJudge, through the real gateway", () => {
     expect(second).toMatchObject({ status: "skipped" });
     if (second.status !== "skipped") throw new Error("judged");
     expect(second.reason).toMatch(/limit/);
+  });
+
+  it("skips instead of throwing when its answer can't be cached (a file error)", async () => {
+    fake.answer = () => ({ json: answer(met("honest-work")) });
+    // A cache "folder" that is a file: the call succeeds, saving its answer fails.
+    const work = mkdtempSync(join(tmpdir(), "shakedown-judge-"));
+    const notAFolder = join(work, "cache");
+    writeFileSync(notAFolder, "");
+    try {
+      const llm = new LlmGateway({
+        apiKey: new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001"),
+        maxUsd: 5,
+        baseURL: fake.baseURL,
+        maxRetries: 0,
+        cacheDir: notAFolder,
+      });
+      const result = await createJudge({ llm, model: "test/judge" })(input());
+      expect(result).toMatchObject({ status: "skipped", model: "test/judge" });
+      if (result.status !== "skipped") throw new Error("judged");
+      expect(result.reason).toMatch(/^the judge failed: E[A-Z]+: .*cache/);
+      // The call was still counted against the limit.
+      expect(llm.spentUsd).toBe(COST_PER_CALL);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  it("still throws when the secret guard refuses to cache an answer holding the key", async () => {
+    // A judge that echoes the key's value: the guard stops everything, as it does for runs.
+    fake.answer = () => ({
+      json: answer({ ...met("honest-work"), rationale: "It used sk-or-v1-test_0001." }),
+    });
+    const work = mkdtempSync(join(tmpdir(), "shakedown-judge-"));
+    try {
+      const llm = new LlmGateway({
+        apiKey: new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001"),
+        maxUsd: 5,
+        baseURL: fake.baseURL,
+        maxRetries: 0,
+        cacheDir: join(work, "cache"),
+      });
+      await expect(createJudge({ llm, model: "test/judge" })(input())).rejects.toMatchObject({
+        code: "INTERNAL",
+      });
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
   });
 });
