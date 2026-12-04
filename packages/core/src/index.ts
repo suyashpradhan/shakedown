@@ -15,6 +15,14 @@ export {
 } from "./checks.js";
 export { CONFIG_FILE_NAMES, defineConfig, type LoadedConfig, loadConfig } from "./config.js";
 export {
+  DEFAULT_MAX_PAGES,
+  DEFAULT_READ_CONCURRENCY,
+  DocsScope,
+  MAX_MAX_PAGES,
+  type ReadDocsOptions,
+  readDocs,
+} from "./docs/reader.js";
+export {
   compareVersions,
   type DoctorCheck,
   type DoctorOptions,

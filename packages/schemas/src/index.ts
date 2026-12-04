@@ -3,6 +3,7 @@
 export * from "./check.js";
 export * from "./common.js";
 export * from "./config.js";
+export * from "./docs.js";
 export * from "./errors.js";
 export * from "./http.js";
 export * from "./run.js";
