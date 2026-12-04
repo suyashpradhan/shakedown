@@ -28,7 +28,7 @@ export const WireCheckSchema = z.object({
     "commandSucceeds",
     "commandOutputMatches",
     "httpRequestMade",
-    "noHttpErrorsFrom",
+    // Not noHttpErrorsFrom: it fails an agent for a wrong guess on the way (ADR 0030).
   ]),
   path: z.string().nullable().describe("fileExists, fileContains: path relative to the workspace"),
   pattern: z
@@ -44,7 +44,7 @@ export const WireCheckSchema = z.object({
     .describe("commandSucceeds, commandOutputMatches: run with sh -c in the workspace"),
   stream: z.enum(["stdout", "stderr", "both"]).nullable().describe("commandOutputMatches only"),
   timeoutSec: z.number().nullable().describe("command checks: 1-600"),
-  host: z.string().nullable().describe("httpRequestMade, noHttpErrorsFrom: bare hostname"),
+  host: z.string().nullable().describe("httpRequestMade: bare hostname"),
   method: z.string().nullable().describe("httpRequestMade: uppercase HTTP method"),
   pathPattern: z
     .string()

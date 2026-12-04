@@ -112,7 +112,7 @@ Every check has an `id` (a slug, unique in the task) and a `description` (the se
 | `commandSucceeds` | `command`, `timeoutSec` (1–600, default 60) | `sh -c "<command>"` exits 0 in time |
 | `commandOutputMatches` | `command`, `pattern`, `stream` (`stdout`, `stderr` or `both`; default `stdout`), `timeoutSec` | The regex matches the stream's last 1 MB, even if the command timed out |
 | `httpRequestMade` | `host`, optional `method`, `pathPattern`, `status` | A request the proxy let through matches all the given fields. `pathPattern` is matched against the path with its query string |
-| `noHttpErrorsFrom` | `host` | No request to the host got a status of 400 or more, or failed to connect. No requests at all passes |
+| `noHttpErrorsFrom` | `host` | No request to the host got a status of 400 or more, or failed to connect. No requests at all passes. Strict: an agent that tries a wrong URL before the right one fails it, so `generate` never writes it ([ADR 0030](decisions/0030-task-generator.md)) |
 
 Paths are relative to `/workspace` and can't contain `..`. Regexes use JavaScript syntax with the `m` flag, so `^` and `$` match at each line. In YAML, put a regex in single quotes so backslashes stay as written.
 

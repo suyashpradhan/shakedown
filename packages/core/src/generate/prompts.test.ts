@@ -47,6 +47,12 @@ describe("prompts", () => {
     );
   });
 
+  it("doesn't offer a check that fails agents for exploring, and says why", () => {
+    const prompt = systemPrompt([]);
+    expect(prompt).not.toContain("noHttpErrorsFrom");
+    expect(prompt).toContain("A wrong guess on the way");
+  });
+
   it("parses page ids", () => {
     expect(pageNumber("P1")).toBe(0);
     expect(pageNumber(" P12 ")).toBe(11);

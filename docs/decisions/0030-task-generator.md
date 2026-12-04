@@ -75,3 +75,12 @@ Code fills in what the model shouldn't choose: `version: 1`, `target.docsUrl`, t
 - Validation checks structure, not truth: a task can pass every rule and still be unfair, for example because of a regex the real API's output doesn't match. Running the solution in 2.4 is what proves a task can be passed.
 - The cost of a generation is one plan call, plus one or two write calls per task. Answers are cached, so re-running with the same pages and model costs nothing.
 - Rejections are part of the result, with reasons, so the CLI can show why fewer tasks than asked came back.
+
+## Changes after the first real check
+
+The first real `shakedown check` (esimadvice.com, Haiku, 4 tasks × 3 repeats) failed 4 of 12 runs. All four had done the task: every check passed except a `noHttpErrorsFrom` the generator had added. That check fails a run if any request to the host got a 400 or more, and agents explore. One run tried `GET /api` (404) before finding the right endpoint, and that one request failed it. A score built on that check measures how few wrong guesses an agent made, not whether the docs let it do the work. Phase 3 would then have blamed the docs for a broken test.
+
+- The generator can no longer write `noHttpErrorsFrom`. It is gone from the answer schema's check types, so the model can't produce it, and from the system prompt. The prompt now says a wrong guess on the way is not a failure, and that checks should test the finished work and the requests that produced it.
+- The check stays available in hand-written tasks ([ADR 0022](0022-checks-engine.md)), where a person chooses it on purpose. For example, a task where any failed request would charge money.
+- Wrong guesses are still worth knowing about: they show how hard the docs made the path. That belongs in Phase 3's analysis of the trajectory, as a measure, not in a pass/fail check.
+- Tasks generated before this change keep the check. Delete it from their `task.yaml` to re-run them fairly.

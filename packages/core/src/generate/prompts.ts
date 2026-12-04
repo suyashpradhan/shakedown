@@ -42,15 +42,15 @@ Checks (all are data; they run after the agent stops):
 - commandSucceeds {command, timeoutSec}: sh -c "command" exits 0 in the workspace.
 - commandOutputMatches {command, pattern, stream, timeoutSec}: the command's output matches a JavaScript regex (multiline flag on, so ^ and $ match at each line).
 - httpRequestMade {host, method, pathPattern, status}: the agent itself sent a matching request; pathPattern is a regex against the path with its query string.
-- noHttpErrorsFrom {host}: no request to the host got a status of 400 or more.
 Leave fields a check type doesn't use as null.
 
 Rules for checks:
 - Every task has at least one command check that runs the agent's program, and at least one httpRequestMade check on the API host. Output alone can be hard-coded; a recorded request can't.
 - Check the outcome, not the method: don't require a particular library or code style.
+- Agents explore. A wrong guess on the way, such as a 404 while looking for the right URL, is not a failure: check the finished work and the requests that produced it, never that no request failed.
 - Live APIs return changing values. Match the shape or a plausible range, not an exact number, unless the value is fixed.
 - Anchor output regexes with ^ and $. Use status 200 (or the documented success status) when the request should succeed.
-- httpRequestMade and noHttpErrorsFrom hosts must be in the task's hosts.
+- httpRequestMade hosts must be in the task's hosts.
 
 The reference solution:
 - The complete files a careful developer would write, plus the commands they would run afterwards: install anything needed, then run the program once, as the agent would before finishing. Requests count only if they happen while the agent works, so the commands must make the API calls the checks look for.

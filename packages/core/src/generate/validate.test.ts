@@ -11,7 +11,7 @@ import {
   type ValidTask,
   validateTask,
 } from "./validate.js";
-import type { WireTask } from "./wire.js";
+import { WireCheckSchema, type WireTask } from "./wire.js";
 
 function problemsOf(result: Validated): string[] {
   return result.ok ? [] : result.problems;
@@ -226,6 +226,13 @@ describe("toCheck", () => {
       type: "httpRequestMade",
       host: "api.open-meteo.test",
     });
+  });
+
+  it("can't be given noHttpErrorsFrom: the model's schema doesn't offer it", () => {
+    const http = goodTask().checks[1];
+    if (!http) throw new Error("fixture");
+    expect(WireCheckSchema.safeParse({ ...http, type: "noHttpErrorsFrom" }).success).toBe(false);
+    expect(WireCheckSchema.safeParse(http).success).toBe(true);
   });
 });
 

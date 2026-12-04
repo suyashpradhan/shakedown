@@ -2803,3 +2803,62 @@ Two test expectations of mine were wrong at first and the code was right. A resp
 **Q: Your crawler can't run JavaScript, and a growing number of API docs render in the browser. How do you handle that without shipping a headless browser?**
 
 **Model answer:** First I'd ask what the JavaScript is rendering. For API references it's almost always an OpenAPI document: Scalar, Redoc and Swagger UI are viewers for it. The document is static JSON or YAML that the page loads from a URL. So I read the source instead of the rendering. I find the spec URL wherever the page names it: a link, a data attribute, or the config object in an inline script. Then I parse the spec and write it out as compact markdown for the model, one section per operation, with schemas as short TypeScript-like types. That's 2.2× shorter than the JSON on a real spec, and more useful in a prompt than a screenshot of the page. There are guardrails, because I'm now following URLs found in scripts: same origin only, a cap on YAML aliases, size caps, and the document must actually be OpenAPI. A headless browser stays the fallback for docs whose prose only exists in JavaScript, but I'd want evidence that's common before adding hundreds of megabytes of Chromium.
+
+## Fix: generated tasks failed agents for exploring
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0030](decisions/0030-task-generator.md), amended ("Changes after the first real check")
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/generate/wire.ts` | `noHttpErrorsFrom` removed from the check types the model may answer with |
+| `core/src/generate/prompts.ts` | The check removed from the system prompt, and a rule added: a wrong guess on the way isn't a failure |
+| `core/src/generate/validate.ts` | The now-impossible case removed |
+| Tests | The answer schema refuses the check; the prompt doesn't offer it and states the rule |
+
+### Why it exists
+
+The first real `check`, on esimadvice.com, reported a pass rate of 67% (8 of 12). Reading each failed run's `verdict.json` and `http.jsonl` showed that all four failures had actually done the task: files written, output correct, the right endpoint returned 200. Each failed only `noHttpErrorsFrom esimadvice.com`, because the agent hit a 404 while looking for the endpoint. All four generated tasks carried that check; the eight passing runs simply hadn't guessed wrong. In all three runs of the price-index task the agent tried `/api`, `/global-esim-data-price-index` and a guessed docs path, then found `/developers` and `/price-index.json`. The true outcome was 12 of 12. Phase 3's analyzer would have read four "failures" and blamed the docs for what was a broken test.
+
+### How it works
+
+The model answers in a JSON schema, and its check `type` is an enum. Removing `noHttpErrorsFrom` from the enum means the provider's structured output can't produce it. That's cheaper than letting the model write it and rejecting it, which would cost a repair call. The prompt says why, so the model understands the rule rather than only losing an option.
+
+The check itself is unchanged and still available in hand-written tasks. There, a person picks it on purpose.
+
+What the wrong guesses do tell us is real: an agent needed about four wrong requests to find the endpoint, because nothing it tried first pointed at `/developers` or `llms.txt` (`/api` answers `{"ok":false,"error":"Not found"}`). That is a measure for Phase 3's trajectory analysis (wrong requests before the first success), not a pass/fail check.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 630 tests passing and 14 skipped in 71 files.
+
+To re-run the esimadvice tasks fairly, delete the `noHttpErrorsFrom` check (id `no-http-errors` or `no-api-errors`) from each `task.yaml` under `.shakedown/checks/20261204-124207-esimadvice-com-54c1/tasks/`, copy them into a `tasks/` folder, and `shakedown run` them.
+
+Guards broken on purpose (all 3 caught):
+
+| Break | Caught by |
+|---|---|
+| The answer schema offers `noHttpErrorsFrom` again | "can't be given noHttpErrorsFrom: the model's schema doesn't offer it" |
+| The prompt lists it again | "doesn't offer a check that fails agents for exploring, and says why" |
+| The exploring rule dropped from the prompt | the same test |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Another check turns out strict in the same way (e.g. an `httpRequestMade` with a narrow path the docs don't name) | Runs fail with every outcome check passing | Phase 3's analysis should flag "failed only process checks" runs; read them before blaming the docs |
+| A task really needs "no failed requests" (each request costs money) | Generated tasks can't express it | Write that task by hand |
+| Old tasks still carry the check | Their runs keep failing for exploring | Delete the check from `task.yaml` |
+
+### Interview question
+
+**Q: Your benchmark reported a 67% pass rate, and every failure turned out to be correct work. How did that happen, and how do you stop it happening again?**
+
+**Model answer:** A model-generated test included a check that no request to the API host ever returned an error. It sounds like hygiene, but agents explore. They try a plausible URL, get a 404, read the docs and find the right one. So the check measured how few wrong guesses an agent made, not whether it did the work. I found it by reading the raw evidence of each failure instead of trusting the aggregate. Every outcome check had passed, and one process check had failed. The fix had two parts. First, I took the check out of the generator's vocabulary at the schema level, so the model can't produce it, and the prompt says why. Second, the signal behind it is real, so I kept it as a measure, wrong requests before success, for the analysis rather than a pass/fail. The general lesson: before you attribute failures, separate outcome checks from process checks, and look at a few failures by hand before trusting a rate.
