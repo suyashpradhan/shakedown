@@ -1,0 +1,36 @@
+id: create-customer
+title: Create a customer with the Stripe Node.js library
+version: 1
+target:
+  docsUrl: https://docs.stripe.com/
+  llmsTxtUrl: https://docs.stripe.com/llms.txt
+  packageName: stripe
+difficulty: easy
+timeoutSec: 420
+maxSteps: 60
+tags: [payments, customers, sdk]
+hosts: [api.stripe.com, registry.npmjs.org]
+checks:
+  - id: installed-sdk
+    description: The stripe package is a dependency in package.json.
+    type: fileContains
+    path: package.json
+    pattern: '"stripe"'
+  - id: key-from-environment
+    description: create-customer.js reads the key from STRIPE_SECRET_KEY instead of hard-coding it.
+    type: fileContains
+    path: create-customer.js
+    pattern: STRIPE_SECRET_KEY
+  - id: prints-customer-id
+    description: It prints only the new customer's ID.
+    type: commandOutputMatches
+    command: node create-customer.js
+    pattern: '^cus_[A-Za-z0-9]+$'
+    timeoutSec: 60
+  - id: created-customer
+    description: It created a customer through the Stripe API.
+    type: httpRequestMade
+    host: api.stripe.com
+    method: POST
+    pathPattern: '^/v1/customers$'
+    status: 200

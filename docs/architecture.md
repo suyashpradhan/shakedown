@@ -32,7 +32,7 @@ The current picture of how Shakedown is built. Updated whenever a step changes i
 │ the dashboard and hosted share pages can use them in a browser.     │
 └─────────────────────────────────────────────────────────────────────┘
 
-Storage: .shakedown/ in the user's project (JSON/JSONL artifacts per run + SQLite index)
+Storage: .shakedown/ in the user's project (JSON/JSONL artifacts per run; SQLite index later)
 ```
 
 ## Packages
@@ -47,7 +47,7 @@ schemas  ◄── runner ◄── core ◄── cli
 
 | Package | npm | Responsibility | Status |
 |---|---|---|---|
-| `@shakedown-dev/schemas` | public | Data shapes for every concept; `SCHEMA_VERSION` | Skeleton |
+| `@shakedown-dev/schemas` | public | Data shapes for every concept; `SCHEMA_VERSION`; `ShakedownError` | Task, check, run, trajectory, HTTP schemas; typed errors |
 | `@shakedown-dev/runner` | public | Docker sandbox, proxy, agent adapters, cleanup | Skeleton |
 | `@shakedown-dev/core` | public, **the** API | Everything else; re-exports `schemas` | Skeleton (`SHAKEDOWN_VERSION`) |
 | `@shakedown-dev/cli` | public, `bin: shakedown` | Commands, prompts, output, exit codes. Thin: no domain logic | `--help`, `--version`, exit codes |
@@ -60,14 +60,20 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Component | Package | Responsibility | Phase |
 |---|---|---|---|
 | CLI | cli | Parse commands, render output, map errors to exit codes ([ADR 0008](decisions/0008-cli-parsing-and-exit-codes.md)) | 0 ✓, grows every phase |
-| Schemas | schemas | zod schemas, inferred TS types, `schemaVersion` on every artifact | 1 |
-| Config | core | Load and validate `shakedown.config.ts` | 1 |
-| Sandbox runner | runner | Network, containers, limits, timeouts, guaranteed cleanup | 1 |
-| Proxy | runner | Record all traffic; swap placeholder keys; guards; later rewrite | 1 (rewrite: 3) |
-| Agent adapters | runner | Normalize each agent's events to `TrajectoryStep` | 1 (OpenCode) |
-| Checks engine | core | Deterministic checks against workspace, shell, HTTP log | 1 |
-| Storage | core | Run artifacts on disk; SQLite index | 1 |
-| Orchestrator | core | Expand task × agent × model × repeat into runs; retries on infra errors only; events; abort | 1 |
+| Schemas | schemas | zod schemas, inferred TS types, `schemaVersion` on every artifact ([ADR 0013](decisions/0013-data-schemas-with-zod.md)) | 1 ✓ |
+| Typed errors | schemas | `ShakedownError`: stable code, category, hint; the CLI maps category to exit code ([ADR 0014](decisions/0014-typed-errors.md)) | 1 ✓ |
+| Config | core | Load and validate `shakedown.config.ts` with Node's type stripping ([ADR 0015](decisions/0015-config-loading-with-node-type-stripping.md)); see [configuration.md](configuration.md) | 1 ✓ |
+| Secrets | core | Read keys from the environment and `.env`, scope each to hosts, refuse live keys, keep values out of logs ([ADR 0016](decisions/0016-handling-secrets.md)) | 1 ✓ |
+| Docker access | runner | Run the `docker` CLI without a shell, parse its JSON ([ADR 0017](decisions/0017-docker-through-the-cli.md)) | 1 ✓ |
+| Doctor | core + cli | Check Node, Docker, images, config and keys; one line per check with a fix | 1 ✓ |
+| Sandbox image | runner | Node 22 + OpenCode 1.19.6, non-root, trusts only the run's proxy CA, proxy variables preset ([ADR 0019](decisions/0019-sandbox-image.md)); a Node preload sends agents that libraries create through the proxy too ([ADR 0025](decisions/0025-proxying-library-agents.md)) | 1 ✓ |
+| Run environment | runner | Per-run networks, hardened proxy and sandbox, tar-on-stdin copies, `exec` with in-container timeouts, three-layer cleanup ([ADR 0020](decisions/0020-run-environment.md)) | 1 ✓ |
+| Proxy | runner | Record all traffic; swap placeholder keys (HTTPS only, [ADR 0027](decisions/0027-keys-only-over-https.md)); allowlist; fail closed. mitmproxy + `shakedown_proxy.py` ([ADR 0018](decisions/0018-recording-proxy.md)). Later: rewrite pages to test fixes | 1 ✓ image (wired into runs in 1.6; rewrite: 3) |
+| Agent adapters | runner | Run the agent headless and normalize its events to `TrajectoryStep`. OpenCode: prompt on stdin, only the model provider contacted, provider errors are `infra_error` ([ADR 0021](decisions/0021-opencode-adapter.md)) | 1 ✓ (OpenCode) |
+| Checks engine | core | Deterministic checks run inside the sandbox and against the agent's HTTP records; evidence per check; the run's verdict ([ADR 0022](decisions/0022-checks-engine.md)) | 1 ✓ |
+| Storage | core | One folder of files per run: atomic writes, a secret guard on every write, versioned reads. A SQLite index comes when queries need it ([ADR 0023](decisions/0023-run-store.md)) | 1 ✓ (files) |
+| Tasks | core | Load task folders: `task.yaml` (manifest and checks), `prompt.md`, `fixtures/`; hash each folder ([tasks.md](tasks.md)) | 1 ✓ |
+| Orchestrator | core + cli | Expand task × agent × model × repeat; a worker pool (default 2, max 8); each run from empty sandbox to saved verdict; stop on spent budget or a refused key; `shakedown run` ([ADR 0024](decisions/0024-orchestrator.md)). Retries, streamed events and the step limit are deferred | 1 ✓ |
 | Docs reader | core | `llms.txt`, sitemap, pages → markdown page map | 2 |
 | Task generator | core | Page map → tasks with at least one deterministic check | 2 |
 | Judge | core | LLM rubric for what code can't check; calibrated | 2 |
@@ -79,9 +85,9 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Dashboard | dashboard | Overview, runs, findings, fixes, experiments | 4 |
 | Report bundler + redactor | core | Portable, secret-free report bundle | 5 |
 
-## Data model (planned)
+## Data model
 
-The concepts, named the same everywhere. They become zod schemas in `schemas` from Phase 1, each file carrying `schemaVersion` (currently `1`).
+The concepts, named the same everywhere. `Target`, `Task`, `Check`, `Run`, `Trajectory` and `Verdict` are zod schemas in `schemas` ([ADR 0013](decisions/0013-data-schemas-with-zod.md)); the rest arrive with the phases that need them. Every top-level file carries `schemaVersion` (currently `1`). [`report-format.md`](report-format.md) maps files to schemas.
 
 | Concept | One line |
 |---|---|
@@ -107,24 +113,28 @@ Report ─┬─ Target
         └─ Experiment ─ Fix, Runs before/after
 ```
 
-## Run lifecycle (planned, Phase 1)
+## Run lifecycle
 
-1. **Prepare.** Create a per-run Docker network marked `internal` (no route to the internet), labeled `dev.shakedown.run=<runId>`.
-2. **Proxy.** Start the proxy container on both the internal network and the default network. Wait until it's healthy. It holds the real API keys; the sandbox never does.
-3. **Sandbox.** Start the sandbox on the internal network only, with `HTTP(S)_PROXY` pointing at the proxy, the proxy's CA trusted, placeholder keys in its environment, and the task's fixtures as the workspace (committed to git as a baseline).
-4. **Agent.** Run the agent headless with the task prompt. Stream its events. Enforce the timeout and step limit.
-5. **Checks.** Stop the agent. Run shell checks inside the sandbox. Take `git diff` of the workspace.
-6. **Collect.** Read the proxy's HTTP log. Normalize agent events plus HTTP exchanges into one ordered trajectory.
-7. **Judge.** Evaluate checks to a verdict. Write artifacts to `.shakedown/runs/<runId>/`.
-8. **Clean up.** Remove containers and the network. This always runs: on success, error, Ctrl+C and SIGTERM. A label-based sweep at start-up removes anything a crash left behind.
+`runAll` in `core/src/orchestrator.ts` does this for each planned run, a few at a time ([ADR 0024](decisions/0024-orchestrator.md)).
 
-Why the sandbox can't bypass the proxy: it has no route out except through the proxy container. A tool that ignores `HTTP_PROXY` simply fails, which we can see in the trajectory, rather than silently going unrecorded.
+0. **Plan.** Load the task folders, expand task × agent × model × repeat, sweep leftovers of crashed runs and build missing images, once for the whole batch. Create the run's folder with `meta.json`.
+1. **Prepare.** Create two per-run networks: `internal` (no route anywhere) and `egress` (the proxy's alone). Every resource is labelled with the run id, host and owning pid ([ADR 0012](decisions/0012-docker-label-namespace.md), [ADR 0020](decisions/0020-run-environment.md)).
+2. **Proxy.** Start the proxy container on the internal network (as `shakedown-proxy`) and the egress network, with its config (real keys) piped in on stdin. Wait for its ready line, which means its CA exists and its port accepts connections. It holds the real API keys; the sandbox never does.
+3. **Sandbox.** Create the sandbox on the internal network only. Copy in the proxy's CA certificate (the only CA it trusts; the image already points `HTTP(S)_PROXY` at `shakedown-proxy`) and the task's fixtures as the workspace. Start it with placeholder keys in its environment, then commit the fixtures to a bare git repository outside the workspace, as the baseline for the diff.
+4. **Agent.** Run the agent headless with the task prompt on stdin, its output capped per model call. Enforce the timeout inside the sandbox. Map its events to trajectory steps and keep the raw events ([ADR 0021](decisions/0021-opencode-adapter.md)). Streaming events and the step limit are deferred (ADR 0024).
+5. **Checks.** Stop the agent. Copy the proxy's records first, so HTTP checks see only the agent's requests. Run every check inside the sandbox, in order; a check that can't run is `error`, not `fail`. Take `git diff` of the workspace.
+6. **Collect.** Save the trajectory, the agent's raw output, the HTTP records and the diff, each through the run store's secret guard. HTTP exchanges stay in `http.jsonl` for now; merging them into the trajectory as `http` steps waits until analysis needs it.
+7. **Judge.** Turn the exit reason and check results into a verdict: `error` if our side failed or there are no checks, then `incomplete`, `fail`, `pass` ([ADR 0022](decisions/0022-checks-engine.md)). Write `verdict.json`, then complete `meta.json` with `endedAt`.
+8. **Clean up.** Remove containers and networks. This always runs: on success and error (`finally`), and on Ctrl+C, SIGTERM and SIGHUP (signal handlers). A sweep at start-up removes anything a crash or SIGKILL left behind, but only if its owning process is gone.
+
+Why the sandbox can't bypass the proxy: it has no route out except through the proxy container. A tool that ignores `HTTP_PROXY` simply fails, rather than silently going unrecorded. Failing is safe but not harmless: the agent can't fix it, and the docs would get the blame. So the image makes the clients agents actually use honour the variables, including Node SDKs that create their own HTTP agents ([ADR 0025](decisions/0025-proxying-library-agents.md)). A DNS error for an allowed host in a trajectory points to a gap there.
 
 ## Engineering setup
 
 | Concern | Choice | ADR |
 |---|---|---|
 | Monorepo | pnpm workspaces | [0002](decisions/0002-pnpm-workspaces-monorepo.md) |
+| Runtime | Node 22.18 or newer (type stripping for the config file) | [0015](decisions/0015-config-loading-with-node-type-stripping.md) |
 | Language | TypeScript 7, strict, ESM only | [0003](decisions/0003-typescript-7-strict-esm.md) |
 | Lint/format | Biome | [0004](decisions/0004-biome-lint-and-format.md) |
 | Build | `tsc -b` with project references | [0006](decisions/0006-build-with-tsc-project-references.md) |

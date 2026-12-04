@@ -1,0 +1,154 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseEnv } from "node:util";
+import { type ModelProvider, type ShakedownConfig, ShakedownError } from "@shakedown-dev/schemas";
+
+/**
+ * A secret value that refuses to be printed. Only an explicit `reveal()`
+ * returns the value, so leaking a key into a log, an error message or an
+ * artifact is a visible act instead of an accident.
+ *
+ * The protection is the `#value` private field: `JSON.stringify`,
+ * `console.log` and object spread can't see private fields. `toString` and
+ * `toJSON` only make the placeholder readable (`[secret NAME]`).
+ */
+export class Secret {
+  readonly name: string;
+  readonly #value: string;
+
+  constructor(name: string, value: string) {
+    this.name = name;
+    this.#value = value;
+  }
+
+  /** The real value. Only the proxy's key swap should need this. */
+  reveal(): string {
+    return this.#value;
+  }
+
+  toString(): string {
+    return `[secret ${this.name}]`;
+  }
+
+  toJSON(): string {
+    return this.toString();
+  }
+}
+
+/** Where each model provider's key comes from, and the hosts it may be sent to. */
+export const MODEL_PROVIDERS = {
+  openrouter: { keyEnv: "OPENROUTER_API_KEY", hosts: ["openrouter.ai"] },
+} as const satisfies Record<ModelProvider, { keyEnv: string; hosts: readonly string[] }>;
+
+/**
+ * Key formats that mean "real money or real customers". Agents under test make
+ * real API calls, so Shakedown only accepts test-mode keys.
+ */
+const LIVE_KEY_PATTERNS: ReadonlyArray<{ pattern: RegExp; service: string; use: string }> = [
+  { pattern: /^(sk|rk|pk)_live_/, service: "Stripe", use: "a test-mode key (sk_test_…)" },
+];
+
+export interface ResolvedSecret {
+  secret: Secret;
+  /** The only hosts the proxy will send the real value to. */
+  hosts: readonly string[];
+}
+
+/**
+ * Reads `<dir>/.env` without touching `process.env`. Returns `{}` if there is
+ * no file. Values already set in the real environment take precedence (see
+ * `resolveSecrets`).
+ */
+export function readEnvFile(dir: string): Record<string, string | undefined> {
+  const path = join(dir, ".env");
+  return existsSync(path) ? parseEnv(readFileSync(path, "utf8")) : {};
+}
+
+/** Where a secret's value was found, or what's wrong with it. Never holds the value in the clear. */
+export type SecretStatus = { name: string; hosts: readonly string[] } & (
+  | { state: "ok"; source: "shell" | ".env"; secret: Secret }
+  | { state: "missing" }
+  | { state: "live"; source: "shell" | ".env"; service: string; use: string }
+);
+
+export const MISSING_SECRET_HINT =
+  "Add it to .env next to shakedown.config.ts (see .env.example), or export it in your shell.";
+
+/**
+ * Checks every secret the config needs, without throwing: the key for each
+ * model provider in use, plus `config.secrets`. `shakedown doctor` reports
+ * these one by one; `resolveSecrets` turns problems into errors.
+ *
+ * @param env       the real environment, normally `process.env`; wins over `.env`
+ * @param envFile   values from `.env`, see `readEnvFile`
+ */
+export function inspectSecrets(
+  config: ShakedownConfig,
+  env: Readonly<Record<string, string | undefined>>,
+  envFile: Readonly<Record<string, string | undefined>> = {},
+): SecretStatus[] {
+  const wanted = new Map<string, readonly string[]>();
+  for (const model of config.models) {
+    const provider = MODEL_PROVIDERS[model.provider];
+    wanted.set(provider.keyEnv, provider.hosts);
+  }
+  for (const spec of config.secrets) {
+    wanted.set(spec.env, spec.hosts);
+  }
+
+  return [...wanted].map(([name, hosts]): SecretStatus => {
+    // An empty value counts as missing: that's the state of a fresh .env.
+    const source = env[name] ? "shell" : envFile[name] ? ".env" : undefined;
+    const value = source === "shell" ? env[name] : envFile[name];
+    if (source === undefined || !value) {
+      return { name, hosts, state: "missing" };
+    }
+    const live = LIVE_KEY_PATTERNS.find(({ pattern }) => pattern.test(value));
+    if (live !== undefined) {
+      return { name, hosts, state: "live", source, service: live.service, use: live.use };
+    }
+    return { name, hosts, state: "ok", source, secret: new Secret(name, value) };
+  });
+}
+
+/**
+ * Collects every secret the config needs. Refuses live keys, and reports all
+ * missing variables at once. Error messages name variables, never values.
+ *
+ * @throws ShakedownError `LIVE_KEY_REFUSED` or `MISSING_SECRET`
+ */
+export function resolveSecrets(
+  config: ShakedownConfig,
+  env: Readonly<Record<string, string | undefined>>,
+  envFile: Readonly<Record<string, string | undefined>> = {},
+): ResolvedSecret[] {
+  const statuses = inspectSecrets(config, env, envFile);
+  const resolved: ResolvedSecret[] = [];
+  const missing: string[] = [];
+  for (const status of statuses) {
+    if (status.state === "live") {
+      throw new ShakedownError(
+        "LIVE_KEY_REFUSED",
+        `${status.name} holds a live ${status.service} key`,
+        {
+          hint: liveKeyHint(status.use),
+        },
+      );
+    }
+    if (status.state === "missing") {
+      missing.push(status.name);
+    } else {
+      resolved.push({ secret: status.secret, hosts: status.hosts });
+    }
+  }
+  if (missing.length > 0) {
+    throw new ShakedownError("MISSING_SECRET", `not set: ${missing.join(", ")}`, {
+      hint: MISSING_SECRET_HINT,
+    });
+  }
+  return resolved;
+}
+
+export function liveKeyHint(use: string): string {
+  return `Agents under test make real API calls. Use ${use} instead.`;
+}

@@ -1,0 +1,442 @@
+import { hostname } from "node:os";
+import { posix } from "node:path";
+import { PathSafeIdSchema, parseOrThrow, ShakedownError } from "@shakedown-dev/schemas";
+import { type DockerCliOptions, type DockerResult, runDocker } from "./docker.js";
+import { ensureImage, PROXY_IMAGE, SANDBOX_IMAGE } from "./images.js";
+import { DOCKER_LABEL_PREFIX } from "./labels.js";
+import {
+  PROXY_CA_CERT_PATH,
+  PROXY_CONFIG_PATH,
+  PROXY_HOSTNAME,
+  PROXY_READY_LINE,
+  PROXY_RECORDS_PATH,
+  type ProxyConfig,
+  type ProxyConfigInput,
+  ProxyConfigSchema,
+} from "./proxy.js";
+import { SANDBOX_CA_CERT_PATH, SANDBOX_USER, SANDBOX_WORKDIR } from "./sandbox.js";
+import { createTar, tarEntriesFromDirectory } from "./tar.js";
+
+// Labels on every resource a run creates. `run` finds a run's resources;
+// `host` and `pid` say which Shakedown process owns them, so a sweep can tell
+// a crashed run's leftovers from another run that is still going (ADR 0020).
+export const RUN_LABEL = `${DOCKER_LABEL_PREFIX}.run`;
+export const ROLE_LABEL = `${DOCKER_LABEL_PREFIX}.role`;
+export const HOST_LABEL = `${DOCKER_LABEL_PREFIX}.host`;
+export const PID_LABEL = `${DOCKER_LABEL_PREFIX}.pid`;
+
+export interface ResourceLimits {
+  /** Hard memory cap for the sandbox. */
+  memoryMb: number;
+  cpus: number;
+  /** Maximum processes in the sandbox; stops fork bombs. */
+  pids: number;
+}
+
+export const DEFAULT_LIMITS: ResourceLimits = { memoryMb: 4096, cpus: 2, pids: 1024 };
+
+export interface RunEnvironmentSpec {
+  runId: string;
+  /** What the proxy allows, and the real keys it swaps in. Only the proxy ever sees `value`s. */
+  proxy: ProxyConfigInput;
+  /** The sandbox's environment. Placeholders only: a real key here is refused. */
+  env?: Readonly<Record<string, string>>;
+  /** A host folder whose contents become the sandbox's workspace, owned by the agent's user. */
+  workspace?: string;
+  limits?: Partial<ResourceLimits>;
+  /** How long the proxy may take to become ready. Default: 30 seconds. */
+  readyTimeoutMs?: number;
+  /** Extra labels on every resource, e.g. to find a test's resources. */
+  labels?: Readonly<Record<string, string>>;
+  docker?: DockerCliOptions;
+}
+
+export interface ExecOptions {
+  /** Stopped (SIGTERM, then SIGKILL 5 seconds later) after this long. */
+  timeoutMs: number;
+  env?: Readonly<Record<string, string>>;
+  /** Default: the workspace. */
+  cwd?: string;
+  /** Written to the command's stdin. Without it, stdin is empty. */
+  input?: string;
+}
+
+export interface ExecResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}
+
+/** Environments not yet closed, so a signal handler can remove them. */
+const active = new Set<RunEnvironment>();
+
+/**
+ * Everything one run needs, in Docker:
+ *
+ *     sandbox ──(internal network)── proxy ──(egress network)── internet
+ *
+ * The sandbox is only on an `--internal` network, which has no route out, so
+ * the proxy is its only way to reach anything. The proxy also joins a per-run
+ * egress network that nothing else is on. Both containers run with every
+ * capability dropped. Always `close()` it: `withRunEnvironment` does.
+ */
+export class RunEnvironment {
+  readonly runId: string;
+  /** Container and network names, all derived from the run id. */
+  readonly names: { proxy: string; sandbox: string; internal: string; egress: string };
+  /** The image tags used, for the run's metadata. */
+  readonly images: { proxy: string; sandbox: string };
+  readonly #docker: DockerCliOptions;
+  #closing: Promise<void> | undefined;
+
+  private constructor(
+    runId: string,
+    images: { proxy: string; sandbox: string },
+    docker: DockerCliOptions,
+  ) {
+    this.runId = runId;
+    const base = `shakedown-${runId}`;
+    this.names = {
+      proxy: `${base}-proxy`,
+      sandbox: `${base}-sandbox`,
+      internal: `${base}-internal`,
+      egress: `${base}-egress`,
+    };
+    this.images = images;
+    this.#docker = docker;
+  }
+
+  /**
+   * Creates the networks, starts the proxy and waits until it's ready, then
+   * starts the sandbox with the proxy's CA and the workspace copied in. If
+   * any step fails, whatever was created is removed before the error is thrown.
+   *
+   * @throws ShakedownError `SANDBOX_FAILED`, `IMAGE_BUILD_FAILED`, `DOCKER_UNAVAILABLE`,
+   *   `INVALID_TASK` (bad workspace), or `INTERNAL` (a real key in `env`)
+   */
+  static async start(spec: RunEnvironmentSpec): Promise<RunEnvironment> {
+    // Everything that can be checked without Docker is checked first.
+    const runId = parseOrThrow(PathSafeIdSchema, spec.runId, {
+      code: "INTERNAL",
+      source: "run id",
+    });
+    const proxyConfig = parseOrThrow(ProxyConfigSchema, spec.proxy, {
+      code: "INTERNAL",
+      source: "proxy config",
+    });
+    const env = spec.env ?? {};
+    refuseRealKeys(env, proxyConfig);
+    const limits = { ...DEFAULT_LIMITS, ...spec.limits };
+    const workspace =
+      spec.workspace === undefined
+        ? undefined
+        : tarEntriesFromDirectory(spec.workspace, SANDBOX_USER);
+    const docker = spec.docker ?? {};
+
+    const [proxyImage, sandboxImage] = await Promise.all([
+      ensureImage(PROXY_IMAGE, docker),
+      ensureImage(SANDBOX_IMAGE, docker),
+    ]);
+    const run = new RunEnvironment(
+      runId,
+      { proxy: proxyImage.ref, sandbox: sandboxImage.ref },
+      docker,
+    );
+    active.add(run);
+    try {
+      await run.#create(proxyConfig, env, limits, workspace, spec);
+    } catch (error) {
+      // Clean up what was created; the start error is the one worth reporting.
+      await run.close().catch(() => {});
+      throw error;
+    }
+    return run;
+  }
+
+  async #create(
+    proxyConfig: ProxyConfig,
+    env: Readonly<Record<string, string>>,
+    limits: ResourceLimits,
+    workspace: ReturnType<typeof tarEntriesFromDirectory> | undefined,
+    spec: RunEnvironmentSpec,
+  ): Promise<void> {
+    const { proxy, sandbox, internal, egress } = this.names;
+    const labels = (role: string) =>
+      Object.entries({
+        [RUN_LABEL]: this.runId,
+        [ROLE_LABEL]: role,
+        [HOST_LABEL]: hostname(),
+        [PID_LABEL]: String(process.pid),
+        ...spec.labels,
+      }).flatMap(([key, value]) => ["--label", `${key}=${value}`]);
+    const hardened = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges"];
+
+    await this.#must(["network", "create", "--internal", ...labels("network"), internal]);
+    await this.#must(["network", "create", ...labels("network"), egress]);
+
+    // The proxy: on the internal network as `shakedown-proxy`, plus the egress network.
+    await this.#must([
+      "create",
+      "--name",
+      proxy,
+      ...labels("proxy"),
+      ...hardened,
+      "--network",
+      internal,
+      "--network-alias",
+      PROXY_HOSTNAME,
+      "--memory",
+      "1g",
+      "--pids-limit",
+      "256",
+      this.images.proxy,
+    ]);
+    await this.#must(["network", "connect", egress, proxy]);
+    // The config holds real keys: it goes from memory to the container via stdin.
+    const config = createTar([
+      {
+        path: posix.basename(PROXY_CONFIG_PATH),
+        type: "file",
+        mode: 0o644,
+        content: JSON.stringify(proxyConfig),
+      },
+    ]);
+    await this.#must(["cp", "-", `${proxy}:${posix.dirname(PROXY_CONFIG_PATH)}`], {
+      input: config,
+    });
+    await this.#must(["start", proxy]);
+    await this.#waitForProxy(proxyConfig, spec.readyTimeoutMs ?? 30_000);
+
+    // The sandbox: internal network only, never root, sleeping until told what to run.
+    await this.#must([
+      "create",
+      "--name",
+      sandbox,
+      ...labels("sandbox"),
+      ...hardened,
+      "--init",
+      "--network",
+      internal,
+      "--memory",
+      `${limits.memoryMb}m`,
+      "--cpus",
+      String(limits.cpus),
+      "--pids-limit",
+      String(limits.pids),
+      ...Object.entries(env).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
+      this.images.sandbox,
+      "sleep",
+      "infinity",
+    ]);
+    // The CA certificate (not its key) is the only CA the sandbox will trust.
+    const ca = await this.#must(["exec", proxy, "cat", PROXY_CA_CERT_PATH]);
+    await this.#must(["cp", "-", `${sandbox}:${posix.dirname(SANDBOX_CA_CERT_PATH)}`], {
+      input: createTar([
+        {
+          path: posix.basename(SANDBOX_CA_CERT_PATH),
+          type: "file",
+          mode: 0o644,
+          content: ca.stdout,
+        },
+      ]),
+    });
+    if (workspace !== undefined && workspace.length > 0) {
+      // --archive keeps the owner from the archive (the agent's user); without it, root.
+      await this.#must(["cp", "--archive", "-", `${sandbox}:${SANDBOX_WORKDIR}`], {
+        input: createTar(workspace),
+      });
+    }
+    await this.#must(["start", sandbox]);
+  }
+
+  async #waitForProxy(config: ProxyConfig, timeoutMs: number): Promise<void> {
+    const { proxy } = this.names;
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const logs = await this.#run(["logs", proxy]);
+      if (logs.stdout.includes(PROXY_READY_LINE)) return;
+      const state = await this.#run(["inspect", "--format", "{{.State.Running}}", proxy]);
+      const exited = state.stdout.trim() === "false";
+      if (exited || Date.now() > deadline) {
+        // The proxy never logs key values, but a traceback quoting the config
+        // could. Scrub before the text goes anywhere.
+        const tail = redact(`${logs.stdout}${logs.stderr}`, config).trim().split("\n").slice(-5);
+        throw new ShakedownError(
+          "SANDBOX_FAILED",
+          exited
+            ? `the proxy exited during start-up:\n${tail.join("\n")}`
+            : `the proxy wasn't ready within ${timeoutMs / 1000}s`,
+          {
+            hint: "Run `shakedown doctor`, then retry. If it keeps failing, report the output above.",
+          },
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+
+  /**
+   * Runs a command in the sandbox as the agent's user. A non-zero exit is a
+   * result, not an error. Output is buffered (up to 16 MB).
+   *
+   * @throws ShakedownError `SANDBOX_FAILED` if the sandbox is gone
+   */
+  async exec(command: readonly string[], options: ExecOptions): Promise<ExecResult> {
+    const seconds = Math.max(1, Math.ceil(options.timeoutMs / 1000));
+    const started = Date.now();
+    const result = await this.#run(
+      [
+        "exec",
+        ...(options.input === undefined ? [] : ["--interactive"]),
+        "--workdir",
+        options.cwd ?? SANDBOX_WORKDIR,
+        ...Object.entries(options.env ?? {}).flatMap(([key, value]) => [
+          "--env",
+          `${key}=${value}`,
+        ]),
+        this.names.sandbox,
+        // coreutils timeout, inside the container: stopping the docker CLI on
+        // the host wouldn't stop the process in the sandbox.
+        "timeout",
+        "--kill-after=5s",
+        `${seconds}s`,
+        ...command,
+      ],
+      {
+        // A backstop in case the engine itself hangs.
+        timeoutMs: seconds * 1000 + 15_000,
+        ...(options.input === undefined ? {} : { input: Buffer.from(options.input, "utf8") }),
+      },
+    );
+    if (result.exitCode !== 0 && /^Error response from daemon:/m.test(result.stderr)) {
+      throw new ShakedownError(
+        "SANDBOX_FAILED",
+        `the sandbox is gone: ${firstLine(result.stderr)}`,
+      );
+    }
+    // 124: timeout stopped it. 137: it ignored SIGTERM and was killed.
+    const timedOut =
+      result.exitCode === 124 ||
+      (result.exitCode === 137 && Date.now() - started >= seconds * 1000);
+    return { ...result, timedOut };
+  }
+
+  /** Copies the proxy's recording (`http.jsonl`) to a host path. It holds no real keys. */
+  async copyRecords(destination: string): Promise<void> {
+    await this.#must(["cp", `${this.names.proxy}:${PROXY_RECORDS_PATH}`, destination]);
+  }
+
+  /**
+   * Removes the containers and networks. Safe to call more than once and
+   * concurrently; something already gone counts as removed.
+   *
+   * @throws ShakedownError `CLEANUP_FAILED`, naming what's left
+   */
+  close(): Promise<void> {
+    this.#closing ??= this.#remove();
+    return this.#closing;
+  }
+
+  async #remove(): Promise<void> {
+    const { proxy, sandbox, internal, egress } = this.names;
+    const left: string[] = [];
+    try {
+      const containers = await this.#run(["rm", "--force", "--volumes", sandbox, proxy]);
+      left.push(...unremoved(containers, [sandbox, proxy], /No such container/));
+      const networks = await this.#run(["network", "rm", internal, egress]);
+      left.push(...unremoved(networks, [internal, egress], /not found/));
+    } finally {
+      active.delete(this);
+    }
+    if (left.length > 0) {
+      throw new ShakedownError("CLEANUP_FAILED", `could not remove ${left.join(", ")}`, {
+        hint: "The next run removes leftovers automatically, or remove them with `docker rm -f` / `docker network rm`.",
+      });
+    }
+  }
+
+  #run(
+    args: string[],
+    options: { input?: Buffer; timeoutMs?: number } = {},
+  ): Promise<DockerResult> {
+    return runDocker(args, { ...this.#docker, ...options });
+  }
+
+  /** Like #run, but a non-zero exit is a failure. */
+  async #must(args: string[], options: { input?: Buffer } = {}): Promise<DockerResult> {
+    const result = await this.#run(args, options);
+    if (result.exitCode !== 0) {
+      throw new ShakedownError(
+        "SANDBOX_FAILED",
+        `\`docker ${args[0]} ${args[1] ?? ""}\` failed: ${firstLine(result.stderr) ?? `exit ${result.exitCode}`}`,
+        { hint: "Run `shakedown doctor` to check Docker, then retry." },
+      );
+    }
+    return result;
+  }
+}
+
+/**
+ * Starts a run environment, passes it to `use`, and always closes it, whether
+ * `use` returns or throws.
+ */
+export async function withRunEnvironment<T>(
+  spec: RunEnvironmentSpec,
+  use: (run: RunEnvironment) => Promise<T>,
+): Promise<T> {
+  const run = await RunEnvironment.start(spec);
+  try {
+    return await use(run);
+  } finally {
+    await run.close();
+  }
+}
+
+/** Closes every environment not yet closed. Used on Ctrl+C and SIGTERM. */
+export async function closeAllRunEnvironments(): Promise<void> {
+  await Promise.allSettled([...active].map((run) => run.close()));
+}
+
+/** How many environments are open, for tests and diagnostics. */
+export function openRunEnvironments(): number {
+  return active.size;
+}
+
+/**
+ * The sandbox must only ever hold placeholders. This catches a caller bug
+ * that would hand the agent a real key, before anything is created.
+ */
+function refuseRealKeys(env: Readonly<Record<string, string>>, config: ProxyConfig): void {
+  for (const secret of config.secrets) {
+    for (const [key, value] of Object.entries(env)) {
+      if (value.includes(secret.value) || key.includes(secret.value)) {
+        throw new ShakedownError(
+          "INTERNAL",
+          `refusing to start: the sandbox's ${key} would contain the real value of ${secret.name}`,
+        );
+      }
+    }
+  }
+}
+
+function redact(text: string, config: ProxyConfig): string {
+  let out = text;
+  for (const secret of config.secrets)
+    out = out.replaceAll(secret.value, `[secret ${secret.name}]`);
+  return out;
+}
+
+/** Names a multi-target `docker rm` failed on, ignoring those that were already gone. */
+function unremoved(result: DockerResult, names: readonly string[], gone: RegExp): string[] {
+  if (result.exitCode === 0) return [];
+  const errors = result.stderr.split("\n").filter((line) => line.trim() !== "" && !gone.test(line));
+  const named = names.filter((name) => errors.some((line) => line.includes(name)));
+  // An error that names nothing (the engine went away, say) may have left any of them.
+  return named.length > 0 || errors.length === 0 ? named : [...names];
+}
+
+function firstLine(text: string): string | undefined {
+  const line = text.trim().split("\n")[0]?.trim();
+  return line === "" ? undefined : line;
+}

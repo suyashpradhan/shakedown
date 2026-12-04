@@ -15,7 +15,7 @@ Tools that tell you *that* agents fail exist. Shakedown aims to tell you **why**
 ## How it will work
 
 1. **Generate tasks** from your docs: realistic requests like "send an email with an attachment using the Node SDK", each with deterministic checks.
-2. **Run real agents** on each task several times, in a throwaway Docker sandbox. Every network request goes through a recording proxy, so we see what the agent *did*, not what it *claimed*. The sandbox only ever holds placeholder keys; the proxy swaps in real ones for allowed hosts.
+2. **Run real agents** on each task several times, in a throwaway Docker sandbox. Every network request goes through a recording proxy, so we see what the agent *did*, not what it *claimed*. The sandbox only ever holds placeholder keys; the proxy swaps in real ones for allowed hosts, over HTTPS only.
 3. **Judge** each run: checks in code first, an LLM judge only for what code can't verify.
 4. **Find root causes:** the step where things went wrong and why (docs gap, stale example, misleading error, SDK bug, missing capability, agent limitation, our own sandbox).
 5. **Propose fixes** grounded in the exact page or step that caused the failure.
@@ -32,7 +32,7 @@ A *shakedown run* is a new ship's first test voyage, taken to find every problem
 | Phase | Outcome | State |
 |---|---|---|
 | 0. Scaffold | Monorepo, build, lint, tests, CI, `shakedown --help` | Done |
-| 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | Next |
+| 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | In progress: schemas, config, `shakedown doctor`, recording proxy, sandbox image, run environment, OpenCode adapter, checks engine, run store, `shakedown run`, example projects |
 | 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | |
 | 3. Findings, fixes, verify | Root causes, patches, measured lift, Shakedown Score | |
 | 4. CLI + dashboard | Live terminal view, `--json`, local web dashboard | |
@@ -43,12 +43,12 @@ A *shakedown run* is a new ship's first test voyage, taken to find every problem
 
 Requirements:
 
-- Node.js 22.13 or newer
+- Node.js 22.18 or newer
 - pnpm. Any version works, because pnpm switches to the version pinned in `package.json`:
   ```bash
   npm install -g pnpm
   ```
-- Docker (from Phase 1)
+- Docker, running. The tests use the real engine and build two images on first run: the proxy (~380 MB) and the sandbox (~780 MB, with OpenCode). Python is not needed on your machine: the proxy's Python code is tested inside its image
 
 ```bash
 pnpm install
@@ -62,9 +62,26 @@ pnpm install
 | `pnpm check` | Lint, format check and import order (Biome), read-only |
 | `pnpm check:fix` | Apply safe fixes |
 | `pnpm shakedown --help` | Build and run the CLI from source |
+| `pnpm shakedown doctor` | Check Node, Docker, config and keys |
+| `pnpm shakedown run` | Run the tasks in `tasks/` and save results to `.shakedown/runs/` ([task format](docs/tasks.md)) |
 | `pnpm changeset` | Describe a user-visible change for the next release |
 
-CI runs install, Biome, build and tests on every pull request, with Node 22.13 and 24.
+CI runs install, Biome, build and tests on every pull request, with Node 22.18 and 24.
+
+Two tests are off by default, because they reach real services. Turn them on with `SHAKEDOWN_LIVE_TESTS=1`:
+
+- OpenCode against a real model. It costs about $0.002 and needs `OPENROUTER_API_KEY` (in your shell or `.env`):
+  ```bash
+  SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/opencode.live.test.ts
+  ```
+- Every example task with its reference solution, against the real Open-Meteo and Stripe APIs. It calls no model, but needs `STRIPE_SECRET_KEY` (test mode) and `OPENROUTER_API_KEY`:
+  ```bash
+  SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/examples.live.test.ts
+  ```
+
+## Examples
+
+[`examples/`](examples/) has two projects to run or copy: Open-Meteo (no key) and Stripe (test mode). They have five tasks between them, each with a reference solution that proves the task is fair. [examples/README.md](examples/README.md) says how to run them.
 
 ## Repository layout
 
@@ -75,9 +92,12 @@ packages/
   core/       The programmatic API; everything else                @shakedown-dev/core
   cli/        The `shakedown` command                              @shakedown-dev/cli
   dashboard/  Local web UI (Phase 4), bundled into the CLI         private
+examples/     Runnable projects: Open-Meteo and Stripe tasks, with reference solutions
 docs/
   architecture.md   How it fits together
   cli.md            Commands, flags, exit codes
+  configuration.md  shakedown.config.ts, keys and secrets
+  tasks.md          Task folders: task.yaml, prompt.md, fixtures, checks
   report-format.md  On-disk and report formats
   decisions/        Architecture decision records (ADRs)
   learning-log.md   What each build step does and why
@@ -87,6 +107,8 @@ docs/
 
 - [Architecture](docs/architecture.md)
 - [CLI reference](docs/cli.md)
+- [Configuration](docs/configuration.md)
+- [Task format](docs/tasks.md)
 - [Report and artifact formats](docs/report-format.md)
 - [Decision records](docs/decisions/)
 - [Learning log](docs/learning-log.md)

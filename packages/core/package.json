@@ -8,7 +8,7 @@
     "url": "git+https://github.com/suyashpradhan/shakedown.git"
   },
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.18.0"
   },
   "description": "Programmatic API for Shakedown: generate tasks, run coding agents against your docs, find failures, verify fixes.",
   "exports": {
@@ -23,8 +23,9 @@
     "!**/*.test.*"
   ],
   "dependencies": {
+    "@shakedown-dev/runner": "workspace:*",
     "@shakedown-dev/schemas": "workspace:*",
-    "@shakedown-dev/runner": "workspace:*"
+    "yaml": "2.9.1"
   },
   "publishConfig": {
     "access": "public"

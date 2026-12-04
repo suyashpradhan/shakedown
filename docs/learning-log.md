@@ -642,3 +642,1162 @@ Checked and fine: a fresh clone installs with no warnings and no blocked build s
 **Lesson:** exit codes are part of an API, and so is what happens when *nothing* handles an error. Decide the crash behavior explicitly; the runtime's default may collide with a meaning you've already assigned.
 
 Tests: 20 passing (5 files).
+
+---
+
+## Phase 1 prep: Docker label namespace
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0012](decisions/0012-docker-label-namespace.md)
+
+**What changed:** `DOCKER_LABEL_PREFIX` went from `dev.shakedown` to `io.github.suyashpradhan.shakedown`. The step 0.3 entry above shows the old value as it was at the time.
+
+**Why:** Docker's guideline is to namespace label keys with the reverse DNS of a domain *you control*. `dev.shakedown` implies `shakedown.dev`, which belongs to someone else (or no one yet). This isn't just style. Cleanup will delete every resource carrying our label, so a namespace someone else could legitimately use is a namespace where we could delete their containers. `suyashpradhan.github.io` is assigned to your GitHub account, so its reverse is a namespace you actually control.
+
+**How to check:** `pnpm test --project runner`. The four label-format tests pass with the new prefix.
+
+**Interview question.** *Q: Why does a CLI tool care which domain its Docker labels use?*
+**A:** Labels are how the tool finds its own resources later. Our cleanup runs `docker ps --filter label=<prefix>.run` and removes what matches, including after a crash. If two tools share a namespace, one tool's cleanup can destroy the other's containers. Reverse DNS of a domain you control is a cheap global uniqueness guarantee, the same idea as Java package names. With no domain of my own yet, I used `io.github.<username>`, which GitHub assigns to my account, rather than a domain I don't own.
+
+---
+
+## Step 1.1: Data schemas and typed errors
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADRs:** [0013](decisions/0013-data-schemas-with-zod.md), [0014](decisions/0014-typed-errors.md)
+**New dependency:** `zod@4.6.7` in `@shakedown-dev/schemas` (approved before install)
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/common.ts` | Shared building blocks: `SCHEMA_VERSION`, slugs, timestamps, hostnames, workspace paths, regex sources, text previews |
+| `schemas/src/task.ts` | `TargetSchema`, `TaskManifestSchema` (the contents of `task.yaml`) |
+| `schemas/src/check.ts` | `CheckSpecSchema` (six check types) and `CheckResultSchema` |
+| `schemas/src/trajectory.ts` | `TrajectoryStepSchema`: nine step kinds every agent adapter maps onto |
+| `schemas/src/http.ts` | `HttpExchangeSchema`: one line of the proxy's `http.jsonl` |
+| `schemas/src/run.ts` | `RunMetaSchema` (`meta.json`), `VerdictSchema` (`verdict.json`) |
+| `schemas/src/errors.ts` | `ShakedownError`, the `ERROR_CODES` table, `parseOrThrow` |
+| `cli/src/exit-codes.ts` | `exitCodeFor(category)`: the one place categories become exit codes |
+| `cli/src/program.ts` | `handleError` prints `error [CODE]: …` and a hint, and returns the exit code |
+
+### Why it exists
+
+Everything later in Phase 1 reads or writes one of these shapes. The checks engine reads `CheckSpec`, the OpenCode adapter emits `TrajectoryStep`, the proxy writes `HttpExchange`, and storage writes `RunMeta` and `Verdict`. Defining them first means each later step is written against a fixed contract instead of inventing its own format.
+
+Typed errors exist because of the exit-code contract. "Your config is wrong" (2), "Docker isn't running" (3) and "Shakedown has a bug" (70) need different reactions from a person or a CI script. The CLI can only tell them apart if the error says which kind it is.
+
+### How it works
+
+**One definition, two uses.** `TaskManifestSchema` is a runtime validator. `z.infer<typeof TaskManifestSchema>` is the matching TypeScript type. Because the type is derived from the validator, they can't drift apart.
+
+**Strict for people, tolerant for machines.** `task.yaml` is written by people, so it uses `z.strictObject`: an unknown key like `timeout` (instead of `timeoutSec`) is an error. Without this, the typo is silently ignored and the task runs with the default, which is a bug you'd spend an hour finding. `meta.json` is written by Shakedown, so it uses `z.object`, which drops unknown keys. A future Shakedown can then add an optional field without breaking older readers.
+
+**Discriminated unions.** A check is one of six shapes, told apart by its `type` field. zod reads `type` first and validates against just that shape, so the error says "expected 'fileExists' | 'fileContains' | …" instead of six failures at once. TypeScript does the same: inside `if (check.type === "httpRequestMade")`, it knows `check.host` exists.
+
+**Guards against hostile input.** In Phase 2 an LLM writes tasks, so task files are untrusted:
+
+- Workspace paths reject `/etc/passwd`, `C:\…` and any `..` segment.
+- Regex fields must compile, so a broken pattern fails at load time, not mid-run.
+- Docs URLs must be `http(s)`. We checked: zod's `z.url()` accepts `file:///etc/passwd`, so we use `z.httpUrl()`.
+- There is no "run this code" check type. Command checks run inside the sandbox, never on the host.
+
+**Errors.** `new ShakedownError("DOCKER_UNAVAILABLE", "Docker is not running", { hint })` looks up the category (`environment`) from the code. You can't pass the wrong category because you can't pass one at all. The CLI's `exitCodeFor` is a `switch` whose `default` branch assigns the category to `never`. If someone adds a category and forgets to map it, TypeScript reports that the new value isn't assignable to `never`, and the build fails.
+
+**Why errors live in `schemas`, not `core`.** I had planned `core`. But `runner` must throw `DOCKER_UNAVAILABLE`, and `runner` can't import from `core` (dependencies only point one way). `schemas` is the package everyone depends on, and the error class needs no Node APIs.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 100 passing tests in 11 files. To see a real validation message:
+
+```bash
+pnpm build && node --input-type=module -e '
+import { TaskManifestSchema, parseOrThrow } from "./packages/schemas/dist/index.js";
+parseOrThrow(TaskManifestSchema, { id: "Bad Id", timeoutSec: "60" }, { code: "INVALID_TASK", source: "task.yaml" });
+'
+```
+
+It throws a `ShakedownError` listing every problem with its path (`→ at id`, `→ at timeoutSec`, …).
+
+Guards I broke on purpose to check they bite:
+
+| Break | Caught by |
+|---|---|
+| Add an error category with no exit code | Build: `Type '"network"' is not assignable to type 'never'` |
+| Use `z.url()` for `docsUrl` | 4 tests: `file:`, `javascript:` and `ftp:` URLs accepted |
+| Remove the `..` check on workspace paths | 4 tests, including a check pointing at `../../.env` |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A schema rejects real agent output | Runs end with a parse error in the adapter (step 1.7) | Loosen the field, add the real sample as a test fixture |
+| A schema is too loose | Bad data reaches the checks engine and fails confusingly | Tighten the field; add a rejection test |
+| A breaking change ships without bumping `SCHEMA_VERSION` | Old run folders fail to load or load wrong | The version literal makes old files fail loudly; review schema diffs in PRs |
+| Two copies of `schemas` installed | `instanceof ShakedownError` is false, so config errors exit 70 | pnpm workspace linking keeps one copy; the fixed version group keeps versions aligned |
+| A new trajectory kind without an example | Test "has an example for every kind" fails | Add the example |
+
+### Interview question
+
+**Q: Why validate at runtime when you already have TypeScript types?**
+
+**Model answer:** TypeScript types are erased at compile time, so they only describe what the code *assumes*. Data that crosses a boundary (a YAML file someone wrote, JSON from disk, an agent's event stream, output from an LLM) can be anything. Without runtime validation, a wrong shape doesn't fail where it enters. It fails three functions later as `undefined is not a function`, far from the cause. So I validate at every boundary and trust the types inside. zod lets me write the shape once and derive the type from it, so the validator and the type can't disagree. I also choose the strictness per source: files people write reject unknown keys to catch typos, and files the tool writes drop unknown keys so newer versions can add fields without breaking older readers.
+
+---
+
+## Step 1.2: Config, `.env` and secrets
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADRs:** [0015](decisions/0015-config-loading-with-node-type-stripping.md), [0016](decisions/0016-handling-secrets.md)
+**New dependencies:** none. Node's minimum went from 22.13.0 to 22.18.0 instead (your choice over adding jiti).
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/config.ts` | `ShakedownConfigSchema`: models, agents, repeats, budget, allowed hosts, secrets |
+| `core/src/config.ts` | `defineConfig`, `loadConfig`: find the file, run it, validate it, hash it |
+| `core/src/secrets.ts` | `Secret`, `readEnvFile`, `resolveSecrets`: keys from the shell or `.env`, scoped to hosts, live keys refused |
+| `core/src/hash.ts` | `canonicalJson` and `sha256Hex`, for the config hash every run records |
+| `.env.example` | The variables to fill in, with what each is for |
+| `docs/configuration.md` | User-facing reference for every field and how keys are handled |
+
+Three new error codes: `CONFIG_NOT_FOUND`, `MISSING_SECRET` and `LIVE_KEY_REFUSED`. `INVALID_CONFIG` now also covers a config file that fails to load.
+
+### Why it exists
+
+Every later step needs to know which models to use, how many repeats, the budget, and which keys exist. The config is that single source. The config hash lets a run say exactly which settings produced it, which is half of "runs are reproducible from `meta.json`". Secrets need care now because step 1.4 (the proxy) is where real keys start moving.
+
+### How it works
+
+**Running a `.ts` file without a compiler.** Since Node 22.18, `import("./shakedown.config.ts")` just works: Node replaces type annotations with spaces and runs the rest. Spaces rather than deletion means line and column numbers stay correct, so no source maps are needed. The catch is that some TypeScript features *generate* JavaScript (an `enum` becomes an object), and Node won't do that. The loader catches that error and says "use a union of string literals instead".
+
+**Defaults in nested objects (a zod 4 gotcha).** `budget: BudgetSchema.default({})` looks right but yields `budget: {}`. In zod 4, `.default(x)` returns `x` as-is without parsing it, so the inner defaults never run. `.prefault({})` feeds `{}` through the schema, so `maxUsdPerRun: 2` and `maxUsdTotal: 10` appear. A test fails if someone "simplifies" it back.
+
+**A hash that doesn't depend on key order.** `JSON.stringify({a:1,b:2})` and `JSON.stringify({b:2,a:1})` differ, so hashing raw JSON would give two hashes for the same settings. `canonicalJson` sorts object keys at every level first. Paths are hashed as written (`"tasks"`), not resolved (`/Users/you/…/tasks`), so the same config gives the same hash on every machine.
+
+**Secrets.**
+
+- The config holds variable *names*. Values come from the shell or `.env`, and the shell wins. That's the dotenv convention, and it lets CI set real variables without a file.
+- `.env` is parsed with `util.parseEnv` into a plain object rather than loaded into `process.env`. Docker and the agent are child processes, and child processes inherit `process.env`. Keeping keys out of it means nothing inherits them by accident.
+- Each secret lists the hosts it may go to. The proxy (step 1.4) will inject the real value only there. If a malicious docs page convinces the agent to send its key to `evil.example`, what leaves is a placeholder.
+- Live Stripe keys (`sk_live_`, `rk_live_`, `pk_live_`) are refused before anything runs.
+- A value is held in a `Secret` object. Its `#value` is a real private field (JavaScript, not just TypeScript), so `JSON.stringify`, `console.log` and `{ ...secret }` can't see it. You have to call `reveal()`. I first also added a custom `console.log` hook. Breaking guards on purpose showed the tests still passed without it, because the private field was already doing the work. So I removed the hook and kept only what a test proves.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 137 passing tests in 15 files. The 12 loader tests each start a real `node` process. That's deliberate: inside Vitest, `import()` goes through Vite, which compiles TypeScript itself. I checked: Vite happily ran an enum config that real Node rejects. So in-process tests would pass while users fail.
+
+Try the loader yourself:
+
+```bash
+mkdir -p /tmp/sd && cd /tmp/sd
+printf 'export default { models: [{ provider: "openrouter", id: "x" }], repeat: 3 };\n' > shakedown.config.ts
+node --input-type=module -e 'import { loadConfig } from "'"$OLDPWD"'/packages/core/dist/index.js"; try { await loadConfig() } catch (e) { console.log(e.code, e.message) }'
+```
+
+It prints `INVALID_CONFIG` with `Unrecognized key: "repeat"`. Fix the typo and run it again to see the resolved config.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| `budget: …default({})` instead of `prefault({})` | 2 tests: budget defaults missing |
+| `Secret.value` as a public field | Redaction test: the key appears in `JSON.stringify` and `console.log` |
+| Remove `toString`/`toJSON` | Placeholder test: shows `[object Object]` |
+| Skip the live-key check | 4 tests, one per live prefix plus "no value in error messages" |
+| Hash without sorting keys | Key-order test |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| User on Node < 22.18 | `INVALID_CONFIG` with "needs Node 22.18 or newer"; `engines` warns at install | Upgrade Node |
+| User's project is CommonJS | `INVALID_CONFIG` with the `.mts` hint | Rename the file |
+| A key leaks through `reveal()` | Only visible in review | Each `reveal()` call is a review point; there are none outside tests yet |
+| A product's live keys have no known prefix | A live key is accepted | Add its pattern to `LIVE_KEY_PATTERNS` |
+| Config import has side effects (network, files) | Slow or surprising startup | It's the user's code, like any `*.config.ts`; documented as such |
+| Same process loads the config twice | Node caches the module, so edits aren't seen | Not an issue for a one-shot CLI; the dashboard (Phase 4) must restart or load in a child process |
+
+### Interview question
+
+**Q: Your tool needs real API keys, but runs untrusted code (a coding agent following third-party docs). How do you keep the keys safe?**
+
+**Model answer:** I never give the untrusted code the keys. The agent runs in a sandbox that only has placeholders, and its only network route is through a proxy I control. The proxy swaps placeholders for real values, but only on requests to hosts allowed for that key. So even if a prompt injection makes the agent exfiltrate its credentials, what leaves is the placeholder. Around that I add cheap defenses in depth. Keys come from the environment, so they never sit in committed config. They're read into a plain object, not `process.env`, so child processes don't inherit them. Live production keys are refused outright. In-process, keys sit in an object with a private field that doesn't serialize or log, so a stray `console.log(config)` can't leak one. And I tested each guard by removing it and watching a test fail.
+
+---
+
+## Step 1.3: `shakedown doctor`
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0017](decisions/0017-docker-through-the-cli.md)
+**New dependencies:** none. Docker is reached through its own CLI (your choice over dockerode). `runner` now declares `zod`, the version `schemas` already uses.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/src/docker.ts` | `runDocker(args)`: runs the `docker` CLI without a shell. `dockerVersion()`: proves the engine is reachable and reports versions |
+| `core/src/doctor.ts` | `runDoctor()`: checks Node, Docker, the config and every key, and returns one result per check |
+| `core/src/secrets.ts` | New `inspectSecrets()`: the per-key status doctor prints. `resolveSecrets()` is now built on it |
+| `cli/src/context.ts` | What every command shares: output streams, whether to use color, the domain functions, the exit code |
+| `cli/src/commands/doctor.ts` | The `doctor` command, its report format and exit code |
+
+### Why it exists
+
+Agent runs need Node, a reachable Docker engine, a valid config and real keys. When one is missing, the run fails minutes in with an error far from the cause. Doctor checks everything up front, reports every problem at once, and gives a fix for each. It's also the first command that uses everything built so far (config, secrets, typed errors, exit codes), so it shows they fit together.
+
+### How it works
+
+**Talking to Docker.** We run the `docker` binary and read its JSON output instead of using a client library. The CLI already knows which engine you mean: Docker Desktop, Colima, OrbStack or a remote one, via `docker context use` or `DOCKER_HOST`. On your Mac the active socket is `~/.docker/run/docker.sock`; `/var/run/docker.sock` doesn't exist. dockerode doesn't read contexts. It works here only through a hard-coded fallback path, and it would miss Colima's socket.
+
+**No shell, ever.** `execFile("docker", ["version", "--format", "{{json .}}"])` starts the program directly, with each argument passed as-is. If we built a string and ran it through a shell, a container name like `x; rm -rf ~` would run `rm`. With `execFile` there's nothing to interpret. A test sends `a; echo pwned $(whoami)` and gets exactly that text back.
+
+**Exit codes are answers, not errors.** `docker inspect missing-thing` exits 1, and that's useful information. So `runDocker` resolves with the exit code and output, and lets the caller decide. It throws only when the CLI can't be started (not installed) or hangs (killed after 30 s).
+
+**One call proves the engine works.** `docker version --format '{{json .}}'` returns both the CLI's and the engine's details. When the engine is down, the CLI still prints its own half with `"Server": null`, exits 1, and says why on stderr. We check for `Server: null`, not just the exit code. TypeScript enforces that: delete the null check and the build fails with `'server' is possibly 'null'`.
+
+**Failures are data in doctor, errors elsewhere.** `loadConfig` throws `CONFIG_NOT_FOUND`. Doctor catches it and turns it into a failed check, then carries on, so one run shows every problem. It only catches `ShakedownError`. Anything else (a `TypeError`) is a bug in Shakedown and still crashes with exit 70, rather than appearing as a red line that looks like your fault.
+
+**Exit code.** If several checks fail, the most serious one decides: Docker or keys (3) outrank a config problem (2). I first wrote this so the test data happened to list the Docker failure first. Breaking the code to "use the first failure" passed every test. I added a test with the order reversed, and now that break is caught.
+
+**Color.** `process.stdout.hasColors()` is false when output is piped, and honors `NO_COLOR` and `FORCE_COLOR`. That's the decision. `util.styleText(..., { validateStream: false })` then paints without second-guessing it. Tests ask for no color, so assertions compare plain text.
+
+**Injecting dependencies.** `run(argv, io, deps)` takes the doctor function as a parameter. A test can hand in a fake doctor that returns a fixed report, and check that `--config` reached it and that the exit code is right, without Docker. Separate tests run the real thing end to end.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 166 passing tests in 18 files. The Docker tests use your real engine, so Docker must be running.
+
+```bash
+pnpm build
+node packages/cli/dist/bin.js doctor; echo "exit $?"
+```
+
+In the repo root there's no config, so you should see Node and Docker pass, the config fail, keys skipped, and exit 2. Then try:
+
+- `DOCKER_HOST=unix:///nope.sock node packages/cli/dist/bin.js doctor`: Docker fails with the reason, and the exit code becomes 3.
+- In a folder with a `shakedown.config.ts` and a `.env` holding a fake `OPENROUTER_API_KEY`: everything passes and the exit code is 0.
+- Quit Docker Desktop and run doctor again: the reason line tells you which socket it tried.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Trust the exit code, ignore `Server: null` | Build: `'server' is possibly 'null'` |
+| Run docker through a shell (`shell: true`) | 6 tests, including the injection test |
+| Doctor turns unexpected errors into red lines | "lets unexpected errors through" test |
+| Exit code from the first failure instead of the most serious | Order-independence test (added after this break first went unnoticed) |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Docker changes its `version` JSON | Doctor: "unexpected output from `docker version`" | Update the schema; the Docker tests fail first |
+| Docker Desktop still starting | Doctor: engine unreachable, or the 30 s timeout | Wait and rerun; the hint says so |
+| Several engines installed | The CLI reports the active context's engine, which may not be the one you think | Doctor prints the context name; `docker context use` |
+| Contributor without Docker | Runner tests fail | README says Docker must be running for `pnpm test` |
+| A doctor check hides a real bug | Red line instead of a crash | Only `ShakedownError` becomes a check; tested |
+
+### Interview question
+
+**Q: Why shell out to the `docker` CLI instead of using a Docker SDK? Isn't parsing CLI output fragile?**
+
+**Model answer:** It depends on what's fragile. The CLI's `--format '{{json .}}'` output is a documented interface that many tools rely on. I parse it with a schema that declares only the fields I use, so new fields don't break anything and a removed field fails loudly in tests. What actually breaks Docker tools for users is finding the engine. People run Docker Desktop, Colima, OrbStack or remote engines, and the CLI resolves all of those through contexts. The Node SDK I evaluated ignores contexts, and it would have added 56 packages with types a major version behind. The real risk with shelling out is injection, so I never use a shell: `execFile` with an argument array, plus a test proving that shell metacharacters arrive as plain text. The cost is a process start per call, which doesn't matter for a tool whose runs take minutes.
+
+---
+
+## Step 1.4: The recording proxy image
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0018](decisions/0018-recording-proxy.md)
+**New dependencies:** no npm packages. One Docker base image, `mitmproxy/mitmproxy:12.3.1`, pinned by digest (part of the approved plan).
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/images/proxy/Dockerfile` | mitmproxy plus our addon; the flags that make it quiet and lazy |
+| `runner/images/proxy/shakedown_proxy.py` | The addon: allowlist, record, key swap, scrub, fail closed |
+| `runner/images/proxy/test_shakedown_proxy.py` | 22 Python tests, run inside the image with mitmproxy's own test helpers |
+| `runner/src/proxy.ts` | The runner ↔ addon contract (`ProxyConfigSchema`), paths inside the image, `makePlaceholder` |
+| `runner/src/images.ts` | `imageRef` (tag = hash of the build files), `imageExists`, `ensureImage` |
+| `runner/src/proxy-image.test.ts` | 10 tests against the real, running proxy |
+| `schemas/src/http.ts` | `HttpExchange.secrets`: which keys were swapped in or withheld |
+| `core/src/doctor.ts` | New image check, and a `warn` status that doesn't fail doctor |
+
+Not done yet: starting the proxy as part of a run, the sandbox network, and copying the CA into the sandbox. Those are steps 1.5–1.6.
+
+### Why it exists
+
+Shakedown's value is evidence of what the agent actually did. Agents misreport ("I tested it, it works"), so we record the network, which can't lie. The proxy is also the only place real keys exist during a run. That makes it the security boundary between an untrusted agent and your credentials.
+
+### How it works
+
+**Intercepting HTTPS.** For an HTTPS URL, the client first sends `CONNECT api.stripe.com:443` to the proxy and then speaks TLS through the tunnel. mitmproxy answers that TLS itself, with a certificate for `api.stripe.com` signed by its own CA, and opens a second TLS connection to the real server. The sandbox trusts mitmproxy's CA (step 1.5), so the client accepts that certificate. Each proxy container generates a fresh CA. Its private key never leaves the container and dies with it.
+
+**Refuse early.** The addon checks host and port at `CONNECT`, before any TLS. With `connection_strategy=lazy`, mitmproxy doesn't connect upstream until a request is allowed. So a refused host never even sees a TCP connection.
+
+**Record, then swap, then scrub.** The order is the security design:
+
+1. **Record** the request exactly as the agent sent it, with placeholders. The agent never had real keys, so a recording made before the swap can't contain one.
+2. **Swap** `sk_test_shakedownPlaceholder…` for the real key, only if the host is in that key's scope. If the agent sends your Stripe key to another allowed host, the placeholder goes through unchanged, and the record says `withheld`. That's a strong signal for later analysis.
+3. **Scrub** the response: any real value becomes the placeholder again. Some APIs echo credentials back, and the agent must never see one.
+4. **Final redaction** just before each line is written, for anything that slipped through by an unforeseen path.
+
+**Placeholders look like keys.** `makePlaceholder("sk_test_abc")` returns `sk_test_shakedownPlaceholder<24 random hex>`. Keeping the `sk_test_` prefix matters because Stripe's SDK reads it to choose test mode, and agents look at it too. The random part makes each run's placeholders unique and impossible to match by accident.
+
+**Fails closed.** The last line of the addon loads the config. If it's missing, the import raises, mitmdump exits, and nothing listens. The alternative ("no config, so no rules") would be an open proxy, the worst failure mode a security boundary can have. A test starts the image without a config and expects a non-zero exit.
+
+**Images tagged by content.** The tag is a hash of the Dockerfile, `.dockerignore` and the addon. Edit the addon and the tag changes, so `ensureImage` rebuilds. Leave it alone and the build is skipped. The test file isn't part of the hash or the image (`.dockerignore`).
+
+**One schema across two languages.** The addon writes JSON, and TypeScript reads it later. The integration test parses every recorded line with `HttpExchangeSchema`. If the Python side ever writes a field the TypeScript side doesn't expect, or misses one it requires, that test fails.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 187 Vitest tests in 20 files. One of them runs the 22 Python tests inside the image. The first run builds the image, which downloads about 380 MB.
+
+Watch the proxy work, from the repo root:
+
+```bash
+pnpm build
+node --input-type=module -e 'import { ensureImage, PROXY_IMAGE } from "./packages/runner/dist/index.js"; console.log(await ensureImage(PROXY_IMAGE))'
+docker run --rm shakedown-proxy:<tag from above>
+```
+
+It exits immediately with a `FileNotFoundError` for `/config/proxy.json`. That's the fail-closed behavior. The integration test (`packages/runner/src/proxy-image.test.ts`) shows the full setup: a config copied in, the proxy started, and requests sent through it.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Don't scrub responses | Agent receives the real key echoed by the server (Python and real-proxy tests) |
+| Swap keys for every allowed host | Withheld test; real key appears in the recording |
+| Ignore the `Host` header inside a tunnel | Python test (`Host: evil.example` on an allowed connection) |
+| Run with no rules when the config is missing | Fail-closed test |
+| Record after the swap, and drop the final redaction | Recording test finds the real key |
+| Drop only the final redaction | Nothing at first: the other layers covered it. I added a direct test of that layer |
+
+Two of the Python tests failed when first written, and both failures taught something:
+
+- **The `Host`-header test** passed a spoofed header to `Request.make`, which silently replaces `Host` with the URL's host. The addon was fine; the test wasn't testing anything. Setting the header after construction, as a hostile client effectively does, made it real.
+- **The binary-body test** used `bytes(range(256))`. Its first 32 bytes are valid UTF-8 (control characters), so judging only the preview called it text. The check now looks at the whole body, and treats NUL bytes as binary.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| An agent needs streamed (SSE) responses | Agent times out or stalls on LLM calls (step 1.7) | Enable streaming for the `llm` category, recording chunks as they pass |
+| An SDK pins certificates | TLS errors in the trajectory, every request to that host fails | Note it as a finding; such SDKs can't be observed this way |
+| An agent uses HTTP/3 or raw sockets | Blocked (`non-http`), visible in `http.jsonl` | Intentional: unrecorded traffic isn't allowed |
+| A key is sent base64-encoded or split | The swap doesn't find the placeholder; the API rejects the call | Visible as `401`s with no `secrets` entry; handle per case |
+| Docker Hub unreachable on first build | `IMAGE_BUILD_FAILED` with the last lines of the build log | Retry with network; the image is cached afterwards |
+| mitmproxy upgrade changes hook behavior | Python tests in the image fail | Bump the digest deliberately, in its own commit |
+
+### Interview question
+
+**Q: Your proxy holds real API keys for an untrusted agent. Walk me through how a key could leak, and what stops each path.**
+
+**Model answer:** I list the exits. (1) **The agent reads the key**: it only ever has a placeholder. The real value exists only in the proxy container's memory and its config file. (2) **The agent sends the key to an attacker's server**: unknown hosts are refused at CONNECT, and even among allowed hosts, a key is swapped in only for the hosts it's scoped to. Anywhere else, the placeholder goes through. (3) **The API echoes the key back**: responses are scrubbed, real value back to placeholder, before the agent sees them. (4) **The recording**: requests are recorded before the swap, and each line is redacted again before writing. (5) **Logs**: mitmproxy's per-request logging is off, and a test checks the container logs. (6) **Misconfiguration**: without a config the proxy refuses to start, instead of running open. Then I prove each layer works by deleting it and watching a test fail. When deleting one layer broke nothing, because the others covered it, I wrote a test aimed at that layer alone. Defense in depth only helps if every layer is real.
+
+## Step 1.5: The sandbox image
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0019](decisions/0019-sandbox-image.md)
+**New dependencies:** no npm packages. One Docker base image, `node:22.23.5-bookworm-slim`, pinned by digest, with OpenCode 1.19.6 installed from npm inside it (both part of the approved plan).
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/images/sandbox/Dockerfile` | Node 22 + curl, git, ripgrep + OpenCode 1.19.6; non-root; trusts only the run's proxy CA; proxy variables preset |
+| `runner/src/sandbox.ts` | Facts about the image the runner relies on: OpenCode version, user, workdir, CA path, proxy URL |
+| `runner/src/proxy.ts` | `PROXY_HOSTNAME`: the proxy's name on a run's network |
+| `runner/src/images.ts` | `SANDBOX_IMAGE`, built and tagged like the proxy image |
+| `runner/src/sandbox-image.test.ts` | 5 tests: the real sandbox behind the real proxy, on an internal network |
+| `runner/src/images.test.ts` | Each image's file list covers its whole build folder, so the content tag can't miss a file |
+| `core/src/doctor.ts` | One line per image; a config outside the current folder is shown by its absolute path |
+| `runner/images/proxy/shakedown_proxy.py` | Fix: "ready" now means the CA exists and the port accepts connections (2 new Python tests) |
+
+Not done yet: creating the run's network and containers, copying the CA and the task files in, and cleanup. That's step 1.6.
+
+### Why it exists
+
+The agent needs somewhere to run that we control completely: a known OpenCode version, known tools, no route out except the proxy, and no root. If the sandbox gets something wrong, for example a tool that can't reach the network because of how we built it, the agent fails. The report would then blame the product's docs for our mistake. Most of this step is about avoiding that kind of false finding.
+
+### How it works
+
+**Verified, not assumed.** Before writing the Dockerfile I installed OpenCode in a throwaway container and read its binary. It's a compiled Bun program: `BUN_BE_BUN=1 opencode` turns it back into `bun`, which let me test the exact runtime OpenCode uses. Grepping the binary showed the environment flags it reads, and that it downloads ripgrep from GitHub when `rg` isn't on `PATH`. Then I ran curl, Node, Bun and git through the real proxy on an `--internal` network, with and without the CA. One result changed the design: **Node's `fetch` ignores `HTTPS_PROXY`** unless `NODE_USE_ENV_PROXY=1` is set. Any Node script an agent wrote would have failed with a DNS error, and we'd have blamed the docs.
+
+**One CA, per run.** Every HTTPS connection from the sandbox ends at the proxy, which presents certificates signed by its own CA. So the sandbox needs exactly one trusted CA, and the image trusts nothing else:
+
+- `/etc/ssl/certs/ca-certificates.crt` (where curl and git look) is a symlink to `/opt/shakedown/proxy-ca.pem`;
+- `NODE_EXTRA_CA_CERTS` (Node and Bun) points to the same file;
+- the `ca-certificates` package isn't installed.
+
+The file doesn't exist in the image. The runner copies in the CA of the run's own proxy before starting the sandbox. Each proxy generates a new CA, so a certificate from one run is useless in another, and the private key never leaves the proxy. If the runner forgets, the symlink dangles, nothing verifies, and the run fails visibly instead of quietly trusting something else.
+
+**Variables guide, the network enforces.** `HTTPS_PROXY` and friends point at `http://shakedown-proxy:8080`, and the runner names the proxy `shakedown-proxy` on each run's network. They make well-behaved tools use the proxy. They are not the security boundary. The sandbox's only network is internal and the proxy is the only other thing on it, so a tool that ignores the variables simply can't connect.
+
+**No surprises from OpenCode.** Autoupdate is off, because the image pins the version and a self-update would make runs irreproducible. LSP downloads are off. ripgrep is on `PATH`, so OpenCode never tries GitHub.
+
+**The image and the code can't drift.** `src/sandbox.ts` states what the runner relies on. The integration test runs the image and checks each fact: `opencode --version`, the uid, the workdir, the proxy URL in the image's environment, and the trust-store symlink.
+
+**Testing TLS offline.** The proxy allows `api.example.test`, which doesn't exist, so the proxy answers `502 Bad Gateway`. A client only gets that far if it accepted the proxy's certificate. So "every client printed 502" means "TLS through the proxy works for everyone", with no internet needed. The same script without the CA must fail for every client, which proves the CA is what makes it work. The proxy's recording then shows every request went through it.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 197 Vitest tests in 22 files (one of them runs the proxy's 24 Python tests). The first run builds the sandbox image (a few minutes; about 780 MB).
+
+Look inside the image, from the repo root:
+
+```bash
+pnpm build
+node --input-type=module -e 'import { ensureImage, SANDBOX_IMAGE } from "./packages/runner/dist/index.js"; console.log(await ensureImage(SANDBOX_IMAGE))'
+docker run --rm shakedown-sandbox:<tag from above> sh -c 'id; opencode --version; ls -l /etc/ssl/certs; env | grep -i proxy'
+```
+
+You'll see uid 1000, OpenCode 1.19.6, the trust store pointing at a file that isn't there yet, and the proxy variables. `curl https://example.com` inside fails: there is no proxy and no CA, which is the fail-closed state.
+
+`pnpm shakedown doctor` now shows a line for each image.
+
+Guard broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Remove `NODE_USE_ENV_PROXY=1` | 3 tests: Node resolves DNS itself (`EAI_AGAIN`), the env check fails, and the proxy records 2 requests instead of 3 |
+| Add a file to an image folder without listing it | `images.test.ts`: the tag would no longer cover everything the build reads |
+
+### What the tests found: "ready" wasn't ready
+
+The new test passed, then failed about one run in three in the full suite. The error: `docker cp` couldn't find the proxy's CA certificate, even though the proxy had already printed `shakedown-proxy: ready`. The runner in step 1.6 would have hit the same race, so a retry in the test would only have hidden it.
+
+A loop that started the proxy and listed its CA folder the moment "ready" appeared reproduced it: 1 start in 8 had an empty folder. mitmproxy's own source explained why:
+
+- The CA isn't created at configuration time. A `FIXME` in `tlsconfig.py` says that hook isn't reliably called at startup, so `TlsConfig.running()` creates it.
+- `running` hooks are awaited one addon at a time, in a fixed order, and script addons (ours) come before `TlsConfig`.
+
+So our "ready" was *always* printed before the CA existed. Whether anyone noticed depended on how quickly they looked. The fix changes what "ready" means: the addon starts a task that waits until the CA certificate is completely written (it ends in `-----END CERTIFICATE-----`) and the port accepts a connection, and only then prints the line. The readiness check's own connection leaves nothing in the recording or the logs (checked). After the fix, the same loop got 8 of 8 with the CA present, and four full runs were clean.
+
+**Lesson:** a readiness signal should describe a fact someone can check ("the file exists, the port answers"), not a moment in someone else's lifecycle ("my hook ran"). Hook order is the other library's implementation detail, and here it was literally marked FIXME.
+
+There's no test that reliably fails on the old behavior, since it was a race. The Python tests pin down the two conditions. The loop above is the evidence that the order is fixed.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| OpenCode adds another runtime download | A `403 Blocked` in `http.jsonl` for GitHub or similar, at agent start | Pre-install it in the image or set its disable flag |
+| A tool ignores proxy variables | Connection errors in the trajectory, nothing in `http.jsonl` | Set that tool's own proxy setting in the image |
+| A tool uses its own CA bundle (Python `certifi`, Java) | Certificate errors in the trajectory | Point its variable (`REQUESTS_CA_BUNDLE`, …) at the same file |
+| Agent needs npm packages | `403` for `registry.npmjs.org` | Allow the registry in the run's allowlist (steps 1.6 and 1.11) |
+| A newer Debian patch changes curl or git behavior | Differences between machines that built the image at different times | Pin apt to `snapshot.debian.org` if it ever matters |
+| OpenCode version bump | The version test fails until `OPENCODE_VERSION` matches | Bump both together, in their own commit |
+| A mitmproxy upgrade moves the CA file or renames it | The proxy never prints ready; the runner times out waiting | Update the path in the addon and `PROXY_CA_CERT_PATH` together |
+
+### Interview question
+
+**Q: Your sandbox goes through a TLS-intercepting proxy. How do you make the sandbox trust it, and why not just install your CA in the image?**
+
+**Model answer:** A CA baked into the image would be shared by every run on every machine, and its private key would have to live somewhere: on disk, in the repo, in a registry. Anyone who got the key could sign certificates the sandbox trusts. Instead, each run's proxy container generates a fresh CA at startup, and its private key never leaves that container. The runner copies only the CA certificate into the sandbox before starting it. The image already points the system trust store and `NODE_EXTRA_CA_CERTS` at that path. The sandbox trusts that one CA and nothing else, and doesn't even have public CAs installed, because every connection ends at the proxy anyway. If the certificate is missing, nothing verifies, so it fails closed. I didn't assume each runtime would honor this. I tested curl, Node, Bun and git through the real proxy, with and without the certificate. That's how I found that Node's `fetch` ignores `HTTPS_PROXY` unless `NODE_USE_ENV_PROXY=1` is set, which would otherwise have shown up as a false "docs failure".
+
+## Step 1.6: The run environment
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0020](decisions/0020-run-environment.md)
+**New dependencies:** none. The tar writer is ours (about 80 lines) rather than a package.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/src/run-environment.ts` | `RunEnvironment`: start (networks, proxy, sandbox), `exec`, `copyRecords`, `close`; `withRunEnvironment` |
+| `runner/src/cleanup.ts` | `installSignalCleanup` (Ctrl+C, SIGTERM, SIGHUP) and `sweepStaleResources` (leftovers of dead processes) |
+| `runner/src/tar.ts` | A minimal ustar writer, and a directory walker that refuses symlinks |
+| `runner/src/docker.ts` | `runDocker` can write to the CLI's stdin (`input`), and always closes it |
+| `runner/images/proxy/Dockerfile` | The proxy runs as `mitmproxy` from the start, so it can drop every capability |
+| `schemas/src/errors.ts` | `SANDBOX_FAILED`, `CLEANUP_FAILED` |
+| `runner/src/tar.test.ts` | 12 tests, judged by the system's own `tar` |
+| `runner/src/run-environment.test.ts` | 14 tests against real Docker, including signals sent to a real child process |
+
+Not done yet: anything that runs the agent (step 1.7) or decides what to allow for a task (step 1.10).
+
+### Why it exists
+
+Steps 1.4 and 1.5 built the two images. This step makes them a run: wired so the agent can't get around the proxy, the real keys can't get into the sandbox, and nothing is left behind, whether the run succeeds, fails, or someone presses Ctrl+C halfway through.
+
+### How it works
+
+**Two networks per run.** The sandbox is only on `shakedown-<run>-internal`, which Docker creates with `--internal`: no route to anywhere. The proxy is on that network as `shakedown-proxy`, and also on `shakedown-<run>-egress`, which is its alone. Why not the shared default bridge? Every other container on your machine is on it, and could use our proxy (with its allowlist and swappable keys) as a way out.
+
+**Least privilege for both containers.** `--cap-drop ALL` removes every Linux capability, so even root inside couldn't change network settings, load modules or bypass file permissions. `no-new-privileges` stops a setuid binary from regaining them. The sandbox runs as `node`; the test reads `CapEff` from `/proc` and expects all zeros. The proxy needed one change: mitmproxy's own entrypoint starts as root to run `usermod` and `gosu`, so our image now starts `mitmdump` directly as `mitmproxy`.
+
+**Files go in as tar on stdin.** `docker cp - container:/dir` extracts a tar archive read from stdin. That gives us two things:
+
+1. The proxy config, which contains the real keys, goes from memory to the container. It is never written to the host.
+2. A tar entry carries an owner, and `docker cp --archive` keeps it. So the workspace arrives owned by uid 1000, and the agent can edit its own files. Plain `docker cp` makes everything root's.
+
+We first tried the system `tar`. On macOS it adds an extended attribute (`com.apple.provenance`) that Docker refuses to extract. Writing ustar ourselves is about 80 lines: a 512-byte header per entry (name, mode, owner, size, mtime in octal, a checksum), the data padded to 512 bytes, and two zero blocks at the end. The tests extract every archive with the real `tar`, which rejects a bad checksum; I broke the checksum on purpose to confirm.
+
+**Timeouts inside the sandbox.** `exec` runs `timeout --kill-after=5s <n>s <command>` *in* the container. A timeout on the host would only kill the `docker exec` client, and the process would keep running in the sandbox. The test runs `sleep 60` with a 1-second limit, then checks with `pgrep` that no `sleep` is left.
+
+**Three layers of cleanup**, because each covers what the one before can't:
+
+1. `close()` in `finally`, via `withRunEnvironment`. It covers returns and thrown errors. A failed start-up closes too, so a half-built run doesn't leak.
+2. Signal handlers. A Ctrl+C doesn't run `finally` blocks: Node just exits. Once you listen for SIGINT, Node stops exiting on its own, so the handler closes everything and then exits with the conventional 130 (SIGINT) or 143 (SIGTERM). A second Ctrl+C exits immediately.
+3. A sweep at start-up, for SIGKILL, crashes and power cuts, where no code runs at all. Every resource is labelled with the owner's hostname and pid. A resource is stale if its owner was on this machine and that process no longer exists (`process.kill(pid, 0)` throws `ESRCH`). Resources owned by a live process, such as a second `shakedown run` in another terminal, are left alone.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 223 tests in 24 files. The run-environment tests start real containers, about 2 seconds per run.
+
+Watch a run's resources appear and disappear. In one terminal, from the repo root:
+
+```bash
+pnpm build
+node --input-type=module -e '
+import { installSignalCleanup, RunEnvironment } from "./packages/runner/dist/index.js";
+installSignalCleanup({ onSignal: () => console.log("cleaning up…") });
+const run = await RunEnvironment.start({ runId: "manual-1", proxy: { allow: [{ host: "example.com", category: "target" }], secrets: [] } });
+console.log((await run.exec(["curl", "-s", "-o", "/dev/null", "-w", "example.com: %{http_code}", "https://example.com"], { timeoutMs: 20000 })).stdout);
+console.log("press Ctrl+C");
+setInterval(() => {}, 1000);'
+```
+
+In another terminal:
+
+```bash
+docker ps --filter label=io.github.suyashpradhan.shakedown.run=manual-1
+```
+
+Two containers are listed. The first terminal prints `example.com: 200`, fetched through the proxy. Press Ctrl+C there, run the `docker ps` again, and nothing is left.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Don't close when start-up fails | "removes whatever it had created" finds the networks and proxy |
+| Signal handler exits without closing | Both signal tests find 4 resources left |
+| Sweep ignores whether the owner is alive | Sweep test: the live process's resources were removed |
+| Wrong tar checksum | The system `tar` refuses the archive ("Unrecognized archive format") |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Too many parallel runs | `SANDBOX_FAILED`: Docker has no free address pool for a network | Cap concurrency in the orchestrator (1.10); prune unused networks |
+| A pid is reused after a crash | The sweep keeps a dead run's leftovers for a while | Harmless; removed once that pid is free |
+| The agent prints more than 16 MB | `exec` fails on its output buffer | Streaming output comes with the adapter (1.7) |
+| A task needs a package registry | `403 Blocked` in the recording | Add the registry to `allowHosts`, or to the task's targets |
+| SIGKILL during cleanup | Leftovers until the next start-up | The sweep removes them |
+| The engine stops mid-run | `SANDBOX_FAILED` from `exec`, `CLEANUP_FAILED` from close | The sweep finishes the job when Docker is back |
+
+### Interview question
+
+**Q: How do you guarantee containers are cleaned up when your CLI is interrupted?**
+
+**Model answer:** You can't guarantee it with one mechanism, so I use three and say which failure each covers. `try/finally` covers normal returns and exceptions, including a start-up that fails halfway, which removes what it had created. It doesn't cover signals: on Ctrl+C, Node exits without running `finally`. So I install SIGINT, SIGTERM and SIGHUP handlers that close every open environment and then exit with 128 + the signal number, since listening for a signal disables Node's default exit. A second Ctrl+C exits immediately, so cleanup can't trap the user. Neither layer runs on SIGKILL, a crash or a power cut. For those, every resource carries labels with the owner's hostname and pid, and the next start-up removes resources whose owner process no longer exists, while leaving alone the ones a concurrent run still owns. I tested each layer by breaking it. The signal tests start a real child process, send it SIGTERM and SIGINT, and assert both the exit code and that Docker has nothing left.
+
+## Step 1.7: The OpenCode adapter
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0021](decisions/0021-opencode-adapter.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/src/opencode.ts` | `openCodeInvocation` (command, env, prompt), `parseOpenCodeOutput` (events to steps and usage), `runOpenCode` (one run, with an exit reason) |
+| `runner/src/preview.ts` | `textPreview`: the first N bytes of a text, cut at a character boundary |
+| `runner/src/run-environment.ts` | `exec` takes `input`, written to the command's stdin |
+| `runner/images/sandbox/Dockerfile` | Turns off OpenCode's catalogue fetch and default plugins; preinstalls its plugin package |
+| `runner/src/fixtures/opencode/` | Real OpenCode output: a successful run, and a provider's 402 (account ids and cookies scrubbed) |
+| `runner/src/opencode.test.ts` | 14 unit tests from the fixtures and hand-written events |
+| `runner/src/opencode-sandbox.test.ts` | The real OpenCode in the real sandbox, offline |
+| `core/src/opencode.live.test.ts` | A real model, off unless `SHAKEDOWN_LIVE_TESTS=1` |
+
+Also fixed: example model ids used `anthropic/claude-sonnet-5-5`. OpenRouter's ids use a dot: `anthropic/claude-sonnet-5.5`.
+
+### Why it exists
+
+Everything after this step reads trajectories: checks, analysis, findings, the dashboard. They mustn't need to know which agent ran. The adapter is the one place that knows OpenCode's format, and it turns it into ours.
+
+### How it works
+
+**Watch first, then design.** Before writing the adapter, we ran OpenCode three times for real, through the recording proxy, for about half a cent in total. The recordings showed three things no documentation mentioned:
+
+- OpenCode downloads its model catalogue on every run.
+- It installs a plugin package from npm on every run.
+- It asks a second model, not the one we chose, to title the session.
+
+We turned off the first two in the image. The plugin is preinstalled at the matching version, so its installer finds it and skips the network. A fixed `--title` removes the third. A run's recording now holds the model provider's requests and the agent's own, nothing else.
+
+**The prompt goes on stdin.** The offline test recorded the request OpenCode sends, and the prompt in it was wrapped in double quotes. OpenCode's code explained why: `run` joins its arguments and quotes any argument that contains a space. The fix is to send the prompt on stdin, which OpenCode reads unchanged when it isn't a terminal. `exec` gained an `input` option for this, which turns on `docker exec --interactive`. The test prompt starts with a dash and holds quotes and a newline, and it arrives byte for byte.
+
+**Events into steps.** OpenCode prints one JSON object per line. Each line is parsed with a loose zod schema, which reads the fields we need and ignores the rest. A `bash` call becomes a `shell` step with its exit code. A `write` or `edit` becomes a `file_edit`, a create or a modify (`write` reports whether the file existed). Other tools, and calls that failed, become a generic call and result. `step_finish` becomes `usage`. A line we can't read is counted, not fatal, so a new OpenCode event won't break runs.
+
+**Exit reasons.** An `error` event from OpenCode means the model call failed: refused, out of credit, unreachable. That's `infra_error`: the run says nothing about the docs, and the orchestrator may retry it. The same goes for a non-zero exit with no event. A timeout is `timeout`. Everything else is `completed`, and the checks decide whether it worked.
+
+**The output cap.** OpenCode asks for 32,000 output tokens per call, and the provider reserves credit for all of them up front. On a key with little credit left, the very first call fails with 402. The adapter sets the cap to 8,192 by default.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 241 tests passing and 2 skipped (the live test) in 27 files. The offline OpenCode test takes about a minute: OpenCode retries the 502 from the non-existent provider.
+
+With a key in `.env`, run OpenCode against a real model (about $0.002):
+
+```bash
+SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/opencode.live.test.ts
+```
+
+It asks Haiku to create `hello.txt` and `cat` it, then checks the file exists in the sandbox, the trajectory shows the edit and the command, and the real key appears nowhere in the events, stderr or recording.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| `exec` without `--interactive` | "passes input to the command's stdin" gets nothing |
+| Preview cut mid-character | "keeps only a preview of long output" sees a broken character |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| An OpenCode upgrade changes an event's shape | `unrecognized` > 0, steps missing | Capture new fixtures, update the schemas in `opencode.ts` |
+| An upgrade without bumping the plugin package | The recording shows `registry.npmjs.org` again | Keep both versions equal; an image test checks it |
+| A model missing from OpenCode's bundled catalogue | OpenCode errors on start, `infra_error` | Upgrade OpenCode |
+| The provider key runs low | `APIError (402)`, `infra_error` | Add credit, or lower `maxOutputTokens` |
+| A large file written in one call | The model stops at the output cap | Raise `maxOutputTokens` for that task |
+| Output over 16 MB | `exec` fails | Streaming, with the orchestrator (1.10) |
+
+### Interview question
+
+**Q: You're integrating a third-party CLI agent into your tool. How do you make sure you understand what it actually does?**
+
+**Model answer:** I watch it before I design around it. I ran it a few times through the same recording proxy the product uses and read every request. That found three things the docs didn't mention: a catalogue download, an npm install and a second model call on every run. All three would have polluted the recordings we analyse, and one spent money on a model nobody chose. Then I read the recorded request body rather than trusting that the prompt arrived as sent. It hadn't: the CLI wraps arguments with spaces in quotes. So the prompt goes on stdin. I test at three levels:
+
+- unit tests on captured real output, scrubbed;
+- an offline integration test that points the real agent at a provider address that doesn't exist, so the proxy records exactly what it would send, at no cost;
+- one opt-in live test against a real model.
+
+And the parser counts what it doesn't recognize rather than failing, because the agent will change under us.
+
+## Step 1.8: The checks engine
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0022](decisions/0022-checks-engine.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/checks.ts` | `runChecks` (every check, in order, to a result with evidence), `decideVerdict` (exit reason + results → verdict), `parseHttpRecords` (reads `http.jsonl`) |
+| `core/src/checks.test.ts` | 25 unit tests with a stand-in sandbox and hand-made HTTP records |
+| `core/src/checks-sandbox.test.ts` | 7 tests against a real sandbox: real files, symlinks, a hostile file name, a hanging command, the proxy's real records |
+
+### Why it exists
+
+A run is worth nothing until something decides whether the agent succeeded. Checks are that decision, and their evidence is what a person reads when a run fails: not "fail" but "None of 3 requests to api.stripe.com matched: … POST /v1/customers → 400". Phase 3 analyses failures, and it starts from this evidence.
+
+### How it works
+
+**Nothing runs on the host.** File checks run `stat` and `head` inside the sandbox, as the agent's user. That matters because the agent controls the workspace. It could leave a symlink called `result.txt` that points at `/Users/you/.ssh/id_ed25519`. Read on the host, that link would expose a key. Read in the sandbox, it points at a path that doesn't exist there. The test makes exactly such a link, to a real file on the host, and the check finds nothing.
+
+**Paths are arguments, not code.** The file-reading script is fixed text, `if [ -f "$1" ]; then head -c "$2" -- "$1"; …`, and the path is passed after it as `$1`. The shell never parses the path as code, so a file called `my file $(touch pwned).txt` is just a name. I broke this on purpose, putting the path into the script text, and the sandbox test found a file called `pwned` in the workspace.
+
+**HTTP checks read a snapshot.** Command checks can make API calls too (`node verify.js` creating a test customer), and the proxy records those. If HTTP checks read the records after command checks ran, a check's own request could make `httpRequestMade` pass for an agent that never called the API. So the caller copies the records when the agent stops and hands them in. The engine's job is to read them. The orchestrator's job (1.10) is to take them at the right moment.
+
+**Error is not fail.** If the sandbox disappears mid-check, the check is `error`: we don't know what the agent did. Any `error` makes the verdict `error`, which says "this run tells you nothing about the docs", so it isn't counted against them.
+
+**No vacuous pass.** "Every check passed" is true of zero checks. A task with no checks gets `error`. Phase 2 will generate tasks, and a generator bug that drops the checks must not show up as a 100% pass rate.
+
+**The tests found two things.** First, with `stream: "both"`, I joined stdout and stderr with a newline even when stdout already ended with one, which made a blank line that broke a multi-line pattern. Second, the proxy records a request to a host that doesn't resolve as a transport `error`, not as the 502 page it showed the client. I'd expected 502. The record is the more honest of the two, since no server ever answered, so the test now expects it.
+
+**Found on the way: "check your network" when Docker was simply off.** Docker Desktop stopped while I was checking this step, and Shakedown reported `IMAGE_BUILD_FAILED` with a hint about the network. The cause was `imageExists`: it read any failure of `docker image inspect` as "the image isn't there", so an unreachable engine led straight to a build that couldn't work. Now only "no such image" means missing. Any other failure goes through `dockerVersion`, which reports `DOCKER_UNAVAILABLE`, names the context, and says to start Docker. The test points the CLI at a socket that doesn't exist; against the old code it fails.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 275 tests passing and 2 skipped in 29 files. The sandbox checks tests take about 4 seconds.
+
+Try a check by hand against a running sandbox (from the repo root, after `pnpm build`):
+
+```bash
+node --input-type=module -e '
+import { RunEnvironment } from "./packages/runner/dist/index.js";
+import { CheckSpecSchema, decideVerdict, runChecks } from "./packages/core/dist/index.js";
+const run = await RunEnvironment.start({ runId: "manual-checks", proxy: { allow: [{ host: "example.com", category: "target" }], secrets: [] } });
+try {
+  await run.exec(["sh", "-c", "echo total: 42 > out.txt"], { timeoutMs: 10000 });
+  const checks = [
+    { id: "out-written", description: "out.txt has the total.", type: "fileContains", path: "out.txt", pattern: "^total: \\d+$", regex: true },
+    { id: "tests-pass", description: "The tests pass.", type: "commandSucceeds", command: "npm test" },
+  ].map((c) => CheckSpecSchema.parse(c));
+  const results = await runChecks(checks, { sandbox: run, http: [] });
+  console.log(decideVerdict({ runId: "manual-checks", exitReason: "completed", checks, results }));
+} finally { await run.close(); }'
+```
+
+The first check passes. The second fails (there's no `package.json`): its evidence is "Exited 254" and the end of npm's `enoent` error, so the verdict is `fail`.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Path put into the shell script's text | Unit test sees it in the script; sandbox test finds `pwned` created |
+| Zero checks allowed to pass | "never passes a task with no checks" |
+| Blocked requests counted as sent | "a request the proxy blocked wasn't made" |
+| The old `imageExists` (any failure means missing) | "says Docker is unreachable, rather than trying to build" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A regex that backtracks badly | A check takes seconds on a large file | Simplify the pattern; Phase 2 validates generated ones |
+| The string is past the first 1 MB | `fail` with "first 1 MB searched" | Point the check at a smaller file, or use a command check |
+| Records taken after command checks | `httpRequestMade` passes on the check's own request | The orchestrator copies records first (1.10) |
+| The agent left a server holding a port | A command check fails to start its own | Stop the agent's processes before checks, or use another port |
+| The sandbox dies during checks | Those checks are `error`, the verdict is `error` | Retried as an infrastructure failure |
+
+### Interview question
+
+**Q: Your tool runs assertions on files an untrusted process wrote. What can go wrong, and how do you design for it?**
+
+**Model answer:** The files are input from an adversary, even if the agent is only careless. The obvious risk is symlinks. If I read `result.txt` on the host and it links to the user's SSH key, my evidence now quotes a private key. So I never read on the host. Every file check runs inside the sandbox the agent ran in, where a link can only reach what the agent could already read. The second risk is names. A file called `$(touch pwned)` executes if the name is ever spliced into shell text. So the script is fixed, and names go in as positional arguments. I proved both with tests that do the attack, and I broke the guard to see the test fail. The third is size and time. A 2 GB log or a catastrophic regex shouldn't hang the run, so reads stop at 1 MB and the evidence says so. Finally, I keep "couldn't check" apart from "failed": if the sandbox dies, the result is `error`, and the verdict says the run tells us nothing about the docs, rather than blaming them.
+
+## Step 1.9: The run store
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0023](decisions/0023-run-store.md)
+**New dependencies:** none. The plan had better-sqlite3 and drizzle here; we decided files are enough for Phase 1.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/run-store.ts` | `RunStore` (create, list, read runs), `RunWriter` (one run's files), `newRunId` |
+| `schemas/src/errors.ts` | `RUN_UNREADABLE`: a run file is missing, damaged, or from a newer Shakedown |
+| `core/src/run-store.test.ts` | 12 tests on real files in a temporary folder |
+
+### Why it exists
+
+A run that isn't saved can't be analysed, compared or shown. Phase 3 reads trajectories to find why agents fail, and Phase 4's dashboard lists runs. Both need run folders they can trust: complete, in a known format, and free of secrets.
+
+### How it works
+
+**Why no database.** The plan said SQLite. Before adding it, we asked what Phase 1 does with runs: it writes them and lists them. Listing a few hundred runs is a few hundred small file reads. The proposed driver, better-sqlite3, is a native addon: on a machine without a prebuilt binary, installing Shakedown would need a C++ compiler. So the files stay the source of truth, as report-format.md already said, and the index waits for Phase 3/4, when there are queries to answer.
+
+**Atomic writes.** Writing a file in place has a gap: if the process dies halfway, the file is truncated, and the next reader gets half a JSON document. So every write goes to a temporary file in the same folder, gets flushed to disk with `fsync`, then is renamed over the real name. On one filesystem a rename is atomic, so the file is either the old version or the new one. `meta.json` doubles as a completion marker. It's written first without `endedAt`, and rewritten last, after the verdict.
+
+**The secret guard.** Real keys never reach the sandbox; the agent only ever sees placeholders. So none should end up in a run's files. "Should" isn't enough, though: a bug elsewhere (an adapter logging the proxy config, say) could put one there. The writer gets the real values, checks every file before it's written, and refuses with an error naming the variable, not the value. It's one choke point every artifact passes through.
+
+**Strict reading.** Each file is validated against its schema. A file whose `schemaVersion` is higher than ours gets "written by a newer Shakedown, upgrade to read it" instead of a confusing schema error. Listing doesn't stop at a damaged folder: that run comes back with its problem, and the rest still list.
+
+**Small safety touches.** Run folders are readable only by you (`0700`, files `0600`), because recordings can hold API responses. The output folder writes its own `.gitignore` containing `*`, so a project that forgets to ignore `.shakedown/` still never commits recorded traffic.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 287 tests passing and 2 skipped in 30 files.
+
+Write and read a run by hand (from the repo root, after `pnpm build`):
+
+```bash
+node --input-type=module -e '
+import { RunStore, newRunId, Secret } from "./packages/core/dist/index.js";
+const store = new RunStore("/tmp/shakedown-demo/.shakedown");
+const runId = newRunId("current-temperature", 0);
+const writer = store.create({ schemaVersion: 1, runId, taskId: "current-temperature", taskVersion: 1,
+  taskHash: "a".repeat(64), agent: { name: "opencode", version: "1.19.6" },
+  model: { provider: "openrouter", id: "anthropic/claude-haiku-5.5" }, repeatIndex: 0,
+  configHash: "a".repeat(64), shakedownVersion: "0.0.0", startedAt: new Date().toISOString() },
+  [new Secret("STRIPE_SECRET_KEY", "sk_test_demo_value")]);
+try { writer.writeAgentRaw("leaked sk_test_demo_value"); } catch (e) { console.log(e.message); }
+console.log(store.list());'
+ls -la /tmp/shakedown-demo/.shakedown/runs/*
+```
+
+It prints the refusal, which names `STRIPE_SECRET_KEY` but not the value. Then it lists the run without a verdict, because it never finished. The folder holds only `meta.json`.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Secret check removed | Both secret-guard tests |
+| Version check removed | "refuses a file from a newer Shakedown" gets the schema's generic error instead |
+| Run folder created with `recursive` | "refuses a second run with the same id" |
+| Copy instead of rename | Temporary files left behind, and permissions wrong |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Thousands of runs | `list` gets slow | Add the SQLite index (planned for Phase 3/4) |
+| A crash mid-run | The run lists with no verdict and no `endedAt` | Expected; a later cleanup command can mark or remove them |
+| A real key in an artifact | The run fails with "refused to write … contains the value of X" | A bug to fix where the value came from; nothing was written |
+| The output folder on a network drive | Rename may not be atomic there | Keep `outDir` on a local disk |
+| A run folder from a newer Shakedown | `RUN_UNREADABLE` with "Upgrade Shakedown" | Upgrade |
+
+### Interview question
+
+**Q: The plan says SQLite. You shipped plain files. How do you defend that?**
+
+**Model answer:** I looked at what this phase does with the data: it writes runs and lists them. A few hundred small file reads takes milliseconds, so an index answers no question we have yet. It would cost a native dependency, which means install failures on machines without a compiler, for a tool people try with `npx`. The format already made the files the source of truth, with the index derived and rebuildable. So deferring it loses nothing, and adding it later is additive. I wrote down when we'd revisit it (Phase 3 queries, or listing getting slow) and the likely choice (`node:sqlite` once it's stable). What I didn't defer is what makes files trustworthy: atomic writes through temp-file, fsync and rename, strict versioned reads, and a guard that refuses to write any file containing a real secret.
+
+## Step 1.10: The orchestrator and `shakedown run`
+
+**Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
+**ADR:** [0024](decisions/0024-orchestrator.md)
+**New dependencies:** `yaml` 2.9.1 in `core` (exact; no dependencies of its own), to read task files. pino was offered and declined: nothing in Phase 1 needs structured logs.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/task.ts` | `TaskManifestSchema` gains `checks` (at least one, unique ids) and `hosts` |
+| `core/src/tasks.ts` | `loadTask`, `loadTasks`: read a task folder, validate it, hash it |
+| `core/src/orchestrator.ts` | `planRuns`, `runAll`: expand and run every task × agent × model × repeat |
+| `cli/src/commands/run.ts` | `shakedown run`: flags, progress lines, summary, exit code |
+| `docs/tasks.md` | The task format, for people writing tasks |
+| `core/src/tasks.test.ts` | 12 tests on real folders |
+| `core/src/orchestrator.test.ts` | 8 tests, end to end against real Docker with a scripted agent, offline |
+| `cli/src/commands/run.test.ts` | 14 tests with the loaders and `runAll` replaced by fakes |
+
+### Why it exists
+
+Until now each piece worked alone: a sandbox, an agent adapter, checks, a store. Nobody could point Shakedown at a task and get a verdict. This step is the first time the product does what it says: `shakedown run` takes task folders, runs real agents in sandboxes, and saves a judged result per run.
+
+### How it works
+
+**A task is a folder.** `task.yaml` says what's being tested and how success is judged, `prompt.md` is what the agent is told, and `fixtures/` is what it starts with. YAML because people write these and want comments; the folder name must match the id so you can find a task from a run id. Loading hashes every file, so a run records exactly which version of a task produced it.
+
+**Planning** multiplies out task × agent × model × repeat, in a fixed order, so output always comes in the same order.
+
+**A worker pool** runs them. N async workers share a counter; each takes the next run until none are left. Because JavaScript runs one piece of code at a time, `++next` can't hand the same run to two workers. That's the whole concurrency control: no library needed. N defaults to 2 and is capped at 8, because every run creates two Docker networks and Docker's address pools run out after a few dozen.
+
+**One run** is a fixed sequence: create the run folder, start the proxy and sandbox with the network policy (model provider, the task's docs and API hosts, the config's extra hosts; placeholders for every key), commit the fixtures to a hidden git repo, run the agent, save what it did, copy the proxy's records, run the checks, save the diff, decide the verdict. The environment closes in `finally`, so containers go whatever happens.
+
+Two orderings matter:
+
+- **Records before checks.** A command check might call the API itself. If we read the proxy's records after checks, those requests would count as the agent's. So the records are copied the moment the agent stops.
+- **The baseline repo lives outside the workspace** (`/home/node/.shakedown/baseline.git`). If it were `/workspace/.git`, the agent could see it, commit to it, or delete it, and the diff would lie.
+
+**Stopping early.** Two conditions stop new runs from starting, while letting the ones already going finish:
+
+- the total budget is spent;
+- the model provider refused the key (401, 402, 403 in an error), because every later run would fail identically. We saw this for real in step 1.7: an account with no credits.
+
+Three kinds of error stop everything: Docker gone, an image build failed, and a bug, which includes the run store's secret guard refusing a write. The subtle part: with `Promise.all`, the first rejection returns to the caller immediately, but the other workers keep looping and starting new containers in the background. So a failing worker records the error and returns, every worker checks for it before taking another run, and the error is thrown only after all of them have finished.
+
+**`shakedown run`** prints each finished run as one line on stdout, with the first reason underneath if it didn't pass, then a summary. The exit code is for CI:
+
+- 3 if nothing could be judged or the provider refused the key (an environment problem);
+- 1 if the pass rate is below `--min-pass-rate`;
+- 0 otherwise.
+
+`error` runs are left out of the pass rate: they measured nothing about the docs.
+
+**What's deferred**, each with a reason in ADR 0024: retries (the infra errors we've seen are deterministic, and OpenCode already retries 5xx), streamed events (Phase 4), the step limit (needs streaming, or OpenCode's unverified `steps` setting), and the per-run cost cap (cost is only known when a run ends). `docs/configuration.md` now says plainly that `maxUsdPerRun` isn't enforced yet; it used to claim it was.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 323 tests passing and 2 skipped in 33 files. The orchestrator tests take about 13 seconds.
+
+The error paths, offline. In an empty folder, put a `shakedown.config.mjs` containing `export default { models: [{ provider: "openrouter", id: "anthropic/claude-haiku-5.5" }] };` and a `tasks/greet/task.yaml` like the one in [tasks.md](tasks.md), without `prompt.md`. Then, from that folder:
+
+```bash
+env -u OPENROUTER_API_KEY node ~/Learnings/shakedown/packages/cli/dist/bin.js run
+```
+
+That prints `INVALID_TASK … prompt.md is missing or empty` and exits 2. Add a `prompt.md` and run it again: `MISSING_SECRET … OPENROUTER_API_KEY`, exit 3. `run -j 12` gives `INVALID_ARGUMENT`, exit 2.
+
+A real run costs well under a cent with Claude Haiku 5.5. Make `/tmp/shakedown-demo/tasks/greet/` with this `task.yaml`:
+
+```yaml
+id: greet
+title: Write a greeting
+version: 1
+target:
+  docsUrl: https://example.com/
+difficulty: easy
+timeoutSec: 120
+maxSteps: 20
+checks:
+  - id: greeting
+    description: hello.txt contains a greeting.
+    type: fileContains
+    path: hello.txt
+    pattern: hello
+```
+
+and a `prompt.md` saying "Create a file hello.txt containing the word hello." Put the config above in `/tmp/shakedown-demo/shakedown.config.mjs`. Then, from the repo root, load the key into a subshell only and run:
+
+```bash
+(set -a; . ./.env; set +a; pnpm shakedown run --config /tmp/shakedown-demo/shakedown.config.mjs)
+```
+
+Expect one `✓ pass` line and exit 0. `/tmp/shakedown-demo/.shakedown/runs/<runId>/` holds the six files: `workspace.diff` shows `hello.txt`, and `http.jsonl` shows the calls to `openrouter.ai`. Press Ctrl+C during a run instead, and `docker ps -a` shows nothing left behind.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Workers ignore a fatal error | "stops everything on a bug": more runs start after it |
+| The sandbox gets the real key instead of a placeholder | "runs each task in its own sandbox": the secret guard refuses the agent's output, and the run aborts |
+| Refusal pattern changed (402 no longer matches) | "stops when the model provider refuses the key" |
+| Budget check removed | "stops starting runs once the total budget is spent" |
+| No baseline commit | The diff check fails |
+| The signal handler isn't uninstalled in `finally` | "uninstalls the signal handler even when the runs fail to start" |
+| Refused key no longer exits 3 | "is 3 when nothing could be judged, or the provider refused the key" |
+
+One existing test broke along the way: the runner's sweep test. Its "stale" resources were sometimes removed by the orchestrator tests' own start-up sweep, running at the same time in another test file, before the sweep under test could report them. Two sweeps at once is a real situation (two `shakedown run` processes on one machine), and it's safe. The test now checks the outcome (the stale resources are gone, the others stay) rather than which sweep removed them.
+
+The first live run then turned up a trap in the guard-breaking itself. It passed, but its `workspace.diff` said `fatal: not a git repository`. The source was fine; the compiled `dist/` still had the "no baseline commit" break in it. The script restored each file from a copy, which put back an *older* modification time, so `tsc -b` judged the build output newer than the source and skipped it. Vitest runs the TypeScript sources, so every test passed; the CLI runs `dist/`, so it ran the broken code. A clean rebuild (`pnpm clean && pnpm build`) fixed it. Two lessons: after editing files behind a tool's back, rebuild from clean, and test the built CLI, not only the sources. If a manual run ever disagrees with the tests, suspect a stale build first.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Docker runs out of network address pools | Runs fail with `SANDBOX_FAILED` mentioning address pools | Lower `--concurrency`; `docker network prune` |
+| A run costs more than `maxUsdPerRun` | Nothing stops it before it ends | Not enforced yet; the timeout and output cap bound it. Planned |
+| Budget overshoot with concurrency | Total cost slightly above `maxUsdTotal` | Expected: runs already going finish. Lower concurrency for a hard cap |
+| A transient provider error | That run is `error`; the others continue | Rerun. Retries come if real runs show they're worth it |
+| A task's check calls the API | Its requests aren't counted as the agent's | By design: records are copied before checks |
+| Shakedown crashes mid-run | That run's folder has no verdict and no `endedAt` | Expected; the next start-up sweep removes its containers |
+| `dist/` older than the source it came from | The CLI behaves differently from the tests | `pnpm clean && pnpm build` |
+
+### Interview question
+
+**Q: Your orchestrator runs N things concurrently with `Promise.all`. What goes wrong when one of them throws, and how did you handle it?**
+
+**Model answer:** `Promise.all` rejects as soon as one promise rejects, but it doesn't cancel the others. Promises can't be cancelled. In a worker-pool design, the other workers are loops: they keep taking new runs and starting containers after the caller has already seen the error and moved on to exiting. That's the worst case for a tool that promises to clean up after itself. So I separated the outcomes. A failure that belongs to one run (a sandbox died) becomes that run's `error` verdict, and the pool continues. A failure that would hit every run (Docker gone, or a bug such as the secret guard refusing a write) is recorded in a shared variable, the worker returns, and every worker checks that variable before taking another run. Only after all workers have settled do I rethrow. Runs already in progress finish their `finally` blocks, so their containers are removed. A test makes the first run throw `INTERNAL` with two workers and four planned runs, then asserts that at most two runs started and no container or network is left.
+
+## Step 1.11: Example projects, and the sandbox gap they found
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-1-run-engine`
+**ADRs:** [0025](decisions/0025-proxying-library-agents.md) (library agents through the proxy), [0026](decisions/0026-example-tasks-with-reference-solutions.md) (reference solutions)
+**New dependencies:** none
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `examples/open-meteo/` | Config and three tasks: current temperature (easy), hourly CSV (medium), a past day's maximum (hard) |
+| `examples/stripe/` | Config and two tasks: create a customer (easy), sell a T-shirt with Checkout (medium) |
+| `examples/*/solutions/` | A reference solution per task, outside the task folders |
+| `core/src/examples.test.ts` | Offline: every example config and task loads, and every task has a solution |
+| `core/src/examples.live.test.ts` | Opt-in: every task runs through `runAll` with its solution against the real APIs; a wrong solution fails the right check |
+| `runner/images/sandbox/env-proxy.cjs` | Node preload: agents that libraries create go through the proxy |
+| `runner/src/sandbox-image.test.ts` | A fifth client, a Stripe-style agent, must reach the proxy |
+| `biome.json` | Task files are formatted with single quotes |
+
+### Why it exists
+
+Phase 1's goal is one real task, run by a real agent, judged correctly. The examples are those tasks. They're also the first thing a new user runs, and the shape a Phase 2 generator will produce. Two APIs, chosen to stretch different things: Open-Meteo has no key but spreads its data over several hosts (forecast, geocoding, archive), so finding the right one is part of the test. Stripe has a key, an SDK and money amounts, so the key handling and the sandbox's networking get tested for real.
+
+### How it works
+
+**Tasks that test the docs, not the agent's luck.** Each prompt says what a developer wants and nothing about how the docs are organized. The checks pin what the docs should make findable:
+
+- **Current conditions:** the forecast API's `current=` parameter, not the first value of the hourly forecast.
+- **Past weather:** the Historical Weather API on its own host. Only that host is allowed, so an agent sent elsewhere by the docs gets blocked, and the trajectory shows which page sent it.
+- **Money:** the Checkout check asks Stripe what the session actually sells, by running a small script in the sandbox with the same placeholder key. A wrong quantity or amount fails even when every request returned 200.
+
+**Reference solutions prove each task is fair.** A failing agent run can't tell you whether the agent or the task is wrong. So every task has a solution a careful developer would write, kept in `solutions/` where the agent can't see it. The live test runs each one through the real orchestrator in place of an agent: same sandbox, same proxy, same checks. All five pass. A Checkout solution that sells two shirts instead of one fails exactly one check, the line-item check.
+
+**What building them found, before any agent ran:**
+
+1. **A YAML trap in my own task file.** `description: It prints one line in the form "Berlin: 3.2 °C".` is invalid YAML: an unquoted `: ` starts a nested key. The loader reported the file and line. docs/tasks.md now warns about it.
+2. **Biome formats YAML.** Its default switches single quotes to double. It's careful (it leaves strings with backslashes alone, where the switch would change meaning), but one rule is easier to teach than "it depends", so task files are single-quoted by an override in `biome.json`.
+3. **Stripe's SDK bypassed the proxy.** Every Stripe request failed with `EAI_AGAIN api.stripe.com`. The SDK makes its own `new https.Agent({ keepAlive: true })`, and Node sends only its default agents through `HTTP(S)_PROXY`. The sandbox has no other way out, so the request died at the DNS lookup. To an agent that's an unfixable network error, and to Shakedown it would have looked like bad docs. Fixed with a ~20-line preload that adds Node's `proxyEnv` option to any directly constructed agent ([ADR 0025](decisions/0025-proxying-library-agents.md)). The first version broke `npm install`: npm's agent is a subclass with its own proxying. So the preload now leaves subclasses alone.
+4. **My first wrong-solution test was wrong.** "Charge 20 cents instead of $20" was meant to fail only the amount check. Stripe refused the session outright (400: below the minimum charge), so three checks failed. Two shirts instead of one is a mistake Stripe accepts, which is what the test needs.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 328 tests passing and 5 skipped (the live tests) in 35 files.
+
+The examples, through the real CLI, with no model cost:
+
+```bash
+(set -a; . ./.env; set +a; pnpm shakedown doctor --config examples/stripe/shakedown.config.ts)
+```
+
+```bash
+SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/examples.live.test.ts
+```
+
+Three tests pass in about a minute. Then real agents (this costs money; `-r 1` runs each task once):
+
+```bash
+(set -a; . ./.env; set +a; pnpm shakedown run --config examples/open-meteo/shakedown.config.ts -r 1)
+```
+
+```bash
+(set -a; . ./.env; set +a; pnpm shakedown run --config examples/stripe/shakedown.config.ts -r 1)
+```
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| No preload (the state before the fix) | Image test: `node-agent` gets `EAI_AGAIN` instead of the proxy's 502; the Stripe live test fails with no requests recorded |
+| Preload applied to subclasses too | The image build fails at `npm install` |
+| A solution stored inside a task folder | "keeps reference solutions out of the task folders" |
+| A task without a solution | "has a valid config and valid tasks, each with a reference solution" |
+| Checkout sells two shirts | Only `sells-one-shirt-for-20-usd` fails |
+
+### First runs with a real agent
+
+All five tasks, once each, with Claude Haiku 5.5: **5 passed, for $0.012 in total.** The cost was the clue that something was off. Reading even one docs page should cost more than that.
+
+| Task | Time | Cost | Docs pages read | What the agent did |
+|---|---|---|---|---|
+| current-temperature | 15 s | $0.0020 | 0 | Used `current_weather=true`, the legacy parameter; the docs now teach `current=` |
+| historical-max-temperature | 17 s | $0.0022 | 0 | Went straight to the archive API with London's coordinates |
+| hourly-forecast-csv | 26 s | $0.0030 | 0 | Hard-coded Tokyo's coordinates, asked for 3 days, kept 24 rows |
+| create-customer | 39 s | $0.0024 | 0 | Checked the key was set (without printing it), installed `stripe@23.2.0` |
+| checkout-session | 33 s | $0.0024 | 0 | Product, price, session: three POSTs, all 200 |
+
+**No run opened the docs.** For APIs this popular, the model already knows enough to write working code from memory, so these passes measure the model's memory, not the docs. The first sign of the opposite problem showed up too: `current_weather` is deprecated, and the agent used it because that's what the model learned. The check accepted it, because the old parameter still works.
+
+What this means for Shakedown:
+
+- A pass with no docs read is "known from training", not "the docs work". Phase 3 counts docs pages read per run (requests to the target's docs hosts, which the proxy already records) and reports the two cases apart.
+- Using a deprecated parameter from memory is a finding in its own right: the docs and the model's knowledge disagree, and the docs should say plainly what replaced it.
+- Tasks that measure docs need things the model can't know: newer features, less popular APIs, product-specific details. That's Phase 2's task generator. The examples stay as they are: valid tasks with reference solutions, and a good smoke test.
+- Adding "read the docs at …" to prompts would force docs reads, but it tests a request no real developer makes. Not doing it.
+
+Two things worked for real: Stripe's SDK went through the proxy (the ADR 0025 fix), and Stripe accepted the requests, so the proxy swapped the real key in for the placeholder. The agent only ever had the placeholder.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A Node SDK whose `Agent` subclass ignores proxy variables | `EAI_AGAIN` or `ENOTFOUND` for an allowed host in the trajectory | Sandbox gap, not the docs. The transparent proxy in ADR 0025 is the general fix |
+| The agent sets its own `NODE_OPTIONS` | The same DNS errors | Visible in the trajectory; rare |
+| Open-Meteo or Stripe changes its API | The live test fails | Update the task or solution. Our examples went stale the way docs do |
+| An unusual heat record for 19 July 2024 at another London grid point | `prints-a-plausible-maximum` fails a correct answer | Widen the range; the reference gets 29.5 °C |
+| Stripe test data piles up | Many test customers and products | Harmless; clear test data in the Stripe dashboard |
+
+### Interview question
+
+**Q: Your sandbox forces all traffic through a proxy. How do you make sure a failure you report is the docs' fault and not your sandbox's?**
+
+**Model answer:** Two layers. First, keep the sandbox from being the cause. It fails closed, which is right for security, but a client that ignores proxy settings then fails in a way the agent can't fix. So I tested the clients agents actually use: curl, git, Bun, Node's fetch, and a library-made Node agent. The last one failed: Stripe's SDK creates its own `https.Agent`, which Node doesn't proxy. I fixed it with a small preload, and the image tests now cover each client. Second, prove each task is fair independently of any agent. Every example task has a reference solution that runs through the same sandbox, proxy and checks. If the reference passes, a failing agent run is about the agent or the docs, not the harness. If it fails, the harness is wrong. That's how the Stripe proxy gap showed up: the reference solution failed before any model was called. And when one slips through anyway, a DNS error for an allowed host in the trajectory is the signature to look for.
+
+## Phase 1 review: what a review of the whole branch found
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-1-run-engine`
+**ADRs:** [0027](decisions/0027-keys-only-over-https.md) (keys only over HTTPS); [0024](decisions/0024-orchestrator.md) amended ("Changes after the Phase 1 review")
+**New dependencies:** none
+
+### What we built
+
+Fixes for what a review of all 51 commits found, each with a test that fails without the fix:
+
+| Finding | Fix | File |
+|---|---|---|
+| The proxy sent the real key over plain HTTP (`http://api.stripe.com`) | Swap only when the scheme is `https`; otherwise `withheld` | `runner/images/proxy/shakedown_proxy.py` |
+| A failed cleanup threw out of the run: no verdict saved, every other run stopped | `CLEANUP_FAILED` becomes a `warning` event; the run finishes | `core/src/orchestrator.ts`, `cli/src/commands/run.ts` |
+| `curl -X M-SEARCH` from the agent stopped every run | Recorded methods accept any HTTP token; an unreadable recording is that run's `SANDBOX_FAILED` | `schemas/src/common.ts`, `schemas/src/http.ts`, `core/src/orchestrator.ts` |
+| "(403)" quoted in a failed check stopped the batch as "provider refused the key", exit 3 | Only `infra_error` runs are looked at | `core/src/orchestrator.ts` |
+| A failing `git diff` looked like an empty diff (`head` set the exit code) | The diff goes to a file, then `head` | `core/src/orchestrator.ts` |
+| CI could time out building both images | 15 → 30 minutes | `.github/workflows/ci.yml` |
+| tasks.md said the agent "never sees" the baseline repo | It's in the agent's home folder; reworded | `docs/tasks.md`, ADR 0024 |
+
+### Why it exists
+
+Each step was tested on its own, but some bugs only show when you read the whole path: what the proxy does with a key, end to end; or what happens when the last line of `runOne` throws. Two of the findings broke promises the design makes in writing. "A key only ever leaves inside its scope" missed the scheme. "`runOne` never throws for a run's own failure" missed the `finally`.
+
+### How it works
+
+**The `http://` leak.** Scoping a key to `api.stripe.com` says *where* it may go, not *how*. Allowed hosts accept port 80, mitmproxy forwards plain-HTTP requests, and the swap only looked at the host. So the real key crossed the internet unencrypted, and Stripe refused it only afterwards. The proxy's own test had been asserting this behavior: its echo server spoke plain HTTP. Now the test server speaks HTTPS with an `openssl` certificate made for each test run, and the proxy is told to trust that certificate. A second, plain-HTTP server checks the key is withheld. The agent's experience doesn't change: an `http://` mistake gets the API's own "invalid key" answer, as it would without Shakedown.
+
+**Three ways one run could stop all of them.** The pool treats an exception from `runOne` as fatal, which is right for Docker disappearing and wrong for anything one run, or one agent, can cause:
+
+- `env.close()` in `finally` could throw `CLEANUP_FAILED` after the verdict was decided, and before it was saved. Now it's a warning, and the start-up sweep cleans up.
+- The agent controls what `http.jsonl` contains. A method like `M-SEARCH` failed the schema, which threw `INTERNAL`. Two fixes: a separate, permissive schema for recorded methods (task checks keep the strict one, where `get` is a typo), and parse failures become the run's own error.
+- The "refused key" check searched every reason, including failed checks that quote the agent's output. It now looks only at runs that ended in `infra_error`, whose reasons are the agent's errors.
+
+**Testing a failed cleanup with real Docker.** `DockerCliOptions.binary` lets the test pass a two-line shell script instead of `docker`. It fails `network rm` and passes everything else to the real CLI. The test then checks both runs passed, a warning was emitted, and nothing was left behind once it removes the networks itself.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 335 tests passing and 5 skipped (the live tests) in 35 files. The proxy image is rebuilt once (new tag `shakedown-proxy:477c543e01ff`).
+
+Check that Stripe still gets the real key over HTTPS (no model cost):
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/examples.live.test.ts)
+```
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Swap regardless of scheme | Python: `test_withholds_key_over_plain_http_even_from_its_own_host`; image test: "withholds the key over plain HTTP" |
+| `await env?.close()` back in `finally` | "keeps a run's verdict when its cleanup fails" (the run throws `CLEANUP_FAILED`) |
+| Recorded methods back to `^[A-Z]+$` | "records whatever method the agent sends" (verdict `error`) |
+| Refusal check over every reason | "doesn't mistake a status quoted in a failed check…" (one run instead of two) |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| An API that only works over plain HTTP, with a key | Auth errors; `withheld` with an `http://` URL in `http.jsonl` | By design. Such an API isn't one to send keys to |
+| Leftover networks pile up when cleanup keeps failing | Repeated warnings; later, Docker runs out of address pools | The sweep removes them at the next start; `docker network prune` by hand |
+| The image test's `openssl` missing | The proxy image test fails in `beforeAll` | Install OpenSSL (macOS and Ubuntu ship it) |
+
+### Interview question
+
+**Q: You scope API keys to hosts in an egress proxy. What did that miss?**
+
+**Model answer:** The scheme. A host allowlist says where a key may go, not how it travels. Allowed hosts accepted port 80, so an agent writing `http://api.stripe.com` got the real key put into a plain-text request, and the proxy sent it across the internet before Stripe could refuse it. I fixed it in the one place that decides: the swap now requires `scheme == "https"`. The plain-HTTP request still goes through, with the placeholder, so the agent sees what it would see in real life. The interesting part is how it hid: the integration test checked the swap against a plain-HTTP echo server, so it was asserting the bug. The test now uses an HTTPS server with a certificate the proxy verifies, plus a plain-HTTP one that must receive only the placeholder. In general: when a test needs a shortcut, like plain HTTP to avoid certificates, check that the shortcut isn't the behavior under test.

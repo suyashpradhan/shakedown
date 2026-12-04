@@ -1,0 +1,405 @@
+import type { ExitReason, TrajectoryStep } from "@shakedown-dev/schemas";
+import { z } from "zod";
+import { DEFAULT_PREVIEW_BYTES, textPreview } from "./preview.js";
+import type { ExecOptions, ExecResult } from "./run-environment.js";
+import { OPENCODE_VERSION, SANDBOX_WORKDIR } from "./sandbox.js";
+
+// The OpenCode adapter: how to start OpenCode headless in the sandbox, and how
+// to turn its event stream into Shakedown's agent-neutral trajectory (ADR 0021).
+//
+// `opencode run --format json` prints one JSON event per line:
+//
+//   step_start   a model call begins
+//   text         assistant text
+//   reasoning    model reasoning (only with --thinking)
+//   tool_use     a tool call, printed once it has completed or failed
+//   step_finish  a model call ends, with tokens and cost
+//   error        the session failed (e.g. the provider answered 402)
+//
+// Every event has `type`, `timestamp` (Unix ms) and `sessionID`. The shapes
+// below are the parts we read, taken from captured runs of 1.19.6; anything
+// else in an event is ignored, and an event we can't read is counted, not fatal.
+
+export const OPENCODE_AGENT = { name: "opencode", version: OPENCODE_VERSION } as const;
+
+/**
+ * Fixed session title. Without one, OpenCode asks a second, "small" model to
+ * write a title: an extra paid call, to a model the user didn't choose.
+ */
+export const OPENCODE_SESSION_TITLE = "shakedown";
+
+/**
+ * Default cap on output tokens per model call. OpenCode asks for 32,000 by
+ * default, and providers reserve credit for the whole cap up front: a key with
+ * a small remaining limit fails with 402 before the model writes anything.
+ */
+export const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
+
+export interface OpenCodeModel {
+  /** OpenCode's provider id, e.g. `openrouter`. */
+  provider: string;
+  /** The provider's model id, e.g. `anthropic/claude-sonnet-5.5`. */
+  id: string;
+}
+
+export interface OpenCodeInvocation {
+  command: string[];
+  env: Record<string, string>;
+  /** The prompt, for the command's stdin. */
+  input: string;
+}
+
+/** The command and environment that run OpenCode once, non-interactively, on `prompt`. */
+export function openCodeInvocation(spec: {
+  model: OpenCodeModel;
+  prompt: string;
+  maxOutputTokens?: number;
+}): OpenCodeInvocation {
+  return {
+    command: [
+      "opencode",
+      "run",
+      "--format",
+      "json",
+      // Without --auto, every permission request is rejected: the agent
+      // couldn't run a command or write a file. The sandbox is the boundary.
+      "--auto",
+      "--title",
+      OPENCODE_SESSION_TITLE,
+      "--model",
+      `${spec.model.provider}/${spec.model.id}`,
+    ],
+    // On stdin, not as an argument: `opencode run` wraps an argument that
+    // contains a space in double quotes, so the model would see "<prompt>"
+    // instead of the task's exact text. stdin reaches it unchanged.
+    input: spec.prompt,
+    env: {
+      OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX: String(
+        spec.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+      ),
+    },
+  };
+}
+
+// --- Event parsing ------------------------------------------------------------
+
+const Count = z.int().nonnegative().catch(0);
+
+const ToolStateSchema = z.looseObject({
+  status: z.string(),
+  input: z.record(z.string(), z.unknown()).catch({}),
+  output: z.string().optional(),
+  error: z.string().optional(),
+  metadata: z.record(z.string(), z.unknown()).catch({}),
+  time: z.looseObject({ start: z.number(), end: z.number().optional() }).optional(),
+});
+
+const EventSchema = z.discriminatedUnion("type", [
+  z.looseObject({
+    type: z.literal("text"),
+    timestamp: z.number(),
+    part: z.looseObject({ text: z.string() }),
+  }),
+  z.looseObject({
+    type: z.literal("reasoning"),
+    timestamp: z.number(),
+    part: z.looseObject({ text: z.string() }),
+  }),
+  z.looseObject({
+    type: z.literal("tool_use"),
+    timestamp: z.number(),
+    part: z.looseObject({
+      tool: z.string().min(1),
+      callID: z.string().min(1),
+      state: ToolStateSchema,
+    }),
+  }),
+  z.looseObject({
+    type: z.literal("step_finish"),
+    timestamp: z.number(),
+    part: z.looseObject({
+      tokens: z.looseObject({
+        input: Count,
+        output: Count,
+        reasoning: Count,
+        cache: z.looseObject({ read: Count, write: Count }).catch({ read: 0, write: 0 }),
+      }),
+      cost: z.number().nonnegative().optional(),
+    }),
+  }),
+  z.looseObject({
+    type: z.literal("error"),
+    timestamp: z.number(),
+    error: z.looseObject({
+      name: z.string(),
+      data: z
+        .looseObject({ message: z.string().optional(), statusCode: z.number().optional() })
+        .optional(),
+    }),
+  }),
+]);
+type OpenCodeEvent = z.infer<typeof EventSchema>;
+type ToolUse = Extract<OpenCodeEvent, { type: "tool_use" }>;
+
+/** Events we recognize and deliberately skip: they carry nothing a step needs. */
+const SKIPPED_EVENTS = new Set(["step_start"]);
+
+/** A trajectory step before it gets its position. */
+type StepDraft = TrajectoryStep extends infer S
+  ? S extends unknown
+    ? Omit<S, "index">
+    : never
+  : never;
+
+export interface OpenCodeUsage {
+  /** Every input token, cached or not: OpenCode reports them separately. */
+  inputTokens: number;
+  /** Output and reasoning tokens. */
+  outputTokens: number;
+  /** As OpenCode computed it from its model catalogue. */
+  costUsd: number;
+  /** Model calls, one per `step_finish`. */
+  modelCalls: number;
+}
+
+export interface ParsedOpenCodeOutput {
+  steps: TrajectoryStep[];
+  usage: OpenCodeUsage;
+  /** Error events: OpenCode reports a failed session this way, e.g. the provider's 402. */
+  errors: string[];
+  /** Lines that weren't JSON, or events this adapter can't read. */
+  unrecognized: number;
+}
+
+export interface ParseOptions {
+  /** Bytes of tool output kept in a step. Default 4096. */
+  previewBytes?: number;
+}
+
+/** Turns `opencode run --format json` output into trajectory steps and usage totals. */
+export function parseOpenCodeOutput(
+  output: string,
+  options: ParseOptions = {},
+): ParsedOpenCodeOutput {
+  const parsed = draftsFromOutput(output, options.previewBytes ?? DEFAULT_PREVIEW_BYTES);
+  return { ...parsed, steps: numbered(parsed.drafts) };
+}
+
+function draftsFromOutput(output: string, previewBytes: number) {
+  const drafts: StepDraft[] = [];
+  const usage: OpenCodeUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0, modelCalls: 0 };
+  const errors: string[] = [];
+  let unrecognized = 0;
+
+  for (const line of output.split("\n")) {
+    if (line.trim() === "") continue;
+    let json: unknown;
+    try {
+      json = JSON.parse(line);
+    } catch {
+      unrecognized++;
+      continue;
+    }
+    const type = (json as { type?: unknown } | null)?.type;
+    if (typeof type === "string" && SKIPPED_EVENTS.has(type)) continue;
+    const event = EventSchema.safeParse(json);
+    if (!event.success) {
+      unrecognized++;
+      continue;
+    }
+
+    const e = event.data;
+    const at = isoTime(e.timestamp);
+    switch (e.type) {
+      case "text":
+        if (e.part.text.trim() !== "") {
+          drafts.push({ kind: "message", at, role: "assistant", text: e.part.text });
+        }
+        break;
+      case "reasoning":
+        drafts.push({ kind: "reasoning", at, text: e.part.text });
+        break;
+      case "tool_use":
+        drafts.push(...toolSteps(e, previewBytes));
+        break;
+      case "step_finish": {
+        const { tokens, cost } = e.part;
+        const step = {
+          kind: "usage" as const,
+          at,
+          inputTokens: tokens.input + tokens.cache.read + tokens.cache.write,
+          outputTokens: tokens.output + tokens.reasoning,
+          ...(cost === undefined ? {} : { costUsd: cost }),
+        };
+        drafts.push(step);
+        usage.inputTokens += step.inputTokens;
+        usage.outputTokens += step.outputTokens;
+        usage.costUsd += cost ?? 0;
+        usage.modelCalls++;
+        break;
+      }
+      case "error": {
+        const status = e.error.data?.statusCode;
+        const message = `${e.error.name}${status === undefined ? "" : ` (${status})`}: ${
+          e.error.data?.message ?? "no message"
+        }`;
+        errors.push(message);
+        drafts.push({ kind: "error", at, source: "agent", message });
+        break;
+      }
+    }
+  }
+  return { drafts, usage, errors, unrecognized };
+}
+
+/**
+ * Shell commands and file edits get their own step kinds, which analysis
+ * understands; any other tool, or a call that failed, is a generic call and result.
+ */
+function toolSteps(event: ToolUse, previewBytes: number): StepDraft[] {
+  const { tool, callID: callId, state } = event.part;
+  const at = isoTime(state.time?.start ?? event.timestamp);
+  const endedAt = isoTime(state.time?.end ?? event.timestamp);
+  const { input, metadata } = state;
+
+  if (state.status === "completed") {
+    if (tool === "bash" && typeof input.command === "string") {
+      const exit = metadata.exit;
+      return [
+        {
+          kind: "shell",
+          at,
+          callId,
+          command: input.command,
+          ...(Number.isInteger(exit) ? { exitCode: exit as number } : {}),
+          output: textPreview(state.output ?? "", previewBytes),
+        },
+      ];
+    }
+    if ((tool === "write" || tool === "edit") && typeof input.filePath === "string") {
+      // `write` reports whether the file was there before; `edit` needs it to be.
+      const created = tool === "write" && metadata.exists === false;
+      return [
+        {
+          kind: "file_edit",
+          at,
+          callId,
+          path: workspacePath(input.filePath),
+          operation: created ? "create" : "modify",
+        },
+      ];
+    }
+  }
+
+  const failed = state.status !== "completed";
+  return [
+    { kind: "tool_call", at, callId, tool, input },
+    {
+      kind: "tool_result",
+      at: endedAt,
+      callId,
+      output: textPreview((failed ? state.error : state.output) ?? "", previewBytes),
+      isError: failed,
+    },
+  ];
+}
+
+/** Paths inside the workspace become relative to it, as checks and fixtures name them. */
+function workspacePath(path: string): string {
+  const prefix = `${SANDBOX_WORKDIR}/`;
+  return path.startsWith(prefix) && path.length > prefix.length ? path.slice(prefix.length) : path;
+}
+
+function isoTime(ms: number): string {
+  return new Date(ms).toISOString();
+}
+
+function numbered(drafts: readonly StepDraft[]): TrajectoryStep[] {
+  return drafts.map((draft, index) => ({ ...draft, index }) as TrajectoryStep);
+}
+
+// --- Running ------------------------------------------------------------------
+
+/** What `runOpenCode` needs from a run environment: just `exec`. */
+export interface Sandbox {
+  exec(command: readonly string[], options: ExecOptions): Promise<ExecResult>;
+}
+
+export interface OpenCodeRunSpec {
+  model: OpenCodeModel;
+  prompt: string;
+  timeoutMs: number;
+  maxOutputTokens?: number;
+  previewBytes?: number;
+}
+
+export interface OpenCodeRunResult {
+  agent: { name: string; version: string };
+  exitReason: Extract<ExitReason, "completed" | "timeout" | "infra_error">;
+  exitCode: number;
+  startedAt: string;
+  endedAt: string;
+  /** The prompt as a user message, then everything OpenCode reported. */
+  steps: TrajectoryStep[];
+  usage: OpenCodeUsage;
+  errors: string[];
+  unrecognized: number;
+  /** OpenCode's output exactly as printed: kept with the run as its raw events. */
+  rawEvents: string;
+  stderr: string;
+}
+
+/**
+ * Runs OpenCode once in the sandbox and returns its normalized trajectory.
+ *
+ * Exit reasons: `timeout` when the time limit stopped it. `infra_error` when
+ * OpenCode reported an error (its errors are all about reaching the model:
+ * the provider refused, ran out of credit, or failed) or exited non-zero
+ * without saying why. Either way the run says nothing about the docs.
+ * Otherwise `completed`, whatever the agent achieved: checks judge that.
+ */
+export async function runOpenCode(
+  sandbox: Sandbox,
+  spec: OpenCodeRunSpec,
+): Promise<OpenCodeRunResult> {
+  const { command, env, input } = openCodeInvocation(spec);
+  const startedAt = new Date().toISOString();
+  const result = await sandbox.exec(command, { timeoutMs: spec.timeoutMs, env, input });
+  const endedAt = new Date().toISOString();
+
+  const parsed = draftsFromOutput(result.stdout, spec.previewBytes ?? DEFAULT_PREVIEW_BYTES);
+  const drafts: StepDraft[] = [
+    { kind: "message", at: startedAt, role: "user", text: spec.prompt },
+    ...parsed.drafts,
+  ];
+
+  let exitReason: OpenCodeRunResult["exitReason"] = "completed";
+  if (result.timedOut) {
+    exitReason = "timeout";
+  } else if (parsed.errors.length > 0) {
+    exitReason = "infra_error";
+  } else if (result.exitCode !== 0) {
+    exitReason = "infra_error";
+    const tail = result.stderr.trim().split("\n").slice(-5).join("\n");
+    drafts.push({
+      kind: "error",
+      at: endedAt,
+      source: "runner",
+      message: `OpenCode exited with ${result.exitCode}${tail === "" ? "" : `: ${tail}`}`,
+    });
+  }
+
+  return {
+    agent: { ...OPENCODE_AGENT },
+    exitReason,
+    exitCode: result.exitCode,
+    startedAt,
+    endedAt,
+    steps: numbered(drafts),
+    usage: parsed.usage,
+    errors: parsed.errors,
+    unrecognized: parsed.unrecognized,
+    rawEvents: result.stdout,
+    stderr: result.stderr,
+  };
+}

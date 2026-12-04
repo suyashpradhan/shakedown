@@ -1,0 +1,424 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  type DockerCliOptions,
+  ensureImage,
+  makePlaceholder,
+  OPENCODE_AGENT,
+  type OpenCodeRunResult,
+  PROXY_IMAGE,
+  type ProxyConfigInput,
+  RunEnvironment,
+  runOpenCode,
+  SANDBOX_IMAGE,
+  SANDBOX_WORKDIR,
+  type Sandbox,
+  sweepStaleResources,
+} from "@shakedown-dev/runner";
+import {
+  type AgentName,
+  type ExitReason,
+  type Model,
+  type RunMeta,
+  SCHEMA_VERSION,
+  ShakedownError,
+  type Verdict,
+} from "@shakedown-dev/schemas";
+import { decideVerdict, parseHttpRecords, runChecks } from "./checks.js";
+import type { LoadedConfig } from "./config.js";
+import { newRunId, RunStore } from "./run-store.js";
+import { MODEL_PROVIDERS, type ResolvedSecret } from "./secrets.js";
+import type { Task } from "./tasks.js";
+import { SHAKEDOWN_VERSION } from "./version.js";
+
+// The orchestrator: expands tasks × agents × models × repeats into runs, runs
+// a few at a time, and takes each one from an empty sandbox to a saved verdict
+// (ADR 0024).
+
+/** Each run uses two Docker networks, and Docker's default address pools hold a few dozen. */
+export const MAX_CONCURRENCY = 8;
+export const DEFAULT_CONCURRENCY = 2;
+
+/**
+ * The git baseline lives outside the workspace, so it isn't among the agent's
+ * files and its git commands don't touch it. The agent could still find it in
+ * its home folder; that would only spoil the diff, never the verdict.
+ */
+const BASELINE_GIT_DIR = "/home/node/.shakedown/baseline.git";
+/** The diff kept with a run is cut at this size. */
+const MAX_DIFF_BYTES = 1024 * 1024;
+
+export interface PlannedRun {
+  task: Task;
+  agent: AgentName;
+  model: Model;
+  repeatIndex: number;
+}
+
+/** Every task × agent × model × repeat, in that order of nesting. */
+export function planRuns(tasks: readonly Task[], config: LoadedConfig["config"]): PlannedRun[] {
+  const plan: PlannedRun[] = [];
+  for (const task of tasks) {
+    for (const agent of config.agents) {
+      for (const model of config.models) {
+        for (let repeatIndex = 0; repeatIndex < config.repeats; repeatIndex++) {
+          plan.push({ task, agent, model, repeatIndex });
+        }
+      }
+    }
+  }
+  return plan;
+}
+
+/** What the orchestrator needs from an agent adapter. `runOpenCode` is one. */
+export type AgentRunner = (
+  sandbox: Sandbox,
+  spec: { model: Model; prompt: string; timeoutMs: number },
+) => Promise<
+  Pick<OpenCodeRunResult, "agent" | "exitReason" | "steps" | "usage" | "errors" | "rawEvents">
+>;
+
+export interface FinishedRun {
+  runId: string;
+  run: PlannedRun;
+  exitReason: ExitReason;
+  verdict: Verdict;
+  costUsd: number;
+  durationMs: number;
+}
+
+export type RunEvent =
+  | { type: "started"; runId: string; run: PlannedRun; position: number; total: number }
+  | ({ type: "finished"; position: number; total: number } & FinishedRun)
+  /** No new runs will start: the budget is spent, or the provider refused the key. */
+  | { type: "stopping"; reason: string }
+  /** Something went wrong that doesn't change the run's verdict, e.g. a leftover container. */
+  | { type: "warning"; runId: string; message: string };
+
+export interface RunAllOptions {
+  loaded: LoadedConfig;
+  tasks: readonly Task[];
+  /** From `resolveSecrets`: the model provider's key and the config's secrets. */
+  secrets: readonly ResolvedSecret[];
+  concurrency?: number;
+  onEvent?: (event: RunEvent) => void;
+  /** Default: OpenCode. Tests pass a scripted agent. */
+  agent?: AgentRunner;
+  /** Extra Docker labels on every resource. */
+  labels?: Readonly<Record<string, string>>;
+  docker?: DockerCliOptions;
+}
+
+export interface RunAllResult {
+  runs: FinishedRun[];
+  /** Planned runs that never started, and why. */
+  skipped: number;
+  stopReason?: string;
+  totalCostUsd: number;
+}
+
+/**
+ * Runs every planned run, at most `concurrency` at a time, and saves each to
+ * `<outDir>/runs/<runId>/`.
+ *
+ * Stops starting new runs when the total budget is spent, or when the model
+ * provider refuses the key (401, 402, 403): every later run would fail the
+ * same way. Runs already going finish normally.
+ *
+ * @throws ShakedownError `DOCKER_UNAVAILABLE` or `IMAGE_BUILD_FAILED` when Docker fails,
+ *   and `INTERNAL` for a bug such as a secret guard refusal. Runs already going
+ *   finish and clean up first.
+ */
+export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
+  const { loaded, tasks, onEvent = () => {} } = options;
+  const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > MAX_CONCURRENCY) {
+    throw new ShakedownError("INVALID_ARGUMENT", `concurrency must be 1 to ${MAX_CONCURRENCY}`);
+  }
+
+  // Before anything starts: leftovers of crashed runs go, and both images
+  // exist, so parallel runs don't race to build them.
+  await sweepStaleResources(options.docker ? { docker: options.docker } : {});
+  await ensureImage(PROXY_IMAGE, options.docker);
+  await ensureImage(SANDBOX_IMAGE, options.docker);
+
+  const store = new RunStore(loaded.paths.outDir);
+  const plan = planRuns(tasks, loaded.config);
+  const runs: FinishedRun[] = [];
+  let next = 0;
+  let totalCostUsd = 0;
+  let stopReason: string | undefined;
+  const stop = (reason: string) => {
+    if (stopReason !== undefined) return;
+    stopReason = reason;
+    onEvent({ type: "stopping", reason });
+  };
+
+  // Set when a run fails in a way that would fail every run (Docker gone, a
+  // secret guard refusal). The other workers stop starting runs, the runs
+  // already going finish and clean up, and then the error is thrown.
+  let fatal: { error: unknown } | undefined;
+
+  const worker = async (): Promise<void> => {
+    while (stopReason === undefined && fatal === undefined && next < plan.length) {
+      const position = ++next;
+      const run = plan[position - 1];
+      if (run === undefined) return;
+      let finished: FinishedRun;
+      try {
+        finished = await runOne(run, { ...options, store, position, total: plan.length, onEvent });
+      } catch (error) {
+        fatal ??= { error };
+        return;
+      }
+      runs.push(finished);
+      onEvent({ type: "finished", position, total: plan.length, ...finished });
+
+      totalCostUsd += finished.costUsd;
+      if (totalCostUsd >= loaded.config.budget.maxUsdTotal) {
+        stop(
+          `the total budget of $${loaded.config.budget.maxUsdTotal} is spent ($${totalCostUsd.toFixed(4)})`,
+        );
+      }
+      const refusal = providerRefusal(finished);
+      if (refusal !== undefined) stop(`the model provider refused the request: ${refusal}`);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, plan.length) }, worker));
+  if (fatal !== undefined) throw fatal.error;
+
+  runs.sort((a, b) => plan.indexOf(a.run) - plan.indexOf(b.run));
+  return {
+    runs,
+    skipped: plan.length - runs.length,
+    ...(stopReason === undefined ? {} : { stopReason }),
+    totalCostUsd,
+  };
+}
+
+/**
+ * The agent's error when the model provider refused the key or the account
+ * (401, 402, 403). Only an infrastructure error's reasons are the agent's own
+ * errors: a failed check's reasons quote the workspace and command output,
+ * where "(403)" means nothing about the key.
+ */
+function providerRefusal(run: FinishedRun): string | undefined {
+  if (run.exitReason !== "infra_error") return undefined;
+  return run.verdict.reasons.find((r) => /\((401|402|403)\)/.test(r));
+}
+
+interface RunOneContext extends RunAllOptions {
+  store: RunStore;
+  position: number;
+  total: number;
+  onEvent: (event: RunEvent) => void;
+}
+
+/** One run, from an empty sandbox to a saved verdict. Never throws for a run's own failure. */
+async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun> {
+  const { task, model, repeatIndex } = run;
+  const runId = newRunId(task.manifest.id, repeatIndex);
+  const started = Date.now();
+  const startedAt = new Date(started).toISOString();
+  const meta: RunMeta = {
+    schemaVersion: SCHEMA_VERSION,
+    runId,
+    taskId: task.manifest.id,
+    taskVersion: task.manifest.version,
+    taskHash: task.hash,
+    agent: { ...OPENCODE_AGENT },
+    model: { ...model },
+    repeatIndex,
+    configHash: ctx.loaded.hash,
+    shakedownVersion: SHAKEDOWN_VERSION,
+    startedAt,
+  };
+  const writer = ctx.store.create(
+    meta,
+    ctx.secrets.map((s) => s.secret),
+  );
+  ctx.onEvent({ type: "started", runId, run, position: ctx.position, total: ctx.total });
+
+  let env: RunEnvironment | undefined;
+  let exitReason: ExitReason = "infra_error";
+  let costUsd = 0;
+  let verdict: Verdict;
+  try {
+    const { proxy, sandboxEnv } = networkPolicy(task, model, ctx);
+    env = await RunEnvironment.start({
+      runId,
+      proxy,
+      env: sandboxEnv,
+      ...(task.fixturesDir === undefined ? {} : { workspace: task.fixturesDir }),
+      ...(ctx.labels === undefined ? {} : { labels: ctx.labels }),
+      ...(ctx.docker === undefined ? {} : { docker: ctx.docker }),
+    });
+    await baseline(env);
+
+    const agent = ctx.agent ?? runOpenCode;
+    const result = await agent(env, {
+      model,
+      prompt: task.prompt,
+      timeoutMs: task.manifest.timeoutSec * 1000,
+    });
+    exitReason = result.exitReason;
+    costUsd = result.usage.costUsd;
+    writer.writeMeta({ ...meta, agent: { ...result.agent } });
+    writer.writeTrajectory(result.steps);
+    writer.writeAgentRaw(result.rawEvents);
+
+    // The agent's traffic, taken before checks run: a check's own requests aren't the agent's.
+    const http = await copyRecords(env);
+    const records = readRecords(http);
+    writer.writeHttp(http);
+    const results = await runChecks(task.manifest.checks, { sandbox: env, http: records });
+    writer.writeDiff(await diff(env));
+    verdict = decideVerdict({ runId, exitReason, checks: task.manifest.checks, results });
+    if (exitReason === "infra_error" && result.errors.length > 0) {
+      verdict = { ...verdict, reasons: [...verdict.reasons, ...result.errors] };
+    }
+  } catch (error) {
+    // A broken Docker or a bug (a secret guard refusal is INTERNAL) isn't one
+    // run's problem: stop everything. The run is left without endedAt, which
+    // marks it as one that didn't finish.
+    if (
+      error instanceof ShakedownError &&
+      (error.code === "DOCKER_UNAVAILABLE" ||
+        error.code === "IMAGE_BUILD_FAILED" ||
+        error.code === "INTERNAL")
+    ) {
+      throw error;
+    }
+    if (!(error instanceof ShakedownError)) throw error;
+    exitReason = "infra_error";
+    verdict = {
+      ...decideVerdict({ runId, exitReason, checks: task.manifest.checks, results: [] }),
+      reasons: [`Infrastructure error: ${error.message}`],
+    };
+  } finally {
+    await closeEnvironment(env, runId, ctx);
+  }
+  writer.finish({ endedAt: new Date().toISOString(), exitReason }, verdict);
+  return { runId, run, exitReason, verdict, costUsd, durationMs: Date.now() - started };
+}
+
+/**
+ * A container or network left behind isn't the run's result: the run still
+ * finishes with its verdict, and the next start-up's sweep removes the
+ * leftovers. Anything else (Docker gone) is thrown as before.
+ */
+async function closeEnvironment(
+  env: RunEnvironment | undefined,
+  runId: string,
+  ctx: RunOneContext,
+): Promise<void> {
+  try {
+    await env?.close();
+  } catch (error) {
+    if (!(error instanceof ShakedownError && error.code === "CLEANUP_FAILED")) throw error;
+    const hint = error.hint === undefined ? "" : ` ${error.hint}`;
+    ctx.onEvent({ type: "warning", runId, message: `${error.message}.${hint}` });
+  }
+}
+
+/**
+ * What the run may reach, and with which keys:
+ * - the model provider (`llm`), with the provider's key;
+ * - the task's docs site and API hosts (`target`);
+ * - the config's `allowHosts` (`other`).
+ * Each key's real value is sent only to its own hosts. The sandbox gets placeholders.
+ */
+function networkPolicy(task: Task, model: Model, ctx: RunOneContext) {
+  const allow = new Map<string, "llm" | "target" | "other">();
+  const add = (host: string, category: "llm" | "target" | "other") => {
+    if (!allow.has(host)) allow.set(host, category);
+  };
+  for (const host of MODEL_PROVIDERS[model.provider].hosts) add(host, "llm");
+  const { target } = task.manifest;
+  for (const url of [target.docsUrl, target.llmsTxtUrl, target.openApiUrl]) {
+    if (url !== undefined) add(new URL(url).hostname, "target");
+  }
+  for (const host of task.manifest.hosts) add(host, "target");
+  for (const host of ctx.loaded.config.allowHosts) add(host, "other");
+
+  const sandboxEnv: Record<string, string> = {};
+  const secrets: ProxyConfigInput["secrets"] = ctx.secrets.map(({ secret, hosts }) => {
+    const placeholder = makePlaceholder(secret.reveal());
+    sandboxEnv[secret.name] = placeholder;
+    return { name: secret.name, placeholder, value: secret.reveal(), hosts: [...hosts] };
+  });
+  const proxy: ProxyConfigInput = {
+    allow: [...allow].map(([host, category]) => ({ host, category })),
+    secrets,
+  };
+  return { proxy, sandboxEnv };
+}
+
+const git = (...args: string[]) => [
+  "git",
+  `--git-dir=${BASELINE_GIT_DIR}`,
+  `--work-tree=${SANDBOX_WORKDIR}`,
+  ...args,
+];
+
+/** Commits the starting files to a repository outside the workspace, for the diff afterwards. */
+async function baseline(sandbox: Sandbox): Promise<void> {
+  const script = [
+    `git init -q --bare ${BASELINE_GIT_DIR}`,
+    // Installed dependencies would swamp the diff.
+    `echo node_modules/ > ${BASELINE_GIT_DIR}/info/exclude`,
+    `${git("add", "-A").join(" ")}`,
+    `${git("-c", "user.name=shakedown", "-c", "user.email=shakedown@localhost", "commit", "-q", "--allow-empty", "-m", "baseline").join(" ")}`,
+  ].join(" && ");
+  const result = await sandbox.exec(["sh", "-c", script], { timeoutMs: 60_000 });
+  if (result.exitCode !== 0) {
+    throw new ShakedownError(
+      "SANDBOX_FAILED",
+      `couldn't record the workspace baseline: ${result.stderr.trim()}`,
+    );
+  }
+}
+
+/**
+ * Everything the agent changed, new files included, cut at 1 MB. The diff goes
+ * to a file first: piped into `head`, a failing `git diff` would exit with
+ * head's 0 and look like an empty diff.
+ */
+async function diff(sandbox: Sandbox): Promise<string> {
+  const file = `${BASELINE_GIT_DIR}/workspace.diff`;
+  const script = [
+    git("add", "-A").join(" "),
+    `${git("diff", "--cached", "--no-color").join(" ")} > ${file}`,
+    `head -c ${MAX_DIFF_BYTES} ${file}`,
+  ].join(" && ");
+  const result = await sandbox.exec(["sh", "-c", script], { timeoutMs: 60_000 });
+  return result.exitCode === 0 ? result.stdout : `(no diff: ${result.stderr.trim()})\n`;
+}
+
+/**
+ * The agent's traffic shapes the recording, so a recording that won't parse is
+ * this run's failure, not a reason to stop every run.
+ */
+function readRecords(text: string): ReturnType<typeof parseHttpRecords> {
+  try {
+    return parseHttpRecords(text);
+  } catch (error) {
+    throw new ShakedownError(
+      "SANDBOX_FAILED",
+      `the proxy's recording couldn't be read: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+}
+
+async function copyRecords(env: RunEnvironment): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), "shakedown-records-"));
+  try {
+    const file = join(dir, "http.jsonl");
+    await env.copyRecords(file);
+    return readFileSync(file, "utf8");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}

@@ -1,7 +1,7 @@
-import { SHAKEDOWN_VERSION } from "@shakedown-dev/core";
+import { SHAKEDOWN_VERSION, ShakedownError } from "@shakedown-dev/core";
 import { describe, expect, it } from "vitest";
 import { ExitCode } from "./exit-codes.js";
-import { type CliIo, formatInternalError, run } from "./program.js";
+import { type CliIo, formatInternalError, handleError, run } from "./program.js";
 
 function capture(): CliIo & { out: () => string; err: () => string } {
   let out = "";
@@ -84,5 +84,43 @@ describe("internal errors", () => {
 
   it("handle thrown values that aren't Error objects", () => {
     expect(formatInternalError("just a string")).toContain("just a string");
+  });
+});
+
+describe("handleError", () => {
+  it("prints the code, message and hint for a config error and exits 2", () => {
+    const io = capture();
+    const error = new ShakedownError("INVALID_TASK", "tasks/x/task.yaml is invalid", {
+      hint: "See docs/task-format.md.",
+    });
+    expect(handleError(error, io)).toBe(ExitCode.UsageOrConfigError);
+    expect(io.err()).toBe(
+      "error [INVALID_TASK]: tasks/x/task.yaml is invalid\nhint: See docs/task-format.md.\n",
+    );
+    expect(io.out()).toBe("");
+  });
+
+  it("omits the hint line when there is no hint", () => {
+    const io = capture();
+    handleError(new ShakedownError("INVALID_ARGUMENT", "--repeat must be at least 1"), io);
+    expect(io.err()).toBe("error [INVALID_ARGUMENT]: --repeat must be at least 1\n");
+  });
+
+  it("exits 3 for an environment problem", () => {
+    const error = new ShakedownError("DOCKER_UNAVAILABLE", "Docker is not running");
+    expect(handleError(error, capture())).toBe(ExitCode.EnvironmentError);
+  });
+
+  it("reports an internal ShakedownError as a bug and exits 70", () => {
+    const io = capture();
+    const error = new ShakedownError("INTERNAL", "trajectory index skipped from 3 to 5");
+    expect(handleError(error, io)).toBe(ExitCode.InternalError);
+    expect(io.err()).toContain("bug in Shakedown");
+    expect(io.err()).toContain("trajectory index skipped from 3 to 5");
+  });
+
+  it("rethrows anything it doesn't recognize, for bin.ts to report as a bug", () => {
+    const surprise = new TypeError("cannot read properties of undefined");
+    expect(() => handleError(surprise, capture())).toThrow(surprise);
   });
 });

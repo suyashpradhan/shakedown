@@ -4,9 +4,10 @@
 
 ## Versioning
 
-- Every JSON file and every JSONL line Shakedown writes carries `"schemaVersion": <integer>`. The current value is `1` (`SCHEMA_VERSION` in `@shakedown-dev/schemas`).
+- Every JSON file Shakedown writes carries `"schemaVersion": <integer>`. The current value is `1` (`SCHEMA_VERSION` in `@shakedown-dev/schemas`). JSONL lines don't repeat it: one Shakedown writes a whole run folder, so the version in `meta.json` covers its JSONL files ([ADR 0013](decisions/0013-data-schemas-with-zod.md)).
 - Readers must reject files with a higher version than they understand, with a message saying which Shakedown version can read them. Older versions are migrated on read.
 - Additive changes (a new optional field) don't bump the version. Removing, renaming or changing the meaning of a field does.
+- Readers drop keys they don't know, so a file from a newer Shakedown that only added fields still reads.
 
 ## Local layout (planned, Phase 1)
 
@@ -14,7 +15,8 @@ Everything lives under `.shakedown/` in the user's project. It's ignored by git 
 
 ```
 .shakedown/
-├─ index.db                    # SQLite index; derived, rebuildable from the files below
+├─ .gitignore                  # "*": nothing here is ever committed
+├─ index.db                    # SQLite index (Phase 3/4); derived, rebuildable from the files below
 ├─ tasks/                      # generated tasks awaiting review (Phase 2)
 └─ runs/
    └─ <runId>/
@@ -25,13 +27,30 @@ Everything lives under `.shakedown/` in the user's project. It's ignored by git 
       ├─ http.jsonl            # every request/response through the proxy (placeholder keys,
       │                        #   never real ones; large bodies truncated)
       ├─ workspace.diff        # git diff of the workspace against the task's fixtures
-      ├─ checks.json           # each check: pass/fail and its evidence
-      └─ verdict.json          # pass | fail | incomplete | error, with reasons
+      └─ verdict.json          # pass | fail | incomplete | error, with reasons and
+                               #   each check's result and evidence
 ```
 
-The files are the source of truth. SQLite only indexes them for fast listing and querying, so deleting `index.db` loses nothing.
+The files are the source of truth. SQLite will only index them for fast listing and querying, so deleting `index.db` loses nothing. Phase 1 has no index: listing reads each run's files ([ADR 0023](decisions/0023-run-store.md)).
+
+Run ids look like `20261203-174512-current-temperature-r0-9f2c`: UTC start time, task, repeat, and four random hex characters. Every file is written atomically (temporary file, `fsync`, rename) with permissions `0600` in a `0700` folder. `meta.json` is written first without `endedAt` and rewritten last; a run whose meta has `endedAt` is complete.
 
 **Reproducibility rule:** `meta.json` must contain enough to re-run the same configuration: task version hash, agent version, model id, config hash and Shakedown version.
+
+## Schemas (Phase 1)
+
+Each file maps to one schema in `@shakedown-dev/schemas`:
+
+| File | Schema | Notes |
+|---|---|---|
+| `meta.json` | `RunMetaSchema` | `endedAt` and `exitReason` are absent while a run is in progress or if Shakedown crashed. `exitReason`: `completed`, `timeout`, `max_steps`, `aborted`, `infra_error` |
+| `trajectory.jsonl` | `TrajectoryStepSchema` | One step per line, discriminated by `kind`: `message`, `reasoning`, `tool_call`, `tool_result`, `shell`, `file_edit`, `http`, `error`, `usage`. `index` starts at 0 with no gaps |
+| `http.jsonl` | `HttpExchangeSchema` | Written by the proxy ([ADR 0018](decisions/0018-recording-proxy.md)). `category` is `llm` (the agent's model provider), `target` (the product under test) or `other`. `blocked` is set when a guard refused the request. `secrets` names keys whose placeholder appeared: `swapped` (real value sent) or `withheld` (host outside the key's scope, or plain HTTP). Bodies are previews: `{ text, totalBytes, truncated }`, binary bodies as `<N bytes of binary data>`. Requests appear as the agent sent them, with placeholders; no real key value is ever written |
+| `verdict.json` | `VerdictSchema` | `status` plus `reasons` and one `CheckResult` per check (`pass`, `fail` or `error`, with `evidence`). `error` means the check couldn't run, not that the agent failed it |
+
+Task files are written by people, so their schemas (`TaskManifestSchema`, `CheckSpecSchema`) reject unknown keys: a typo fails loudly. The check types are `fileExists`, `fileContains`, `commandSucceeds`, `commandOutputMatches`, `httpRequestMade` and `noHttpErrorsFrom`. They are data, not code, so a generated task can't run code on the host. They run inside the sandbox; [ADR 0022](decisions/0022-checks-engine.md) gives each check's exact rules.
+
+`checks.json` from the layout above is folded into `verdict.json`: the check results are the evidence for the verdict, and one file means they can't disagree.
 
 ## Report bundle (planned, Phase 5)
 

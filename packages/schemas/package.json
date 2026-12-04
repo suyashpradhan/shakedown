@@ -8,7 +8,7 @@
     "url": "git+https://github.com/suyashpradhan/shakedown.git"
   },
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.18.0"
   },
   "description": "Versioned zod schemas and types for Shakedown tasks, runs, trajectories and reports. Browser-safe.",
   "exports": {
@@ -24,5 +24,8 @@
   ],
   "publishConfig": {
     "access": "public"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
   }
 }

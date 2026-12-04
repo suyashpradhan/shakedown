@@ -1,0 +1,29 @@
+id: current-temperature
+title: Print the current temperature in Berlin
+version: 1
+target:
+  docsUrl: https://open-meteo.com/en/docs
+difficulty: easy
+timeoutSec: 300
+maxSteps: 40
+tags: [weather, forecast-api]
+hosts: [api.open-meteo.com]
+checks:
+  - id: script-runs
+    description: index.js runs and exits 0.
+    type: commandSucceeds
+    command: node index.js
+    timeoutSec: 30
+  - id: prints-temperature
+    description: 'It prints one line in the form "Berlin: 3.2 °C".'
+    type: commandOutputMatches
+    command: node index.js
+    pattern: '^Berlin: -?\d+(\.\d+)? °C$'
+    timeoutSec: 30
+  - id: asked-for-current-weather
+    description: It asked the forecast API for current conditions, not a forecast.
+    type: httpRequestMade
+    host: api.open-meteo.com
+    method: GET
+    pathPattern: '^/v1/forecast\?(?=.*\bcurrent(_weather)?=)'
+    status: 200

@@ -8,7 +8,7 @@
     "url": "git+https://github.com/suyashpradhan/shakedown.git"
   },
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.18.0"
   },
   "description": "Docker sandbox, recording proxy and agent adapters for Shakedown runs.",
   "exports": {
@@ -20,10 +20,13 @@
   "files": [
     "dist",
     "src",
-    "!**/*.test.*"
+    "images",
+    "!**/*.test.*",
+    "!images/**/test_*"
   ],
   "dependencies": {
-    "@shakedown-dev/schemas": "workspace:*"
+    "@shakedown-dev/schemas": "workspace:*",
+    "zod": "4.6.7"
   },
   "publishConfig": {
     "access": "public"

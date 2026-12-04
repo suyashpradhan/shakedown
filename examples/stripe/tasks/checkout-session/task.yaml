@@ -1,0 +1,38 @@
+id: checkout-session
+title: Sell a T-shirt with Stripe Checkout
+version: 1
+target:
+  docsUrl: https://docs.stripe.com/
+  llmsTxtUrl: https://docs.stripe.com/llms.txt
+  packageName: stripe
+difficulty: medium
+timeoutSec: 600
+maxSteps: 80
+tags: [payments, checkout, sdk]
+hosts: [api.stripe.com, registry.npmjs.org]
+checks:
+  - id: prints-session-url
+    description: It prints only the Checkout Session's URL.
+    type: commandOutputMatches
+    command: node checkout.js
+    pattern: '^https://checkout\.stripe\.com/\S+$'
+    timeoutSec: 60
+  # Asks Stripe what the session sells, so a price of 20 instead of 2000 cents
+  # fails here even though every request succeeded.
+  - id: sells-one-shirt-for-20-usd
+    description: The session sells one item for 20.00 USD.
+    type: commandOutputMatches
+    command: >-
+      id=$(node checkout.js | grep -oE 'cs_test_[A-Za-z0-9]+' | head -n 1) &&
+      node -e 'require("stripe")(process.env.STRIPE_SECRET_KEY).checkout.sessions
+      .listLineItems(process.argv[1]).then((r) => r.data.forEach((i) =>
+      console.log(i.quantity, i.amount_total, i.currency)))' "$id"
+    pattern: '^1 2000 usd$'
+    timeoutSec: 90
+  - id: created-session
+    description: It created a Checkout Session through the Stripe API.
+    type: httpRequestMade
+    host: api.stripe.com
+    method: POST
+    pathPattern: '^/v1/checkout/sessions$'
+    status: 200

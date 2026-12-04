@@ -1,4 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SHAKEDOWN_VERSION } from "@shakedown-dev/core";
 import { describe, expect, it } from "vitest";
@@ -12,6 +15,8 @@ const bin = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
 // The explicit timeout kills a hung child instead of hanging the whole run.
 const shakedown = (...args: string[]) =>
   spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", timeout: 10_000 });
+const shakedownIn = (cwd: string, env: NodeJS.ProcessEnv, ...args: string[]) =>
+  spawnSync(process.execPath, [bin, ...args], { cwd, env, encoding: "utf8", timeout: 30_000 });
 
 describe("shakedown binary", () => {
   it("--version prints the version and exits 0", () => {
@@ -24,5 +29,35 @@ describe("shakedown binary", () => {
     const result = shakedown("--definitely-not-a-flag");
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("unknown option");
+  });
+
+  // End to end against the real Docker engine, with fake keys in a real .env.
+  describe("doctor", () => {
+    const dir = mkdtempSync(join(tmpdir(), "shakedown-bin-"));
+    writeFileSync(
+      join(dir, "shakedown.config.mjs"),
+      'export default { models: [{ provider: "openrouter", id: "anthropic/claude-sonnet-5.5" }] };\n',
+    );
+    writeFileSync(join(dir, ".env"), "OPENROUTER_API_KEY=sk-or-fake-for-tests\n");
+    // An empty value in the shell counts as unset, so the .env value is used.
+    const env = { ...process.env, OPENROUTER_API_KEY: "", NO_COLOR: "1" };
+
+    it("exits 0 and says ready when everything is in place", () => {
+      const result = shakedownIn(dir, env, "doctor");
+      expect(result.stdout).toContain("OPENROUTER_API_KEY is set (from .env)");
+      expect(result.stdout).toContain("Ready: all checks passed.");
+      expect(result.status).toBe(0);
+    });
+
+    it("exits 3 when Docker is unreachable", () => {
+      const result = shakedownIn(
+        dir,
+        { ...env, DOCKER_HOST: "unix:///nonexistent/docker.sock" },
+        "doctor",
+      );
+      expect(result.stdout).toContain("✗ cannot reach the Docker engine");
+      expect(result.status).toBe(3);
+      rmSync(dir, { recursive: true, force: true });
+    });
   });
 });

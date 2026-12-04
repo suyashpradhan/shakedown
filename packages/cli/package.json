@@ -8,7 +8,7 @@
     "url": "git+https://github.com/suyashpradhan/shakedown.git"
   },
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.18.0"
   },
   "description": "The shakedown command: send real coding agents through your docs and APIs before your users' agents do.",
   "bin": {

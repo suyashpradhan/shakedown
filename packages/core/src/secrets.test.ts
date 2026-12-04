@@ -1,0 +1,124 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { format, inspect } from "node:util";
+import { ShakedownConfigSchema, ShakedownError } from "@shakedown-dev/schemas";
+import { afterAll, describe, expect, it } from "vitest";
+import { readEnvFile, resolveSecrets, Secret } from "./secrets.js";
+
+// Obviously fake values in the formats the code checks for.
+const FAKE_OPENROUTER = "sk-or-v1-fake-for-tests";
+const FAKE_STRIPE_TEST = "sk_test_fakeForTests";
+const FAKE_STRIPE_LIVE = "sk_live_fakeForTests";
+
+const config = ShakedownConfigSchema.parse({
+  models: [{ provider: "openrouter", id: "anthropic/claude-sonnet-5.5" }],
+  secrets: [{ env: "STRIPE_SECRET_KEY", hosts: ["api.stripe.com"] }],
+});
+
+function thrown(fn: () => unknown): ShakedownError {
+  try {
+    fn();
+  } catch (error) {
+    if (error instanceof ShakedownError) return error;
+    throw error;
+  }
+  throw new Error("expected a ShakedownError");
+}
+
+describe("Secret", () => {
+  const secret = new Secret("STRIPE_SECRET_KEY", FAKE_STRIPE_TEST);
+
+  it("never shows its value when printed, stringified or logged", () => {
+    const renderings = [
+      String(secret),
+      `${secret}`,
+      JSON.stringify({ key: secret }),
+      inspect(secret),
+      inspect({ nested: { secret } }, { depth: 5 }),
+      format("%s %o %j", secret, secret, secret),
+      JSON.stringify({ ...secret }),
+    ];
+    for (const text of renderings) {
+      expect(text).not.toContain(FAKE_STRIPE_TEST);
+      expect(text).toContain("STRIPE_SECRET_KEY");
+    }
+  });
+
+  it("prints as a readable placeholder", () => {
+    expect(`${secret}`).toBe("[secret STRIPE_SECRET_KEY]");
+    expect(JSON.stringify({ key: secret })).toBe('{"key":"[secret STRIPE_SECRET_KEY]"}');
+  });
+
+  it("returns the value only when explicitly revealed", () => {
+    expect(secret.reveal()).toBe(FAKE_STRIPE_TEST);
+  });
+});
+
+describe("resolveSecrets", () => {
+  it("returns the provider key and each configured secret with its allowed hosts", () => {
+    const env = { OPENROUTER_API_KEY: FAKE_OPENROUTER, STRIPE_SECRET_KEY: FAKE_STRIPE_TEST };
+    const resolved = resolveSecrets(config, env);
+    expect(resolved.map((r) => [r.secret.name, r.hosts])).toEqual([
+      ["OPENROUTER_API_KEY", ["openrouter.ai"]],
+      ["STRIPE_SECRET_KEY", ["api.stripe.com"]],
+    ]);
+  });
+
+  it("reports every missing variable at once, not one per attempt", () => {
+    const error = thrown(() => resolveSecrets(config, {}));
+    expect(error.code).toBe("MISSING_SECRET");
+    expect(error.message).toBe("not set: OPENROUTER_API_KEY, STRIPE_SECRET_KEY");
+    expect(error.hint).toContain(".env.example");
+  });
+
+  it("treats an empty value as missing (the state of a fresh .env)", () => {
+    const env = { OPENROUTER_API_KEY: "", STRIPE_SECRET_KEY: FAKE_STRIPE_TEST };
+    expect(thrown(() => resolveSecrets(config, env)).message).toBe("not set: OPENROUTER_API_KEY");
+  });
+
+  it("prefers the real environment over .env, and falls back to .env", () => {
+    const env = { OPENROUTER_API_KEY: "from-shell" };
+    const envFile = { OPENROUTER_API_KEY: "from-file", STRIPE_SECRET_KEY: FAKE_STRIPE_TEST };
+    const resolved = resolveSecrets(config, env, envFile);
+    expect(resolved.map((r) => r.secret.reveal())).toEqual(["from-shell", FAKE_STRIPE_TEST]);
+  });
+
+  it.each(["sk_live_", "rk_live_", "pk_live_"])("refuses a live Stripe key (%s…)", (prefix) => {
+    const value = `${prefix}fakeForTests`;
+    const env = { OPENROUTER_API_KEY: FAKE_OPENROUTER, STRIPE_SECRET_KEY: value };
+    const error = thrown(() => resolveSecrets(config, env));
+    expect(error.code).toBe("LIVE_KEY_REFUSED");
+    expect(error.category).toBe("environment");
+    expect(error.hint).toContain("sk_test_");
+  });
+
+  it("never puts a secret value in an error message", () => {
+    const env = { OPENROUTER_API_KEY: FAKE_OPENROUTER, STRIPE_SECRET_KEY: FAKE_STRIPE_LIVE };
+    const error = thrown(() => resolveSecrets(config, env));
+    expect(`${error.message} ${error.hint}`).not.toContain(FAKE_STRIPE_LIVE);
+    expect(error.message).toContain("STRIPE_SECRET_KEY");
+  });
+});
+
+describe("readEnvFile", () => {
+  const dir = mkdtempSync(join(tmpdir(), "shakedown-env-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("returns {} when there is no .env", () => {
+    expect(readEnvFile(dir)).toEqual({});
+  });
+
+  it("parses comments, quotes and empty values without touching process.env", () => {
+    writeFileSync(
+      join(dir, ".env"),
+      ["# keys", "OPENROUTER_API_KEY=", 'QUOTED="a b"', "SHAKEDOWN_TEST_ONLY=1", ""].join("\n"),
+    );
+    expect(readEnvFile(dir)).toEqual({
+      OPENROUTER_API_KEY: "",
+      QUOTED: "a b",
+      SHAKEDOWN_TEST_ONLY: "1",
+    });
+    expect(process.env.SHAKEDOWN_TEST_ONLY).toBeUndefined();
+  });
+});

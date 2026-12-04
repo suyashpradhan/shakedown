@@ -13,6 +13,88 @@ Every command, flag and exit code. A command appears under **Available** only on
 
 Running `shakedown` with no arguments prints help and exits 0.
 
+### `shakedown doctor`
+
+Checks that this machine and project can run Shakedown, and prints a fix for each problem. Run it first, and again whenever something fails for reasons that look environmental.
+
+| Option | Description |
+|---|---|
+| `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` (or `.mts`, `.js`, `.mjs`) in the current folder |
+
+It checks, in order:
+
+1. **Node.js** is 22.18 or newer.
+2. **Docker**: the `docker` CLI is on PATH and reaches its engine (whichever context is active, or `DOCKER_HOST`), and the engine runs Linux containers.
+3. **Images**: the recording proxy and the sandbox (with its OpenCode version) are built, one line each. A missing image is a warning (`!`), not a failure: it's built before the first run.
+4. **Config**: the file loads and is valid. See [configuration.md](configuration.md).
+5. **Keys**: every variable the config needs is set, and none is a live key. Doctor prints the variable's name and where it was found (shell or `.env`), never its value.
+
+```
+$ shakedown doctor
+✓ Node.js 22.23.1
+✓ Docker 29.9.3, context desktop-linux, engine 29.9.3 linux/arm64
+✓ Proxy image shakedown-proxy:477c543e01ff
+✓ Sandbox image shakedown-sandbox:f0180fd9585d (OpenCode 1.19.6)
+✓ Config shakedown.config.ts: 1 model, 1 agent, 3 repeats
+✗ OPENROUTER_API_KEY is not set
+    hint: Add it to .env next to shakedown.config.ts (see .env.example), or export it in your shell.
+✓ STRIPE_SECRET_KEY is set (from .env), scoped to api.stripe.com
+
+1 problem found. Fix it and run `shakedown doctor` again.
+```
+
+Every check runs even after one fails, so you see all problems at once. If Docker is unreachable, the image checks are skipped (`-`); if the config doesn't load, the key checks are. Warnings (`!`) don't affect the exit code. The exit code is 0 when everything passes; otherwise it's the code of the most serious failure, so Docker or keys (3) outrank a config problem (2).
+
+Colors are used only when stdout is a terminal; `NO_COLOR=1` turns them off.
+
+More checks join as features land, such as disk space.
+
+### `shakedown run`
+
+Runs every task against every configured agent and model, `repeats` times each, and saves each run to `.shakedown/runs/<runId>/` ([report-format.md](report-format.md)). Tasks are folders; [tasks.md](tasks.md) describes the format.
+
+| Option | Description |
+|---|---|
+| `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` in the current folder |
+| `-t, --task <path>` | Run only this task folder |
+| `-r, --repeats <n>` | Repeats per task, agent and model, 1–20. Overrides `repeats` in the config |
+| `-j, --concurrency <n>` | Runs at the same time, 1–8. Default 2. Each run is a proxy plus a sandbox |
+| `--min-pass-rate <rate>` | Exit 1 if the pass rate is below this, 0 to 1. Default 1: every run must pass |
+
+Before the first run it removes leftovers of crashed runs and builds the two images if they're missing (a few minutes, once). Each run then gets its own sandbox and proxy, which are removed when it ends.
+
+```
+$ shakedown run -r 2
+✓ pass [1/2] current-temperature · openrouter/anthropic/claude-haiku-5.5 · repeat 1 (48.2s · $0.0041 · 20261203-174512-current-temperature-r0-9f2c)
+✗ fail [2/2] current-temperature · openrouter/anthropic/claude-haiku-5.5 · repeat 2 (61.7s · $0.0057 · 20261203-174512-current-temperature-r1-03ab)
+    Failed: It called the forecast endpoint. None of 1 requests to api.open-meteo.com matched: GET …/v1/forecast?city=Berlin → 400
+
+2 runs: 1 pass, 1 fail · pass rate 50% · $0.0098
+Results: .shakedown/runs/
+```
+
+Each finished run is one line on stdout: verdict, position, task, model, repeat, then time, model cost and run id. A run that didn't pass shows its first reason underneath; `verdict.json` in its folder has all of them, with each check's evidence. A line on stderr marks each run as it starts.
+
+Verdicts are `pass` (✓), `fail` (✗), `incomplete` (!, stopped by the time limit) and `error` (?, Shakedown's side failed, so the run measured nothing). The pass rate leaves `error` runs out.
+
+**When it stops early.** No new runs start, and the summary says how many were skipped and why, when:
+
+- total cost reaches `budget.maxUsdTotal`;
+- the model provider refuses the key (401, 402 or 403): every later run would fail the same way.
+
+Runs already going finish either way. If Docker becomes unreachable, or Shakedown hits a bug, it stops at once, after the runs already going clean up.
+
+**Ctrl+C** stops the runs, removes their containers and networks, and exits 130. Finished runs are kept; an interrupted run's folder has no verdict.
+
+Exit codes:
+
+| Code | When |
+|---|---|
+| 0 | The pass rate is at least `--min-pass-rate` |
+| 1 | The pass rate is below `--min-pass-rate` |
+| 2 | A bad option, config or task |
+| 3 | Docker, the images or a key isn't ready; every run was `error`; or the provider refused the key |
+
 ### Errors
 
 Usage mistakes print a one-line error and a hint to stderr, then exit 2:
@@ -30,6 +112,32 @@ error: unknown command 'frobnicate'
 (run `shakedown --help` for usage)
 ```
 
+Shakedown's own errors print a stable code, the message and, when there is one, a hint. The code says what kind of failure it is, and that decides the exit code ([ADR 0014](decisions/0014-typed-errors.md)):
+
+```
+error [INVALID_TASK]: tasks/current-temperature/task.yaml is invalid:
+✖ Invalid input: expected number, received string
+  → at timeoutSec
+hint: See the task format in docs/tasks.md.
+```
+
+| Code | Category | Exit code | Meaning |
+|---|---|---|---|
+| `INVALID_ARGUMENT` | usage | 2 | A command-line value is out of range or malformed |
+| `CONFIG_NOT_FOUND` | config | 2 | No `shakedown.config.ts` in the current folder, or the `--config` path doesn't exist |
+| `INVALID_CONFIG` | config | 2 | The config file failed to load or validate, or there is more than one |
+| `INVALID_TASK` | config | 2 | A task folder is missing a file, or its `task.yaml` failed validation ([tasks.md](tasks.md)) |
+| `MISSING_SECRET` | environment | 3 | A key the config needs isn't set in the environment or `.env` |
+| `LIVE_KEY_REFUSED` | environment | 3 | A key is a live (production) key; use a test-mode key |
+| `DOCKER_UNAVAILABLE` | environment | 3 | Docker isn't installed, isn't running, or can't be reached |
+| `IMAGE_BUILD_FAILED` | environment | 3 | Building one of Shakedown's Docker images failed (usually the network) |
+| `SANDBOX_FAILED` | environment | 3 | A run's proxy or sandbox couldn't be started, or the sandbox went away mid-run |
+| `CLEANUP_FAILED` | environment | 3 | A run's containers or networks couldn't be removed; the next run sweeps them |
+| `RUN_UNREADABLE` | environment | 3 | A run folder's file is missing, damaged, or written by a newer Shakedown |
+| `INTERNAL` | internal | 70 | Shakedown detected a state that should be impossible: a bug |
+
+Codes are stable once released; new ones are added as features need them. `shakedown doctor` reports them as failed checks; `shakedown run` stops on them, except a single run's `SANDBOX_FAILED`, which becomes that run's `error` verdict.
+
 ## Exit codes
 
 Scripts and CI can rely on these. Adding a code is allowed; changing what an existing code means is a breaking change ([ADR 0008](decisions/0008-cli-parsing-and-exit-codes.md)).
@@ -37,7 +145,7 @@ Scripts and CI can rely on these. Adding a code is allowed; changing what an exi
 | Code | Meaning | Typical cause |
 |---|---|---|
 | 0 | Success | Everything ran and met the threshold; also `--help` and `--version` |
-| 1 | Tasks failed | Runs completed, but the pass rate is below the configured threshold |
+| 1 | Tasks failed | Runs completed, but the pass rate is below `--min-pass-rate` |
 | 2 | Usage or config error | Unknown command or option, missing argument, invalid `shakedown.config.ts` |
 | 3 | Environment error | Docker not running, image missing, required API key not set |
 | 70 | Internal error | A bug in Shakedown. The error and stack trace go to stderr with a link to report it |
@@ -52,8 +160,6 @@ Scripts and CI can rely on these. Adding a code is allowed; changing what an exi
 
 | Command | Purpose | Phase |
 |---|---|---|
-| `shakedown doctor` | Check Docker, images, keys, disk and network; each problem with a fix hint | 1 |
-| `shakedown run [--task path]` | Run tasks from the config or a task folder | 1 |
 | `shakedown runs` | List and inspect past runs | 1 |
 | `shakedown generate <url>` | Generate tasks into `.shakedown/tasks/` for review | 2 |
 | `shakedown check <url>` | Generate → run → analyze → fix → verify → summary. Flags: `--tasks N`, `--repeats N`, `--models a,b`, `--budget $`, `--no-verify`, `--json` | 2–3 |
@@ -65,4 +171,4 @@ Scripts and CI can rely on these. Adding a code is allowed; changing what an exi
 | `shakedown share [reportId]` | Redact, preview, confirm, upload, print link | 5 |
 | `shakedown export --format hurdle` | Export tasks to another benchmark format | 7 |
 
-Ctrl+C during any running command will stop gracefully, remove containers and keep partial results.
+Ctrl+C during any of these will stop gracefully, remove containers and keep partial results, as it does for `shakedown run`.

@@ -1,0 +1,183 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterAll, describe, expect, it } from "vitest";
+import type { LoadedConfig } from "./config.js";
+
+// These tests run loadConfig in a separate `node` process, against the built
+// package. Inside Vitest, `import()` goes through Vite, which compiles
+// TypeScript itself (enums included), so an in-process test would pass even
+// where real Node fails.
+const packageRoot = fileURLToPath(new URL("..", import.meta.url));
+const coreEntry = pathToFileURL(join(packageRoot, "dist/index.js")).href;
+
+interface Outcome {
+  ok?: LoadedConfig;
+  error?: { name: string; code: string; message: string; hint?: string };
+}
+
+function load(cwd: string, options: { configPath?: string } = {}): Outcome {
+  const script = `
+    import { loadConfig } from ${JSON.stringify(coreEntry)};
+    try {
+      console.log(JSON.stringify({ ok: await loadConfig(${JSON.stringify(options)}) }));
+    } catch (e) {
+      console.log(JSON.stringify({ error: { name: e.name, code: e.code, message: e.message, hint: e.hint } }));
+    }`;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd,
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  if (child.status !== 0 || child.stdout === "") {
+    throw new Error(`loader process failed: ${child.stderr}`);
+  }
+  return JSON.parse(child.stdout) as Outcome;
+}
+
+const root = realpathSync(mkdtempSync(join(tmpdir(), "shakedown-config-")));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+let counter = 0;
+/** A fresh project folder containing the given files. */
+function project(files: Record<string, string>): string {
+  const dir = join(root, `p${counter++}`);
+  mkdirSync(dir);
+  for (const [name, content] of Object.entries(files)) {
+    writeFileSync(join(dir, name), content);
+  }
+  return dir;
+}
+
+const MODEL = `{ provider: "openrouter", id: "anthropic/claude-sonnet-5.5" }`;
+
+describe("loadConfig (real Node)", () => {
+  it("runs a TypeScript config with type annotations and applies defaults", () => {
+    const dir = project({
+      "shakedown.config.ts": `
+        type Model = { provider: "openrouter"; id: string };
+        const model: Model = ${MODEL};
+        export default { models: [model], repeats: 3 } satisfies Record<string, unknown>;`,
+    });
+    const { ok } = load(dir);
+    expect(ok?.path).toBe(join(dir, "shakedown.config.ts"));
+    expect(ok?.config).toMatchObject({
+      repeats: 3,
+      agents: ["opencode"],
+      tasksDir: "tasks",
+      budget: { maxUsdPerRun: 2, maxUsdTotal: 10 },
+      allowHosts: [],
+      secrets: [],
+    });
+    expect(ok?.paths).toEqual({ tasksDir: join(dir, "tasks"), outDir: join(dir, ".shakedown") });
+    expect(ok?.hash).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('supports `import { defineConfig } from "@shakedown-dev/core"`, as users will write it', () => {
+    const dir = project({
+      "shakedown.config.ts": `
+        import { defineConfig } from "@shakedown-dev/core";
+        export default defineConfig({ models: [${MODEL}] });`,
+    });
+    mkdirSync(join(dir, "node_modules/@shakedown-dev"), { recursive: true });
+    symlinkSync(packageRoot, join(dir, "node_modules/@shakedown-dev/core"), "dir");
+    expect(load(dir).ok?.config.models).toHaveLength(1);
+  });
+
+  it("gives the same hash on any machine and whatever the key order", () => {
+    const a = project({
+      "shakedown.config.mjs": `export default { repeats: 2, models: [${MODEL}] };`,
+    });
+    const b = project({
+      "shakedown.config.ts": `export default { models: [${MODEL}], repeats: 2 };`,
+    });
+    expect(load(a).ok?.hash).toBe(load(b).ok?.hash);
+  });
+
+  it("changes the hash when a setting changes", () => {
+    const a = project({
+      "shakedown.config.mjs": `export default { repeats: 2, models: [${MODEL}] };`,
+    });
+    const b = project({
+      "shakedown.config.mjs": `export default { repeats: 3, models: [${MODEL}] };`,
+    });
+    expect(load(a).ok?.hash).not.toBe(load(b).ok?.hash);
+  });
+
+  it("loads the file given with configPath, relative to cwd", () => {
+    const dir = project({});
+    mkdirSync(join(dir, "conf"));
+    writeFileSync(
+      join(dir, "conf/custom.mjs"),
+      `export default { tasksDir: "../t", models: [${MODEL}] };`,
+    );
+    const { ok } = load(dir, { configPath: "conf/custom.mjs" });
+    expect(ok?.paths.tasksDir).toBe(join(dir, "t")); // relative to the config file, not cwd
+  });
+
+  it("CONFIG_NOT_FOUND with a hint when there is no config", () => {
+    const { error } = load(project({}));
+    expect(error?.code).toBe("CONFIG_NOT_FOUND");
+    expect(error?.hint).toContain("--config");
+  });
+
+  it("refuses to guess when two config files exist", () => {
+    const body = `export default { models: [${MODEL}] };`;
+    const { error } = load(project({ "shakedown.config.ts": body, "shakedown.config.mjs": body }));
+    expect(error?.code).toBe("INVALID_CONFIG");
+    expect(error?.message).toContain("shakedown.config.ts, shakedown.config.mjs");
+  });
+
+  it("explains that enums aren't supported", () => {
+    const dir = project({
+      "shakedown.config.ts": `enum Repeat { Few = 2 }\nexport default { repeats: Repeat.Few, models: [${MODEL}] };`,
+    });
+    const { error } = load(dir);
+    expect(error?.code).toBe("INVALID_CONFIG");
+    expect(error?.hint).toContain("enum");
+  });
+
+  it("explains the fix when the project is CommonJS", () => {
+    const dir = project({
+      "package.json": `{ "type": "commonjs" }`,
+      "shakedown.config.ts": `export default { models: [${MODEL}] };`,
+    });
+    expect(load(dir).error?.hint).toContain("shakedown.config.mts");
+  });
+
+  it("reports an error thrown by the config file itself", () => {
+    const dir = project({ "shakedown.config.mjs": `throw new Error("boom from config");` });
+    const { error } = load(dir);
+    expect(error?.code).toBe("INVALID_CONFIG");
+    expect(error?.message).toContain("boom from config");
+  });
+
+  it("requires a default export", () => {
+    const { error } = load(project({ "shakedown.config.mjs": "export const config = {};" }));
+    expect(error?.message).toContain("no default export");
+  });
+
+  it("lists every invalid field with its path", () => {
+    const dir = project({
+      "shakedown.config.mjs": `export default {
+        models: [],
+        repeat: 3,
+        budget: { maxUsdPerRun: 50, maxUsdTotal: 5 },
+        secrets: [{ env: "stripe-key", hosts: [] }],
+      };`,
+    });
+    const { error } = load(dir);
+    expect(error?.code).toBe("INVALID_CONFIG");
+    for (const fragment of [
+      'Unrecognized key: "repeat"',
+      "→ at models",
+      "→ at budget.maxUsdPerRun",
+      "→ at secrets[0].env",
+      "→ at secrets[0].hosts",
+    ]) {
+      expect(error?.message).toContain(fragment);
+    }
+  });
+});
