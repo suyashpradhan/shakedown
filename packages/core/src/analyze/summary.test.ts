@@ -68,6 +68,39 @@ describe("requestSteps", () => {
     expect(requestSteps(reversed, [h]).get("h")).toBe(0);
   });
 
+  it("doesn't credit a finished call with its URL: the program re-requesting it made the request", () => {
+    // Found by the classifier's live test: the agent fetched a URL, then wrote
+    // a program that requested it again. The fetch had returned by then.
+    const steps = trajectory(
+      fetchCall(3, "https://esim.test/api/v1/prices"), // S0
+      {
+        t: 3.5,
+        kind: "tool_result",
+        callId: "https://esim.test/api/v1/prices",
+        output: preview("404"),
+        isError: true,
+      },
+      { t: 5, kind: "file_edit", path: "index.js", operation: "create" },
+      { t: 6, kind: "shell", command: "node index.js", exitCode: 1 }, // S3
+    );
+    const http = [
+      request("fetch", 3.1, "https://esim.test/api/v1/prices", 404),
+      request("program", 6.1, "https://esim.test/api/v1/prices", 404),
+    ];
+    expect(Object.fromEntries(requestSteps(steps, http))).toEqual({ fetch: 0, program: 3 });
+  });
+
+  it("puts a request after every call finished on the latest call", () => {
+    const steps = trajectory(fetchCall(1, "https://esim.test/a"), {
+      t: 1.5,
+      kind: "tool_result",
+      callId: "https://esim.test/a",
+      output: preview("ok"),
+      isError: false,
+    });
+    expect(requestSteps(steps, [request("late", 9, "https://esim.test/b")]).get("late")).toBe(0);
+  });
+
   it("allows a little clock skew, and leaves out requests before any call", () => {
     const steps = trajectory(fetchCall(5, "https://esim.test/a"));
     const early = request("early", 1, "https://esim.test/a");

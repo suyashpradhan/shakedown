@@ -254,25 +254,39 @@ export function loadRunSummary(store: RunStore, runId: string, manifest: TaskMan
 /**
  * The step each request was made in, by exchange id. The proxy's records
  * aren't in the trajectory, so they're placed by time: the latest tool call or
- * shell command that started before the request. When several did (calls in
- * parallel), the one whose input names the request's URL wins.
+ * shell command that started before the request and hadn't finished. A tool
+ * call whose result came back before the request can't have made it, even if
+ * it named the same URL; the agent's program re-requesting a URL it fetched
+ * earlier belongs to the shell step that ran it. When several calls were
+ * running (calls in parallel), the one whose input names the request's URL wins.
  */
 export function requestSteps(
   steps: readonly TrajectoryStep[],
   requests: readonly HttpExchange[],
 ): Map<string, number> {
+  const ended = new Map<string, number>();
+  for (const s of steps) {
+    if (s.kind === "tool_result" && !ended.has(s.callId)) ended.set(s.callId, Date.parse(s.at));
+  }
   const calls = steps
     .filter((s) => s.kind === "tool_call" || s.kind === "shell")
     .map((s) => ({
       index: s.index,
       at: Date.parse(s.at),
+      // Shell steps are recorded once, at their start: their end isn't known.
+      endedAt: s.kind === "tool_call" ? ended.get(s.callId) : undefined,
       text: (s.kind === "shell" ? s.command : (JSON.stringify(s.input) ?? "")).toLowerCase(),
     }))
     .sort((a, b) => a.at - b.at || a.index - b.index);
   const placed = new Map<string, number>();
   for (const request of requests) {
     const at = Date.parse(request.startedAt);
-    const before = calls.filter((c) => c.at <= at + SUMMARY_LIMITS.skewMs);
+    const started = calls.filter((c) => c.at <= at + SUMMARY_LIMITS.skewMs);
+    const running = started.filter(
+      (c) => c.endedAt === undefined || c.endedAt >= at - SUMMARY_LIMITS.skewMs,
+    );
+    // If every call had finished, the latest one is still the best guess.
+    const before = running.length > 0 ? running : started;
     const latest = before.at(-1);
     if (latest === undefined) continue;
     const named = urlPattern(request.request.url);

@@ -146,9 +146,14 @@ describe.skipIf(!LIVE)("the classifier against OpenRouter (live)", () => {
     console.log(`$${llm.spentUsd.toFixed(4)}`, JSON.stringify({ gap, ignored }, null, 2));
 
     if (gap.status !== "classified" || ignored.status !== "classified") throw new Error("skipped");
-    expect(gap).toMatchObject({ source: "model", category: "docs_gap" });
+    // The failing request came from `node index.js`, not the earlier fetch of the same URL.
+    expect(gap).toMatchObject({ source: "model", category: "docs_gap", failureStep: 8 });
     expect(gap.docsPage).toBe("https://esim.test/developers");
-    expect(ignored).toMatchObject({ source: "model", category: "agent_limitation" });
+    expect(ignored).toMatchObject({
+      source: "model",
+      category: "agent_limitation",
+      failureStep: 7,
+    });
     expect(llm.spentUsd).toBeLessThan(0.5);
   }, 180_000);
 });
