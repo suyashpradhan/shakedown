@@ -4,12 +4,14 @@ import {
   dockerVersion,
   findCheck,
   findGeneration,
+  fixCheck,
   installSignalCleanup,
   labelRuns,
   loadConfig,
   loadConfigOrDefaults,
   loadTask,
   loadTasks,
+  readAnalysis,
   readCheck,
   readEnvFile,
   resolveSecrets,
@@ -58,6 +60,8 @@ export interface CliDeps {
   findCheck: typeof findCheck;
   readCheck: typeof readCheck;
   analyzeCheck: typeof analyzeCheck;
+  readAnalysis: typeof readAnalysis;
+  fixCheck: typeof fixCheck;
   openPrompt: () => Prompt;
 }
 
@@ -81,6 +85,8 @@ export const defaultDeps: CliDeps = {
   findCheck,
   readCheck,
   analyzeCheck,
+  readAnalysis,
+  fixCheck,
   openPrompt: openTerminalPrompt,
 };
 

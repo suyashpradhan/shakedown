@@ -63,6 +63,7 @@ export const CheckSessionSchema = z.strictObject({
     agents: Usd,
     judge: Usd,
     analysis: Usd.optional(),
+    fixes: Usd.optional(),
     total: Usd,
   }),
   runs: z.array(CheckRunSchema),

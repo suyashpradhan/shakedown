@@ -27,6 +27,7 @@
     "@shakedown-dev/runner": "workspace:*",
     "@shakedown-dev/schemas": "workspace:*",
     "ai": "7.0.184",
+    "diff": "9.0.0",
     "linkedom": "0.18.15",
     "turndown": "7.2.5",
     "yaml": "2.9.1",

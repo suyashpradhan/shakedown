@@ -7,12 +7,14 @@ import {
   DEFAULT_AGENT_MODEL,
   DEFAULT_CLASSIFIER_MODEL,
   type Finding,
+  type FixRecord,
   LlmGateway,
   MODEL_PROVIDERS,
 } from "@shakedown-dev/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
+import { fixLine } from "./fix.js";
 import { dollars } from "./generate.js";
 import { displayPath } from "./run.js";
 
@@ -132,7 +134,14 @@ export function describeTarget(finding: Finding): string {
  */
 export function formatAnalysis(
   analysis: CheckAnalysis,
-  options: { path: string; color: boolean; limit?: number; heading?: boolean },
+  options: {
+    path: string;
+    color: boolean;
+    limit?: number;
+    heading?: boolean;
+    /** Each finding's fix, shown in one line under it. */
+    fixes?: readonly FixRecord[];
+  },
 ): string {
   const { color } = options;
   const classified = analysis.classifications.filter((c) => c.status === "classified");
@@ -169,6 +178,12 @@ export function formatAnalysis(
           `     ${f.tasks.map((t) => `${t.failedRuns}${t.totalRuns === undefined ? "" : `/${t.totalRuns}`} runs of ${t.taskId}`).join(", ")} · ${f.id}`,
         ),
       );
+      const fix = options.fixes?.find((r) => r.findingId === f.id);
+      if (fix !== undefined) {
+        lines.push(
+          paint(color, fix.status === "proposed" ? "green" : "dim", `     ${fixLine(fix)}`),
+        );
+      }
     });
     if (analysis.findings.some((f) => f.category === "task_defect")) {
       lines.push(

@@ -48,6 +48,7 @@ describe.skipIf(!LIVE)("runCheckSession against Open-Meteo, OpenRouter and Docke
       repeats: 2,
       judge: false,
       analyze: true,
+      fix: true,
       count: 1,
       maxPages: 4,
       labels: { [`${DOCKER_LABEL_PREFIX}.test`]: "check-live" },

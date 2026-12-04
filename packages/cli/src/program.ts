@@ -4,6 +4,7 @@ import { registerAnalyze } from "./commands/analyze.js";
 import { registerCalibrate, registerLabel } from "./commands/calibration.js";
 import { registerCheck } from "./commands/check.js";
 import { registerDoctor } from "./commands/doctor.js";
+import { registerFix } from "./commands/fix.js";
 import { registerGenerate } from "./commands/generate.js";
 import { registerReview } from "./commands/review.js";
 import { registerRun } from "./commands/run.js";
@@ -54,6 +55,7 @@ export function createProgram(ctx: CliContext): Command {
   registerGenerate(program, ctx);
   registerCheck(program, ctx);
   registerAnalyze(program, ctx);
+  registerFix(program, ctx);
   registerReview(program, ctx);
   registerLabel(program, ctx);
   registerCalibrate(program, ctx);

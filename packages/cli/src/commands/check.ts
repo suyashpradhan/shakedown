@@ -8,9 +8,11 @@ import {
   DEFAULT_CHECK_BUDGET_USD,
   DEFAULT_CHECK_REPEATS,
   DEFAULT_CLASSIFIER_MODEL,
+  DEFAULT_FIXER_MODEL,
   DEFAULT_GENERATOR_MODEL,
   DEFAULT_MAX_PAGES,
   DEFAULT_TASK_COUNT,
+  type FixRecord,
   MAX_CONCURRENCY,
   MAX_MAX_PAGES,
   MAX_TASK_COUNT,
@@ -22,13 +24,14 @@ import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
 import { formatAnalysis, printAnalysisEvent } from "./analyze.js";
+import { printFixEvent } from "./fix.js";
 import { dollars, integer, printGenerationEvent } from "./generate.js";
 import { displayPath, printRunEvent, rate } from "./run.js";
 
 // `shakedown check <url>` (ADR 0034): docs URL in, verdicts out. Writes tasks
 // from the docs into the check's own folder, runs agents on them, sums up pass
-// rates and docs pages read, and analyses the failures into findings
-// (ADR 0040). Fixes come later in Phase 3.
+// rates and docs pages read, analyses the failures into findings (ADR 0040)
+// and proposes fixes for the top ones (ADR 0041). Fixes aren't verified yet.
 
 interface CheckOptions {
   config?: string;
@@ -38,8 +41,10 @@ interface CheckOptions {
   budget?: string;
   judge?: boolean;
   analyze?: boolean;
+  fix?: boolean;
   generatorModel?: string;
   classifierModel?: string;
+  fixerModel?: string;
   maxPages?: string;
   concurrency?: string;
   minPassRate?: string;
@@ -51,7 +56,7 @@ export function registerCheck(program: Command, ctx: CliContext): void {
   program
     .command("check")
     .description(
-      "write tasks from a docs site, run agents on them, and report how they did and why they failed (no fixes yet)",
+      "write tasks from a docs site, run agents on them, report how they did and why they failed, and propose fixes (not verified yet)",
     )
     .argument("<url>", "the docs site's root, e.g. https://resend.com/docs")
     .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
@@ -76,6 +81,7 @@ export function registerCheck(program: Command, ctx: CliContext): void {
     .option("--judge", "judge passing runs (default: on if the config has a judge section)")
     .option("--no-judge", "don't judge, even if the config turns the judge on")
     .option("--no-analyze", "don't classify failures into findings at the end")
+    .option("--no-fix", "don't propose fixes for the top findings")
     .option(
       "--generator-model <id>",
       "OpenRouter model that writes the tasks",
@@ -86,6 +92,7 @@ export function registerCheck(program: Command, ctx: CliContext): void {
       "OpenRouter model that classifies failures",
       DEFAULT_CLASSIFIER_MODEL,
     )
+    .option("--fixer-model <id>", "OpenRouter model that writes fixes", DEFAULT_FIXER_MODEL)
     .option(
       "--max-pages <n>",
       `docs pages to read, 1 to ${MAX_MAX_PAGES}`,
@@ -149,8 +156,10 @@ export function registerCheck(program: Command, ctx: CliContext): void {
           repeats,
           judge,
           analyze: options.analyze !== false,
+          fix: options.fix !== false,
           generatorModel: options.generatorModel ?? DEFAULT_GENERATOR_MODEL,
           classifierModel: options.classifierModel ?? DEFAULT_CLASSIFIER_MODEL,
+          fixerModel: options.fixerModel ?? DEFAULT_FIXER_MODEL,
           count,
           maxPages,
           concurrency,
@@ -166,8 +175,12 @@ export function registerCheck(program: Command, ctx: CliContext): void {
             path: outcome.analysis.path,
             color,
             limit: 3,
+            ...(outcome.fixes === undefined ? {} : { fixes: outcome.fixes.records }),
           }),
         );
+      }
+      if (outcome.fixes !== undefined) {
+        io.stdout(formatCheckFixes(outcome.fixes.records, outcome.fixes.path, color));
       }
       ctx.exitCode = checkExitCode(outcome.check, minPassRate);
     });
@@ -192,7 +205,12 @@ function printCheckEvent(event: CheckSessionEvent, ctx: CliContext, color: boole
   if (event.type === "generation") printGenerationEvent(event.event, ctx, color);
   else if (event.type === "run") printRunEvent(event.event, ctx, color);
   else if (event.type === "analysis") printAnalysisEvent(event.event, ctx, color);
-  else if (event.type === "analyzing") {
+  else if (event.type === "fix") printFixEvent(event.event, ctx);
+  else if (event.type === "fixing") {
+    ctx.io.stderr(
+      `\nWriting fixes for the top findings · fixer up to $${event.fixUsd.toFixed(2)}\n`,
+    );
+  } else if (event.type === "analyzing") {
     ctx.io.stderr(`\nAnalyzing failures · classifier up to $${event.analysisUsd.toFixed(2)}\n`);
   } else {
     const judge = event.judgeUsd > 0 ? ` · judge up to $${event.judgeUsd.toFixed(2)}` : "";
@@ -262,7 +280,8 @@ export function formatCheckSummary(check: CheckSession, dir: string, color: bool
     `Cost $${c.total.toFixed(4)} of $${check.budgetUsd} · tasks $${c.generation.toFixed(4)} · ` +
       `agents $${c.agents.toFixed(4)}` +
       (check.judge ? ` · judge $${c.judge.toFixed(4)}` : "") +
-      (c.analysis === undefined ? "" : ` · analysis $${c.analysis.toFixed(4)}`),
+      (c.analysis === undefined ? "" : ` · analysis $${c.analysis.toFixed(4)}`) +
+      (c.fixes === undefined ? "" : ` · fixes $${c.fixes.toFixed(4)}`),
   );
   if (check.tasksAccepted > 0) {
     lines.push(
@@ -279,6 +298,21 @@ export function formatCheckSummary(check: CheckSession, dir: string, color: bool
     );
   }
   return `${lines.join("\n")}\n`;
+}
+
+/** How many fixes were proposed, and where they are. */
+export function formatCheckFixes(
+  records: readonly FixRecord[],
+  path: string,
+  color: boolean,
+): string {
+  const proposed = records.filter((r) => r.status === "proposed").length;
+  const where = `Fixes: ${displayPath(path, process.cwd())}`;
+  return (
+    `${proposed} ${proposed === 1 ? "fix" : "fixes"} proposed, not verified yet. ` +
+    "See each in full with shakedown fix (cached, so free).\n" +
+    `${color ? styleText("dim", where, { validateStream: false }) : where}\n`
+  );
 }
 
 /**
