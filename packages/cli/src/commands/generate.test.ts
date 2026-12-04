@@ -57,7 +57,7 @@ describe("formatGenerationSummary", () => {
         "  ✗ task-1 (its solution didn't pass)",
         "  ✗ Task 2 (broke a task rule)",
         "Record: .shakedown/generated/x/generation.json",
-        "Read the tasks before trusting a score, then: shakedown run",
+        "Read the tasks before trusting a score: shakedown review, then shakedown run",
         "",
       ].join("\n"),
     );

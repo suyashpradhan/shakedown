@@ -205,7 +205,7 @@ export function formatGenerationSummary(
   }
   lines.push(paint("dim", `Record: ${displayPath(recordPath, cwd)}`));
   if (accepted.length > 0) {
-    lines.push("Read the tasks before trusting a score, then: shakedown run");
+    lines.push("Read the tasks before trusting a score: shakedown review, then shakedown run");
   }
   return `${lines.join("\n")}\n`;
 }

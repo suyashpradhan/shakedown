@@ -104,6 +104,17 @@ export {
   taskYaml,
   writeTaskFolder,
 } from "./generate/prove.js";
+export {
+  describeTask,
+  findGeneration,
+  REVIEW_FILE,
+  type ReviewIo,
+  type ReviewOutcome,
+  readGeneration,
+  readReview,
+  reviewTasks,
+  solutionFor,
+} from "./generate/review.js";
 export type { SolutionFile, ValidTask } from "./generate/validate.js";
 export {
   buildEvidence,

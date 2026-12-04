@@ -72,3 +72,24 @@ export const GenerationSchema = z.strictObject({
   tasks: z.array(GenerationTaskSchema),
 });
 export type Generation = z.infer<typeof GenerationSchema>;
+
+/** A person's decision on one generated task (`shakedown review`, ADR 0035). */
+export const TaskReviewSchema = z.strictObject({
+  taskId: SlugSchema,
+  /** `delete` removed the task's folder. */
+  decision: z.enum(["keep", "delete"]),
+  note: z.string().optional(),
+  reviewedAt: TimestampSchema,
+});
+export type TaskReview = z.infer<typeof TaskReviewSchema>;
+
+/** `review.json`, beside `generation.json`: what a person decided about each accepted task. */
+export const GenerationReviewSchema = z.strictObject({
+  schemaVersion: SchemaVersionField,
+  reviews: z
+    .array(TaskReviewSchema)
+    .refine((reviews) => new Set(reviews.map((r) => r.taskId)).size === reviews.length, {
+      message: "each task may be reviewed only once",
+    }),
+});
+export type GenerationReview = z.infer<typeof GenerationReviewSchema>;
