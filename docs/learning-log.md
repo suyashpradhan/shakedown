@@ -3441,7 +3441,7 @@ Guards broken on purpose (all 19 caught):
 
 | Failure | Symptom | Fix |
 |---|---|---|
-| The model path on a real finding is untested | The only real check has no docs findings | Run `fixer.live.test.ts`, then a check on EyeWall, and read the diffs |
+| The model path on a real finding is untested | The only real check has no docs findings | `fixer.live.test.ts` passed on 2026-12-04 ($0.0128 for two fixes, both accepted first time; ADR 0041). A real finding still needs a check on EyeWall, then reading the diffs |
 | Quotes copied with small differences (whitespace, smart quotes) | Fixes `rejected` with "the quote isn't on the page" | Count how often in real runs; normalise whitespace in matching if it's common |
 | A fix states a fact the evidence doesn't show | Looks plausible in review; the experiment shows no lift, or agents now fail differently | Experiments are the check; a reviewer reads the rationale's sources |
 | Lift measured on the tasks the fixer saw | Optimistic numbers | Held-out tasks in experiments (3.8 decision) |
