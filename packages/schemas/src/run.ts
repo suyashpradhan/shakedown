@@ -7,6 +7,7 @@ import {
   SlugSchema,
   TimestampSchema,
 } from "./common.js";
+import { JudgeResultSchema } from "./judge.js";
 
 /** Why the agent stopped. */
 export const ExitReasonSchema = z.enum([
@@ -45,8 +46,8 @@ export type RunMeta = z.infer<typeof RunMetaSchema>;
 /**
  * `verdict.json`: the outcome of a run.
  *
- * - `pass`: the agent completed and every check passed.
- * - `fail`: at least one check failed.
+ * - `pass`: the agent completed, every check passed, and the judge (if on) found nothing unmet.
+ * - `fail`: at least one check failed, or the judge found a rubric criterion not met.
  * - `incomplete`: the agent ran out of time or steps before finishing.
  * - `error`: Shakedown's own infrastructure failed; the run says nothing about the docs.
  */
@@ -57,6 +58,8 @@ export const VerdictSchema = z.object({
   /** Short human-readable reasons, most important first. */
   reasons: z.array(z.string()),
   checks: z.array(CheckResultSchema),
+  /** Present when the judge was on and the checks passed (ADR 0032). */
+  judge: JudgeResultSchema.optional(),
 });
 export type Verdict = z.infer<typeof VerdictSchema>;
 export type VerdictStatus = Verdict["status"];

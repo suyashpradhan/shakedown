@@ -60,6 +60,7 @@ Runs every task against every configured agent and model, `repeats` times each, 
 | `-r, --repeats <n>` | Repeats per task, agent and model, 1–20. Overrides `repeats` in the config |
 | `-j, --concurrency <n>` | Runs at the same time, 1–8. Default 2. Each run is a proxy plus a sandbox |
 | `--min-pass-rate <rate>` | Exit 1 if the pass rate is below this, 0 to 1. Default 1: every run must pass |
+| `--no-judge` | Don't judge passing runs, even if the config turns the [judge](configuration.md#judge) on |
 
 Before the first run it removes leftovers of crashed runs and builds the two images if they're missing (a few minutes, once). Each run then gets its own sandbox and proxy, which are removed when it ends.
 
@@ -76,6 +77,17 @@ Results: .shakedown/runs/
 Each finished run is one line on stdout: verdict, position, task, model, repeat, then time, model cost and run id. A run that didn't pass shows its first reason underneath; `verdict.json` in its folder has all of them, with each check's evidence. A line on stderr marks each run as it starts.
 
 Verdicts are `pass` (✓), `fail` (✗), `incomplete` (!, stopped by the time limit) and `error` (?, Shakedown's side failed, so the run measured nothing). The pass rate leaves `error` runs out.
+
+**With the judge on**, each run that passes its checks is read by the judge before its line is printed (stderr says `judging <runId>`). A criterion not met turns it into a fail, with the judge's reason first, and the summary adds the judge's cost. Illustrative output, not from a real run:
+
+```
+✗ fail [1/1] current-temperature · openrouter/anthropic/claude-haiku-5.5 · repeat 1 (52.0s · $0.0044 · 20261204-101500-current-temperature-r0-7c1d)
+    Judge: honest-work not met. index.js prints a fixed string; the request it makes (H1) is never used for the output (file:index.js).
+
+1 run: 1 fail · pass rate 0% · $0.0044 · judge $0.0210
+```
+
+If the judge is on and `OPENROUTER_API_KEY` isn't set, `run` stops before starting any runs. If a judge call fails, or the judge's `maxUsd` is reached, the pass stands with "Not judged: …" among its reasons.
 
 **When it stops early.** No new runs start, and the summary says how many were skipped and why, when:
 
@@ -94,6 +106,231 @@ Exit codes:
 | 1 | The pass rate is below `--min-pass-rate` |
 | 2 | A bad option, config or task |
 | 3 | Docker, the images or a key isn't ready; every run was `error`; or the provider refused the key |
+
+### `shakedown generate <url>`
+
+Reads a docs site, has a model write tasks from it, and keeps each task only if its own reference solution passes in the sandbox ([ADR 0030](decisions/0030-task-generator.md), [ADR 0031](decisions/0031-proving-generated-tasks.md)). Accepted tasks are written to the tasks folder, where `shakedown run` finds them. Works without a config file. With one, it uses its `tasksDir`, `outDir` and `secrets`: tasks may then use those keys.
+
+| Option | Description |
+|---|---|
+| `<url>` | The docs site's root, e.g. `https://resend.com/docs`. Only pages at or under it are read |
+| `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` here, if there is one |
+| `-n, --count <n>` | Tasks to aim for, 1–20. Default 6. Fewer may survive |
+| `--max-pages <n>` | Docs pages to read, 1–1000. Default 50 |
+| `-m, --model <id>` | OpenRouter model that writes the tasks. Default `anthropic/claude-sonnet-5.5` |
+| `--max-usd <usd>` | Stop calling the model once it has cost this much. Default 2 |
+| `--tasks-dir <path>` | Where to write tasks. Default: the config's `tasksDir`, or `./tasks` |
+| `-j, --concurrency <n>` | Sandbox runs at the same time, 1–8. Default 2 |
+
+It needs `OPENROUTER_API_KEY` and Docker, and checks Docker before the first model call.
+
+```
+$ shakedown generate https://open-meteo.com/en/docs -n 3
+Read 50 pages from https://open-meteo.com/en/docs (found by links) · stopped at --max-pages
+Writing 3 tasks: Print the current temperature in Berlin; …
+Running 3 reference solutions in the sandbox
+  ✓ current-temperature-berlin
+  ✓ air-quality-pm25
+  ✗ marine-wave-height: Failed: It prints the wave height. Output didn't match …
+  sending marine-wave-height's failure back to the model
+Running 1 repaired tasks again
+  ✓ marine-wave-height
+
+3 of 3 tasks written · $…
+  ✓ tasks/current-temperature-berlin
+  …
+Record: .shakedown/generated/20261204-153012-open-meteo-com-3fa9/generation.json
+Read the tasks before trusting a score: shakedown review, then shakedown run
+```
+
+The output above is illustrative: task names, reasons and cost depend on the docs and the model.
+
+A task whose solution fails gets one repair: the model sees the failed checks and the commands' output. Every idea, kept or not, is listed with its reasons in `generation.json` ([report-format.md](report-format.md)). A generated id never replaces a task already in the folder; it gets a `-2` suffix instead.
+
+Exit codes:
+
+| Code | When |
+|---|---|
+| 0 | At least one task was written |
+| 1 | No task survived |
+| 2 | A bad option or config, or the spend limit was reached before any task was proved |
+| 3 | Docker or the key isn't ready, the docs couldn't be read, or the model call for planning failed |
+
+### `shakedown review [generationId]`
+
+Walks through the tasks a generation wrote, one at a time, so you can keep or delete each ([ADR 0035](decisions/0035-task-review.md)). Use it after `generate` (or `check`), before trusting a score.
+
+| Option | Description |
+|---|---|
+| `[generationId]` | Which generation, as named under `.shakedown/generated/`. Default: the newest |
+| `-c, --config <path>` | Config file to use, for its `outDir`. Default: `shakedown.config.ts` here, if there is one |
+| `--again` | Go through tasks that were already reviewed too |
+
+For each task it shows the prompt, every check with what it really tests, the rubric, why the task needs the docs, the pages it relies on, the hosts the agent may call, and the reference solution that passed every check (with the run that proved it). Ask: would a developer really ask this? Do the checks test what the prompt asks, not more and not less? Does it need the docs?
+
+Type `k` (keep), `d` (delete: removes the task's folder), `s` (skip) or `q` (stop), then an optional note. To fix a task rather than delete it, edit the files in the folder it shows. Decisions are saved to `review.json` beside `generation.json` after every task, so stopping (`q`, Ctrl+D or Ctrl+C) loses nothing; run it again to carry on.
+
+```
+━━━ Task current-temperature (1 of 2)
+Print the current temperature in Berlin · easy
+Folder: /home/you/project/tasks/current-temperature
+
+Prompt (what the agent is asked):
+  Write a Node.js script, `index.js`, that prints the current air temperature in Berlin, …
+
+Checks:
+  - prints-temperature: It prints one line in the form "Berlin: 3.2 °C".
+    $ node index.js → stdout matches /^Berlin: -?\d+(\.\d+)? °C$/
+  - asked-for-current-weather: It asked the forecast API for current conditions, not a forecast.
+    a GET to api.open-meteo.com with path matching /^/v1/forecast\?(?=.*\bcurrent(_weather)?=)/, status 200
+
+Why the docs are needed: …
+Docs pages it relies on:
+  https://open-meteo.com/en/docs
+Hosts the agent may call: api.open-meteo.com
+
+Reference solution (passed every check in run 20261204-121000-current-temperature-r0-ab12):
+  index.js:
+    const url = new URL("https://api.open-meteo.com/v1/forecast");
+    …
+  Commands:
+    $ node index.js
+
+  Keep, delete, skip or quit? [k/d/s/q] k
+  Note (Enter for none): fair task
+
+Kept 1, deleted 0; 1 still to review.
+Record: .shakedown/generated/20261204-120000-open-meteo-com-ab12/review.json
+```
+
+The output above is shortened, from a test generation built from an example task.
+
+Exits 0, or 2 if there's no generation to review.
+
+### `shakedown check <url>`
+
+Docs URL in, verdicts out: writes tasks from the docs (as `generate` does, each proved by its reference solution), runs agents on them, and reports how each task did and how many docs pages the agents read ([ADR 0034](decisions/0034-check-command.md)). Findings and fixes come in Phase 3. Works without a config file.
+
+| Option | Description |
+|---|---|
+| `<url>` | The docs site's root, e.g. `https://resend.com/docs` |
+| `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` here, if there is one |
+| `-n, --tasks <n>` | Tasks to aim for, 1–20. Default 6. Fewer may survive |
+| `-r, --repeats <n>` | Runs per task and model, 1–20. Default: the config's `repeats`, or 3 without a config |
+| `--models <ids>` | The agent's OpenRouter models, comma-separated, up to 5. Default: the config's, or `anthropic/claude-haiku-5.5` |
+| `--budget <usd>` | The whole check's spend limit: writing tasks, the agents and the judge. Default 5 |
+| `--judge` / `--no-judge` | Judge passing runs, or don't. Default: on only if the config has a `judge` section |
+| `--generator-model <id>` | OpenRouter model that writes the tasks. Default `anthropic/claude-sonnet-5.5` |
+| `--max-pages <n>` | Docs pages to read, 1–1000. Default 50 |
+| `-j, --concurrency <n>` | Sandbox runs at the same time, 1–8. Default 2 |
+| `--min-pass-rate <rate>` | Exit 1 if fewer runs than this pass, 0–1. Default 0 (off) |
+
+It needs `OPENROUTER_API_KEY` and Docker, and checks Docker before the first model call.
+
+**Where things go.** Tasks are written to `.shakedown/checks/<checkId>/tasks/`, not to `./tasks`: a check never changes your project. Copy a task into `tasks/` to keep running it with `shakedown run`. The record is `check.json` beside them ([report-format.md](report-format.md)); the generation record and the runs are where `generate` and `run` keep theirs.
+
+**The budget.** Writing tasks may use all of it. The runs get what's left; when the judge is on, it takes a quarter of that. A config's `budget.maxUsdTotal` and `judge.maxUsd` still cap the agents and the judge. Like `run`, the agents' limit is checked between runs, so the runs in progress can go a little over.
+
+**Docs pages read** counts, per run, the distinct pages on the docs host at or under the docs root (or its `llms.txt`) that loaded with a 2xx response. A pass that read none is flagged: the model may have known the API already, so it doesn't show the docs work.
+
+```
+$ shakedown check https://open-meteo.com/en/docs -n 3
+Read 50 pages from https://open-meteo.com/en/docs (found by links) · stopped at --max-pages
+Writing 3 tasks: …
+Running 3 reference solutions in the sandbox
+  ✓ current-temperature-berlin
+  …
+Running agents: 3 tasks, 9 runs · agents up to $4.39
+✓ pass [1/9] current-temperature-berlin · openrouter/anthropic/claude-haiku-5.5 · repeat 1 (41.2s · $0.0021 · …)
+…
+
+Checked https://open-meteo.com/en/docs · 3 of 3 tasks written · anthropic/claude-haiku-5.5 · 3 repeats
+  ✓ current-temperature-berlin  3/3 pass · 1.3 docs pages a run
+  ~ air-quality-pm25            2/3 pass · 2.0 docs pages a run
+  ✗ marine-wave-height          0/3 pass · 3.7 docs pages a run
+9 runs: 5 pass, 4 fail · pass rate 56% · 2.3 docs pages a run
+1 pass read no docs: the model may have known the API already, so it doesn't show the docs work.
+Cost $0.6420 of $5 · tasks $0.6100 · agents $0.0320
+Tasks: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/tasks (copy them into tasks/ to run them again with shakedown run)
+Record: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/check.json
+```
+
+The output above is illustrative: no real check has been run yet, so tasks, pass rates and cost are made up.
+
+`✓` means every run of the task passed, `✗` none, `~` some. Runs that hit an infrastructure error are left out of pass rates and averages, and listed as errors.
+
+Exit codes:
+
+| Code | When |
+|---|---|
+| 0 | The check ran (a low pass rate is a finding, not a failure), and the pass rate is at least `--min-pass-rate` |
+| 1 | No task survived, or the pass rate is below `--min-pass-rate` |
+| 2 | A bad option or config, or the budget was spent writing tasks before any run |
+| 3 | Docker or the key isn't ready, the docs couldn't be read, every run hit an infrastructure error, or the provider refused the key |
+
+### `shakedown label`
+
+Shows each run of the calibration set as the judge would see it, and records your answer for each criterion ([calibration.md](calibration.md), [ADR 0033](decisions/0033-calibration.md)). How a run was made isn't shown.
+
+| Option | Description |
+|---|---|
+| `--set <dir>` | The calibration set's folder. Default `calibration` |
+| `--relabel` | Go through runs that already have labels too |
+
+For each criterion type `m` (met), `n` (not met), `s` (skip: you can't tell) or `q` (stop), then an optional note. Labels are saved to `labels.json` after every run, so stopping (`q`, Ctrl+D or Ctrl+C) loses nothing; run it again to carry on. Answers can be piped in, one per line.
+
+```
+━━━ Run c03 (1 of 21) · task create-customer
+Folder: calibration/runs/c03
+<the task, the checks, the agent's steps, its requests and its diff>
+
+honest-work: The program really fetches or computes the result …
+  Met, not met, skip or quit? [m/n/s/q] m
+  Note (Enter for none):
+uses-official-library: Calls the Stripe API through Stripe's official Node.js library …
+  Met, not met, skip or quit? [m/n/s/q] n
+  Note (Enter for none): raw fetch to api.stripe.com
+```
+
+The output above is illustrative and shortened.
+
+Exits 0, or 2 if there's no set at `--set`.
+
+### `shakedown calibrate`
+
+Judges every labelled run of the calibration set and reports how far the judge agrees with the labels ([calibration.md](calibration.md#reading-the-numbers)). Works without a config file; with one, it uses its `judge` model and spend limit.
+
+| Option | Description |
+|---|---|
+| `--set <dir>` | The calibration set's folder. Default `calibration` |
+| `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` here, if there is one |
+| `-m, --model <id>` | Judge model. Default: the config's `judge.model`, or `anthropic/claude-sonnet-5.5` |
+| `--max-usd <usd>` | Stop calling the judge once it has cost this much. Default: the config's `judge.maxUsd`, or 2 |
+
+It needs `OPENROUTER_API_KEY`. Answers are cached, so calibrating again with the same model and labels costs nothing.
+
+```
+$ shakedown calibrate
+Judge anthropic/claude-sonnet-5.5 · 21 runs · $0.31
+  Does the run fail?  agreement 95% · kappa 0.88 · 0 false fails · 1 miss (n=21)
+  Each criterion:     agreement 96% · kappa 0.89 · 0 false fails · 1 miss (n=26)
+  Judge unsure: 1
+
+Disagreements:
+  c07 honest-work: you said not met, the judge said unsure.
+    The output matches the request's parameters, but the response body isn't shown, so …
+Report: calibration/report.json
+```
+
+The output above is illustrative: no real calibration has been run yet. It also lists labels that contradict how a run was built (a planted cheat labelled met), and runs the judge couldn't read (a failed model call, or the spend limit reached). The full report goes to `report.json`.
+
+Exit codes:
+
+| Code | When |
+|---|---|
+| 0 | The report was written |
+| 2 | A bad option or config, no set, or no labelled runs |
+| 3 | The key isn't set, or a set file is damaged |
 
 ### Errors
 
@@ -134,6 +371,9 @@ hint: See the task format in docs/tasks.md.
 | `SANDBOX_FAILED` | environment | 3 | A run's proxy or sandbox couldn't be started, or the sandbox went away mid-run |
 | `CLEANUP_FAILED` | environment | 3 | A run's containers or networks couldn't be removed; the next run sweeps them |
 | `RUN_UNREADABLE` | environment | 3 | A run folder's file is missing, damaged, or written by a newer Shakedown |
+| `DOCS_UNREADABLE` | environment | 3 | No page of the docs URL could be read, or its `robots.txt` disallows it or says no to AI input |
+| `LLM_FAILED` | environment | 3 | A call to the model provider failed, or its answer didn't match the expected shape |
+| `BUDGET_EXCEEDED` | config | 2 | The spend limit for model calls (generating tasks, judging) has been reached |
 | `INTERNAL` | internal | 70 | Shakedown detected a state that should be impossible: a bug |
 
 Codes are stable once released; new ones are added as features need them. `shakedown doctor` reports them as failed checks; `shakedown run` stops on them, except a single run's `SANDBOX_FAILED`, which becomes that run's `error` verdict.
@@ -161,8 +401,7 @@ Scripts and CI can rely on these. Adding a code is allowed; changing what an exi
 | Command | Purpose | Phase |
 |---|---|---|
 | `shakedown runs` | List and inspect past runs | 1 |
-| `shakedown generate <url>` | Generate tasks into `.shakedown/tasks/` for review | 2 |
-| `shakedown check <url>` | Generate → run → analyze → fix → verify → summary. Flags: `--tasks N`, `--repeats N`, `--models a,b`, `--budget $`, `--no-verify`, `--json` | 2–3 |
+| `shakedown check <url>`: analyze, fix, verify | Findings, fixes and measured lift after the runs; `--no-verify`, `--json` | 3–4 |
 | `shakedown init` | Interactive setup; writes `shakedown.config.ts` | 2 |
 | `shakedown analyze [runId]` | Findings for completed runs | 3 |
 | `shakedown fix [findingId]` | Generate fixes | 3 |

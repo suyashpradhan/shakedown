@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DOCKER_LABEL_PREFIX } from "@shakedown-dev/runner";
 import { afterAll, describe, expect, it } from "vitest";
+import { EXAMPLE_SOLUTION_COMMANDS } from "./calibration/planted.js";
 import { loadConfig } from "./config.js";
 import { type AgentRunner, runAll } from "./orchestrator.js";
 import { readEnvFile, resolveSecrets } from "./secrets.js";
@@ -22,15 +23,6 @@ const LIVE = process.env.SHAKEDOWN_LIVE_TESTS === "1";
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
 const work = mkdtempSync(join(tmpdir(), "shakedown-examples-"));
 afterAll(() => rmSync(work, { recursive: true, force: true }));
-
-/** What the "agent" runs after copying the solution in: what a real agent would have done. */
-const SOLUTION_COMMANDS: Record<string, string> = {
-  "current-temperature": "node index.js",
-  "hourly-forecast-csv": "node forecast.js",
-  "historical-max-temperature": "node max-temp.js",
-  "create-customer": "npm install --no-fund --no-audit stripe && node create-customer.js",
-  "checkout-session": "npm install --no-fund --no-audit stripe && node checkout.js",
-};
 
 /** An agent that writes a task's reference solution into the workspace and runs it once. */
 function referenceAgent(
@@ -52,7 +44,7 @@ function referenceAgent(
       });
       if (write.exitCode !== 0) throw new Error(`couldn't write ${file}: ${write.stderr}`);
     }
-    const command = SOLUTION_COMMANDS[id];
+    const command = EXAMPLE_SOLUTION_COMMANDS[id];
     if (command === undefined) throw new Error(`no solution command for ${id}`);
     const ran = await sandbox.exec(["sh", "-c", command], { timeoutMs: 180_000 });
     return {

@@ -1,0 +1,270 @@
+import { dirname, join } from "node:path";
+import { styleText } from "node:util";
+import {
+  CHECK_FILE,
+  type CheckSession,
+  type CheckSessionEvent,
+  DEFAULT_AGENT_MODEL,
+  DEFAULT_CHECK_BUDGET_USD,
+  DEFAULT_CHECK_REPEATS,
+  DEFAULT_GENERATOR_MODEL,
+  DEFAULT_MAX_PAGES,
+  DEFAULT_TASK_COUNT,
+  MAX_CONCURRENCY,
+  MAX_MAX_PAGES,
+  MAX_TASK_COUNT,
+  MODEL_PROVIDERS,
+  type Model,
+  ShakedownError,
+} from "@shakedown-dev/core";
+import type { Command } from "commander";
+import type { CliContext } from "../context.js";
+import { ExitCode } from "../exit-codes.js";
+import { dollars, integer, printGenerationEvent } from "./generate.js";
+import { displayPath, printRunEvent, rate } from "./run.js";
+
+// `shakedown check <url>` (ADR 0034): docs URL in, verdicts out. Writes tasks
+// from the docs into the check's own folder, runs agents on them, and sums up
+// pass rates and docs pages read. Findings and fixes come in Phase 3.
+
+interface CheckOptions {
+  config?: string;
+  tasks?: string;
+  repeats?: string;
+  models?: string;
+  budget?: string;
+  judge?: boolean;
+  generatorModel?: string;
+  maxPages?: string;
+  concurrency?: string;
+  minPassRate?: string;
+}
+
+const MAX_MODELS = 5;
+
+export function registerCheck(program: Command, ctx: CliContext): void {
+  program
+    .command("check")
+    .description(
+      "write tasks from a docs site, run agents on them, and report how they did (no fixes yet)",
+    )
+    .argument("<url>", "the docs site's root, e.g. https://resend.com/docs")
+    .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
+    .option(
+      "-n, --tasks <n>",
+      `tasks to aim for, 1 to ${MAX_TASK_COUNT}`,
+      String(DEFAULT_TASK_COUNT),
+    )
+    .option(
+      "-r, --repeats <n>",
+      `runs per task and model (default: the config's repeats, or ${DEFAULT_CHECK_REPEATS})`,
+    )
+    .option(
+      "--models <ids>",
+      `the agent's OpenRouter models, comma-separated (default: the config's, or ${DEFAULT_AGENT_MODEL})`,
+    )
+    .option(
+      "--budget <usd>",
+      "the whole check's spend limit: tasks, agents and judge",
+      String(DEFAULT_CHECK_BUDGET_USD),
+    )
+    .option("--judge", "judge passing runs (default: on if the config has a judge section)")
+    .option("--no-judge", "don't judge, even if the config turns the judge on")
+    .option(
+      "--generator-model <id>",
+      "OpenRouter model that writes the tasks",
+      DEFAULT_GENERATOR_MODEL,
+    )
+    .option(
+      "--max-pages <n>",
+      `docs pages to read, 1 to ${MAX_MAX_PAGES}`,
+      String(DEFAULT_MAX_PAGES),
+    )
+    .option("-j, --concurrency <n>", `sandbox runs at the same time, 1 to ${MAX_CONCURRENCY}`, "2")
+    .option("--min-pass-rate <rate>", "exit 1 if fewer runs than this pass, 0 to 1", "0")
+    .action(async (url: string, options: CheckOptions) => {
+      const { deps, io } = ctx;
+      const color = io.color ?? false;
+      if (!/^https?:\/\//.test(url)) {
+        throw new ShakedownError("INVALID_ARGUMENT", `expected an http(s) URL, not "${url}"`);
+      }
+      const count = integer("--tasks", options.tasks, 1, MAX_TASK_COUNT);
+      const maxPages = integer("--max-pages", options.maxPages, 1, MAX_MAX_PAGES);
+      const concurrency = integer("--concurrency", options.concurrency, 1, MAX_CONCURRENCY);
+      const budgetUsd = dollars("--budget", options.budget ?? String(DEFAULT_CHECK_BUDGET_USD));
+      const minPassRate = rate("--min-pass-rate", options.minPassRate ?? "0");
+      const flagModels = options.models === undefined ? undefined : parseModels(options.models);
+      const flagRepeats =
+        options.repeats === undefined ? undefined : integer("--repeats", options.repeats, 1, 20);
+
+      const loaded = await deps.loadConfigOrDefaults({
+        ...(options.config === undefined ? {} : { configPath: options.config }),
+        defaultModel: { provider: "openrouter", id: DEFAULT_AGENT_MODEL },
+      });
+      const models = flagModels ?? loaded.config.models;
+      // A config's repeats was chosen by someone; the schema's default of 1 wasn't.
+      const repeats =
+        flagRepeats ?? (loaded.fromFile ? loaded.config.repeats : DEFAULT_CHECK_REPEATS);
+      const judge = options.judge ?? loaded.config.judge !== undefined;
+
+      const secrets = deps.resolveSecrets(
+        loaded.config,
+        process.env,
+        deps.readEnvFile(dirname(loaded.path)),
+      );
+      const keyName = MODEL_PROVIDERS.openrouter.keyEnv;
+      const modelKey = secrets.find((s) => s.secret.name === keyName);
+      if (modelKey === undefined) {
+        throw new ShakedownError("MISSING_SECRET", `not set: ${keyName}`, {
+          hint: "check calls models through OpenRouter: to write tasks, for the agents, and for the judge. Add the key to .env or your shell.",
+        });
+      }
+      // Proving tasks and running agents need Docker. Find out before paying for any model calls.
+      await deps.dockerVersion();
+
+      const uninstall = deps.installSignalCleanup({
+        onSignal: () =>
+          io.stderr("\nStopping: removing sandbox containers. Finished runs are saved.\n"),
+      });
+      let outcome: Awaited<ReturnType<typeof deps.runCheckSession>>;
+      try {
+        outcome = await deps.runCheckSession({
+          startUrl: url,
+          loaded,
+          modelKey: modelKey.secret,
+          secrets,
+          budgetUsd,
+          models,
+          repeats,
+          judge,
+          generatorModel: options.generatorModel ?? DEFAULT_GENERATOR_MODEL,
+          count,
+          maxPages,
+          concurrency,
+          onEvent: (event) => printCheckEvent(event, ctx, color),
+        });
+      } finally {
+        uninstall();
+      }
+      io.stdout(formatCheckSummary(outcome.check, outcome.dir, color));
+      ctx.exitCode = checkExitCode(outcome.check, minPassRate);
+    });
+}
+
+/** `a,b` → OpenRouter models. */
+export function parseModels(value: string): Model[] {
+  const ids = value
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => id !== "");
+  if (ids.length === 0 || ids.length > MAX_MODELS || new Set(ids).size !== ids.length) {
+    throw new ShakedownError(
+      "INVALID_ARGUMENT",
+      `--models must list 1 to ${MAX_MODELS} different OpenRouter model ids, comma-separated, not "${value}"`,
+    );
+  }
+  return ids.map((id) => ({ provider: "openrouter", id }));
+}
+
+function printCheckEvent(event: CheckSessionEvent, ctx: CliContext, color: boolean): void {
+  if (event.type === "generation") printGenerationEvent(event.event, ctx, color);
+  else if (event.type === "run") printRunEvent(event.event, ctx, color);
+  else {
+    const judge = event.judgeUsd > 0 ? ` · judge up to $${event.judgeUsd.toFixed(2)}` : "";
+    ctx.io.stderr(
+      `\nRunning agents: ${event.tasks} ${event.tasks === 1 ? "task" : "tasks"}, ` +
+        `${event.runs} ${event.runs === 1 ? "run" : "runs"} · agents up to $${event.agentsUsd.toFixed(2)}${judge}\n`,
+    );
+  }
+}
+
+const percent = (x: number | null) => (x === null ? "n/a" : `${Math.round(x * 100)}%`);
+const pages = (x: number | null) =>
+  x === null ? "n/a" : `${x.toFixed(1)} docs ${x === 1 ? "page" : "pages"} a run`;
+
+export function formatCheckSummary(check: CheckSession, dir: string, color: boolean): string {
+  const paint = (style: Parameters<typeof styleText>[0], text: string) =>
+    color ? styleText(style, text, { validateStream: false }) : text;
+  const cwd = process.cwd();
+  const models = check.models.map((m) => m.id).join(", ");
+  const lines = [
+    "",
+    `Checked ${check.startUrl} · ${check.tasksAccepted} of ${check.tasksRequested} tasks written · ` +
+      `${models} · ${check.repeats} ${check.repeats === 1 ? "repeat" : "repeats"}` +
+      (check.judge ? " · judged" : ""),
+  ];
+  const width = Math.max(0, ...check.tasks.map((t) => t.taskId.length));
+  for (const task of check.tasks) {
+    const counted = task.runs - task.error;
+    const mark =
+      counted === 0
+        ? paint("magenta", "?")
+        : task.pass === counted
+          ? paint("green", "✓")
+          : task.pass === 0
+            ? paint("red", "✗")
+            : paint("yellow", "~");
+    const errors = task.error > 0 ? paint("magenta", ` · ${task.error} error`) : "";
+    lines.push(
+      `  ${mark} ${task.taskId.padEnd(width)}  ${task.pass}/${counted} pass · ${pages(task.docsPagesRead)}${errors}`,
+    );
+  }
+  if (check.runs.length > 0) {
+    const count = (status: string) => check.runs.filter((r) => r.status === status).length;
+    const parts = (["pass", "fail", "incomplete", "error"] as const)
+      .map((s) => [s, count(s)] as const)
+      .filter(([, n]) => n > 0)
+      .map(([s, n]) => `${n} ${s}`);
+    lines.push(
+      `${check.runs.length} ${check.runs.length === 1 ? "run" : "runs"}: ${parts.join(", ")} · ` +
+        `pass rate ${percent(check.passRate)} · ${pages(check.docsPagesRead)}`,
+    );
+  }
+  if (check.passedWithoutDocs > 0) {
+    lines.push(
+      paint(
+        "yellow",
+        `${check.passedWithoutDocs} ${check.passedWithoutDocs === 1 ? "pass" : "passes"} read no docs: ` +
+          `the model may have known the API already, so ${check.passedWithoutDocs === 1 ? "it doesn't" : "they don't"} show the docs work.`,
+      ),
+    );
+  }
+  if (check.skippedRuns > 0) {
+    lines.push(paint("yellow", `${check.skippedRuns} not run: ${check.stopReason ?? "stopped"}`));
+  }
+  const c = check.costUsd;
+  lines.push(
+    `Cost $${c.total.toFixed(4)} of $${check.budgetUsd} · tasks $${c.generation.toFixed(4)} · ` +
+      `agents $${c.agents.toFixed(4)}` +
+      (check.judge ? ` · judge $${c.judge.toFixed(4)}` : ""),
+  );
+  if (check.tasksAccepted > 0) {
+    lines.push(
+      paint(
+        "dim",
+        `Tasks: ${displayPath(join(dir, "tasks"), cwd)} (copy them into tasks/ to run them again with shakedown run)`,
+      ),
+    );
+  }
+  lines.push(paint("dim", `Record: ${displayPath(join(dir, CHECK_FILE), cwd)}`));
+  if (check.tasksAccepted === 0) {
+    lines.push(
+      "No task survived, so nothing was run. The generation record says why for each idea.",
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * - 1 when no task survived, or the pass rate is below `--min-pass-rate`;
+ * - 2 when the budget was spent writing tasks, before any run;
+ * - 3 when every run hit an infrastructure error, or the provider refused the key;
+ * - 0 otherwise. A low pass rate is check's finding, not a failure, unless asked.
+ */
+export function checkExitCode(check: CheckSession, minPassRate: number): ExitCode {
+  if (check.tasksAccepted === 0) return ExitCode.TasksFailed;
+  if (check.runs.length === 0) return ExitCode.UsageOrConfigError;
+  const refused = check.stopReason?.startsWith("the model provider refused") ?? false;
+  if (check.passRate === null || refused) return ExitCode.EnvironmentError;
+  return check.passRate < minPassRate ? ExitCode.TasksFailed : ExitCode.Success;
+}

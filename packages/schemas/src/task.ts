@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CheckSpecSchema } from "./check.js";
 import { HostnameSchema, SlugSchema } from "./common.js";
+import { RubricCriterionSchema } from "./judge.js";
 
 /**
  * What is under test. Written by people (in config and task files), so unknown
@@ -41,12 +42,28 @@ export const TaskManifestSchema = z.strictObject({
    * host is allowed automatically; everything else is blocked by the proxy.
    */
   hosts: z.array(HostnameSchema).default([]),
+  /**
+   * Docs pages a developer would need to read to do the task. Generated tasks
+   * list the pages they were written from; Phase 3 checks whether agents read them.
+   */
+  docsPages: z.array(z.httpUrl()).default([]),
   /** How success is decided. At least one: a task with no checks verifies nothing. */
   checks: z
     .array(CheckSpecSchema)
     .min(1)
     .refine((checks) => new Set(checks.map((c) => c.id)).size === checks.length, {
       message: "each check id may appear only once",
+    }),
+  /**
+   * What a reviewer must judge that checks can't. Read by the judge, when it's
+   * on, for runs that passed every check (ADR 0032).
+   */
+  rubric: z
+    .array(RubricCriterionSchema)
+    .max(10)
+    .default([])
+    .refine((rubric) => new Set(rubric.map((c) => c.id)).size === rubric.length, {
+      message: "each rubric id may appear only once",
     }),
 });
 /** A parsed `task.yaml` (defaults applied). */

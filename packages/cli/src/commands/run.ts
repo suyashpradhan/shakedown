@@ -1,8 +1,12 @@
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { styleText } from "node:util";
 import {
+  createJudge,
   type FinishedRun,
+  LlmGateway,
   MAX_CONCURRENCY,
+  MODEL_PROVIDERS,
+  type ResolvedSecret,
   type RunAllResult,
   type RunEvent,
   ShakedownError,
@@ -18,6 +22,7 @@ interface RunOptions {
   repeats?: string;
   concurrency?: string;
   minPassRate?: string;
+  judge?: boolean;
 }
 
 export function registerRun(program: Command, ctx: CliContext): void {
@@ -29,6 +34,7 @@ export function registerRun(program: Command, ctx: CliContext): void {
     .option("-r, --repeats <n>", "repeats per task, agent and model (default: from the config)")
     .option("-j, --concurrency <n>", `runs at the same time, 1 to ${MAX_CONCURRENCY}`, "2")
     .option("--min-pass-rate <rate>", "exit 1 if fewer runs than this pass, 0 to 1", "1")
+    .option("--no-judge", "don't judge passing runs, even if the config turns the judge on")
     .action(async (options: RunOptions) => {
       const { deps, io } = ctx;
       const color = io.color ?? false;
@@ -51,6 +57,11 @@ export function registerRun(program: Command, ctx: CliContext): void {
         deps.readEnvFile(dirname(loaded.path)),
       );
 
+      const judge =
+        options.judge === false || loaded.config.judge === undefined
+          ? undefined
+          : makeJudge(loaded.config.judge, secrets, loaded.paths.outDir);
+
       const uninstall = deps.installSignalCleanup({
         onSignal: () =>
           io.stderr("\nStopping: removing this run's containers. Finished runs are saved.\n"),
@@ -62,7 +73,8 @@ export function registerRun(program: Command, ctx: CliContext): void {
           tasks,
           secrets,
           concurrency,
-          onEvent: (event) => printEvent(event, ctx, color),
+          ...(judge === undefined ? {} : { judge }),
+          onEvent: (event) => printRunEvent(event, ctx, color),
         });
       } finally {
         uninstall();
@@ -70,6 +82,27 @@ export function registerRun(program: Command, ctx: CliContext): void {
       io.stdout(formatSummary(result, displayPath(loaded.paths.outDir, process.cwd()), color));
       ctx.exitCode = runExitCode(result, minPassRate);
     });
+}
+
+/** The judge, with its own spend limit, using the OpenRouter key the agents use. */
+export function makeJudge(
+  config: { model: string; maxUsd: number },
+  secrets: readonly ResolvedSecret[],
+  outDir: string,
+) {
+  const keyName = MODEL_PROVIDERS.openrouter.keyEnv;
+  const key = secrets.find((s) => s.secret.name === keyName);
+  if (key === undefined) {
+    throw new ShakedownError("MISSING_SECRET", `not set: ${keyName}`, {
+      hint: "The judge calls a model through OpenRouter. Add the key, or pass --no-judge.",
+    });
+  }
+  const llm = new LlmGateway({
+    apiKey: key.secret,
+    maxUsd: config.maxUsd,
+    cacheDir: join(outDir, "cache", "llm"),
+  });
+  return createJudge({ llm, model: config.model });
 }
 
 const MARKS: Record<VerdictStatus, { mark: string; style: Parameters<typeof styleText>[0] }> = {
@@ -84,11 +117,13 @@ function label(run: FinishedRun["run"]): string {
 }
 
 /** Progress on stderr; each finished run on stdout, with its first reason when it didn't pass. */
-function printEvent(event: RunEvent, ctx: CliContext, color: boolean): void {
+export function printRunEvent(event: RunEvent, ctx: CliContext, color: boolean): void {
   const paint = (style: Parameters<typeof styleText>[0], text: string) =>
     color ? styleText(style, text, { validateStream: false }) : text;
   if (event.type === "started") {
     ctx.io.stderr(paint("dim", `▶ [${event.position}/${event.total}] ${label(event.run)}\n`));
+  } else if (event.type === "judging") {
+    ctx.io.stderr(paint("dim", `  judging ${event.runId}\n`));
   } else if (event.type === "finished") {
     ctx.io.stdout(formatRunLine(event, event.position, event.total, color));
   } else if (event.type === "warning") {
@@ -131,7 +166,10 @@ export function formatSummary(result: RunAllResult, outDir: string, color: boole
   const passRate = judged === 0 ? "n/a" : `${Math.round((count("pass") / judged) * 100)}%`;
   const lines = [
     "",
-    `${result.runs.length} ${result.runs.length === 1 ? "run" : "runs"}: ${parts.join(", ") || "none"} · pass rate ${passRate} · $${result.totalCostUsd.toFixed(4)}`,
+    `${result.runs.length} ${result.runs.length === 1 ? "run" : "runs"}: ${parts.join(", ") || "none"} · pass rate ${passRate} · $${result.totalCostUsd.toFixed(4)}` +
+      (result.runs.some((r) => r.verdict.judge !== undefined)
+        ? ` · judge $${result.totalJudgeCostUsd.toFixed(4)}`
+        : ""),
   ];
   if (result.skipped > 0) {
     lines.push(paint("yellow", `${result.skipped} not started: ${result.stopReason ?? "stopped"}`));
@@ -175,7 +213,7 @@ function integer(flag: string, value: string, min: number, max: number): number 
   return n;
 }
 
-function rate(flag: string, value: string): number {
+export function rate(flag: string, value: string): number {
   const n = Number(value);
   if (value.trim() === "" || !Number.isFinite(n) || n < 0 || n > 1) {
     throw new ShakedownError(

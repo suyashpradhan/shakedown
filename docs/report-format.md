@@ -17,7 +17,19 @@ Everything lives under `.shakedown/` in the user's project. It's ignored by git 
 .shakedown/
 ├─ .gitignore                  # "*": nothing here is ever committed
 ├─ index.db                    # SQLite index (Phase 3/4); derived, rebuildable from the files below
-├─ tasks/                      # generated tasks awaiting review (Phase 2)
+├─ cache/llm/                  # cached model answers, one file per request (ADR 0028)
+├─ generated/
+│  └─ <generationId>/          # one `shakedown generate` (ADR 0031)
+│     ├─ generation.json       # every task idea: accepted or rejected, why, run ids
+│     ├─ review.json           # a person's keep/delete decisions (`shakedown review`)
+│     ├─ pages.json            # the page map the tasks were written from
+│     ├─ attempt-<n>/tasks/<id>/            # each version of each task that was run
+│     ├─ attempt-<n>/solutions/<id>.json    # its reference solution (never in a task folder)
+│     └─ runs/<runId>/         # sandbox runs of the reference solutions, same layout as below
+├─ checks/
+│  └─ <checkId>/               # one `shakedown check` (ADR 0034)
+│     ├─ check.json            # what ran, and what it adds up to
+│     └─ tasks/<id>/           # the tasks this check wrote (never ./tasks)
 └─ runs/
    └─ <runId>/
       ├─ meta.json             # what ran: task version hash, agent + version, model id,
@@ -27,8 +39,8 @@ Everything lives under `.shakedown/` in the user's project. It's ignored by git 
       ├─ http.jsonl            # every request/response through the proxy (placeholder keys,
       │                        #   never real ones; large bodies truncated)
       ├─ workspace.diff        # git diff of the workspace against the task's fixtures
-      └─ verdict.json          # pass | fail | incomplete | error, with reasons and
-                               #   each check's result and evidence
+      └─ verdict.json          # pass | fail | incomplete | error, with reasons,
+                               #   each check's result and evidence, and the judge's answer
 ```
 
 The files are the source of truth. SQLite will only index them for fast listing and querying, so deleting `index.db` loses nothing. Phase 1 has no index: listing reads each run's files ([ADR 0023](decisions/0023-run-store.md)).
@@ -46,11 +58,36 @@ Each file maps to one schema in `@shakedown-dev/schemas`:
 | `meta.json` | `RunMetaSchema` | `endedAt` and `exitReason` are absent while a run is in progress or if Shakedown crashed. `exitReason`: `completed`, `timeout`, `max_steps`, `aborted`, `infra_error` |
 | `trajectory.jsonl` | `TrajectoryStepSchema` | One step per line, discriminated by `kind`: `message`, `reasoning`, `tool_call`, `tool_result`, `shell`, `file_edit`, `http`, `error`, `usage`. `index` starts at 0 with no gaps |
 | `http.jsonl` | `HttpExchangeSchema` | Written by the proxy ([ADR 0018](decisions/0018-recording-proxy.md)). `category` is `llm` (the agent's model provider), `target` (the product under test) or `other`. `blocked` is set when a guard refused the request. `secrets` names keys whose placeholder appeared: `swapped` (real value sent) or `withheld` (host outside the key's scope, or plain HTTP). Bodies are previews: `{ text, totalBytes, truncated }`, binary bodies as `<N bytes of binary data>`. Requests appear as the agent sent them, with placeholders; no real key value is ever written |
-| `verdict.json` | `VerdictSchema` | `status` plus `reasons` and one `CheckResult` per check (`pass`, `fail` or `error`, with `evidence`). `error` means the check couldn't run, not that the agent failed it |
+| `generation.json` | `GenerationSchema` | One per `shakedown generate`. Each task idea is `accepted` (with `taskDir`, an absolute path) or `rejected` at `generate` (broke a rule) or `prove` (its solution failed in the sandbox), with `problems`, `runIds`, `repaired`, `docsPages` and `whyDocsNeeded`. `costUsd` is model spend |
+| `check.json` | `CheckSessionSchema` | One per `shakedown check`. `generationId` (its `generated/` record), `tasksRequested`, `tasksAccepted`, `models`, `repeats`, `judge`, `budgetUsd`, `costUsd` (`generation`, `agents`, `judge`, `total`). `runs`: each `runId`, `taskId`, `model`, `status` and `docsPagesRead`. `tasks`: per task, counts by status, `passRate`, mean `docsPagesRead` and `passedWithoutDocs`, the same three over the whole check, `skippedRuns` and `stopReason`. Rates and averages leave out `error` runs and are `null` with nothing to count ([ADR 0034](decisions/0034-check-command.md)) |
+| `review.json` | `GenerationReviewSchema` | `reviews`: per accepted task, `taskId`, `decision` (`keep` or `delete`; delete removed the task's folder), optional `note`, `reviewedAt`. Skipped tasks are absent ([ADR 0035](decisions/0035-task-review.md)) |
+| `pages.json` | `PageMapSchema` | The docs as read ([ADR 0029](decisions/0029-docs-reader.md)) |
+| `solutions/<id>.json` | `ReferenceSolutionSchema` | `files` (`path`, `content`) and `commands`, run in order by a scripted agent |
+| `verdict.json` | `VerdictSchema` | `status` plus `reasons` and one `CheckResult` per check (`pass`, `fail` or `error`, with `evidence`). `error` means the check couldn't run, not that the agent failed it. `judge` is present when the judge read the run (checks passed, judge on): `judged` with `model`, `criteria` (each `id`, `criterion`, `answer` `met`/`not_met`/`unsure`, `rationale`, `evidence` labels such as `S12`, `H3`, `file:index.js`), `unknownCitations`, `costUsd` and `cached`; or `skipped` with a `reason` ([ADR 0032](decisions/0032-judge.md)) |
 
 Task files are written by people, so their schemas (`TaskManifestSchema`, `CheckSpecSchema`) reject unknown keys: a typo fails loudly. The check types are `fileExists`, `fileContains`, `commandSucceeds`, `commandOutputMatches`, `httpRequestMade` and `noHttpErrorsFrom`. They are data, not code, so a generated task can't run code on the host. They run inside the sandbox; [ADR 0022](decisions/0022-checks-engine.md) gives each check's exact rules.
 
 `checks.json` from the layout above is folded into `verdict.json`: the check results are the evidence for the verdict, and one file means they can't disagree.
+
+## Calibration set
+
+`calibration/` at the repository root is the judge's calibration set ([calibration.md](calibration.md), [ADR 0033](decisions/0033-calibration.md)). Unlike `.shakedown/`, it's committed.
+
+```
+calibration/
+├─ set.json          # the runs and how each was made
+├─ labels.json       # a person's answers, from `shakedown label`
+├─ report.json       # the last `shakedown calibrate`
+├─ runs/<id>/        # each run's record: meta, trajectory, verdict, workspace.diff
+│                    #   (no lockfiles), http.jsonl (no bodies, no headers); no agent-raw
+└─ tasks/<taskId>/   # each task as it was when the runs were made
+```
+
+| File | Schema | Notes |
+|---|---|---|
+| `set.json` | `CalibrationSetSchema` | `runs`: each `id` (`c01`…, in an order unrelated to origin), `taskId`, `origin` (`agent`, `reference` or `planted`), `sourceRunId`, `note` (how it was made) and `expected` (criterion id → `met`/`not_met`, what it was built to be; empty for agent runs) |
+| `labels.json` | `LabelsSchema` | `labels`: per run, `runId`, `labelledAt` and `criteria` (`id`, `answer` `met`/`not_met`, optional `note`). A skipped criterion is absent |
+| `report.json` | `CalibrationReportSchema` | `model`, `runs` judged, `notJudged`, `runLevel` and `criterionLevel` (each `n`, `agreement`, `kappa` (null when undefined), `falseFails`, `misses`), `unsure`, `disagreements` (`runId`, `criterionId`, `human`, `judge`, `rationale`), `labelMismatches` (`runId`, `criterionId`, `expected`, `human`) and `costUsd` |
 
 ## Report bundle (planned, Phase 5)
 

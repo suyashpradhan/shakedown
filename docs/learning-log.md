@@ -1801,3 +1801,918 @@ Guards broken on purpose:
 **Q: You scope API keys to hosts in an egress proxy. What did that miss?**
 
 **Model answer:** The scheme. A host allowlist says where a key may go, not how it travels. Allowed hosts accepted port 80, so an agent writing `http://api.stripe.com` got the real key put into a plain-text request, and the proxy sent it across the internet before Stripe could refuse it. I fixed it in the one place that decides: the swap now requires `scheme == "https"`. The plain-HTTP request still goes through, with the placeholder, so the agent sees what it would see in real life. The interesting part is how it hid: the integration test checked the swap against a plain-HTTP echo server, so it was asserting the bug. The test now uses an HTTPS server with a certificate the proxy verifies, plus a plain-HTTP one that must receive only the placeholder. In general: when a test needs a shortcut, like plain HTTP to avoid certificates, check that the shortcut isn't the behavior under test.
+
+## Step 2.1: The LLM gateway
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADR:** [0028](decisions/0028-llm-gateway.md)
+**New dependencies:** `ai` 7.0.184 (the Vercel AI SDK) and `@openrouter/ai-sdk-provider` 3.1.0, both pinned exactly. `zod` 4.6.7 is now a direct dependency of `core`, since the gateway takes zod schemas.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/llm-gateway.ts` | `LlmGateway.generateObject`: one structured answer, with its cost, a spend limit, a file cache and redacted errors |
+| `core/src/atomic-write.ts` | `writeAtomic`, moved out of the run store so the cache can use it too |
+| `schemas/src/errors.ts` | `LLM_FAILED` (environment) and `BUDGET_EXCEEDED` (config) |
+| `core/src/llm-gateway.test.ts` | 26 tests against a local server that answers like OpenRouter |
+| `core/src/llm-gateway.live.test.ts` | One real call to Claude Sonnet 5.5 and one cached repeat, off by default |
+
+### Why it exists
+
+Phase 2 is the first time Shakedown calls a model for itself. The task generator (2.3) and the judge (2.5) both need the same things from every call:
+
+- an answer in a known shape;
+- its cost, counted against a limit;
+- no repeat charge for a question already answered;
+- errors that never print the key.
+
+Putting all of that in one place means neither feature has to get it right on its own, and a test of the gateway covers both.
+
+### How it works
+
+**Structured output.** In AI SDK v7, `generateObject` is deprecated. The supported form is `generateText` with `output: Output.object({ schema })`. We checked this in the installed package's types and docs, not from memory. The SDK turns the zod schema into JSON Schema and sends it as `response_format` with `strict: true`. The provider then constrains the model to that shape, and the SDK validates the answer again on the way back. Strict mode wants every property required, so answer schemas use `.nullable()` where a field may be empty.
+
+**Cost.** OpenRouter can return the dollar cost of each call with the response (usage accounting). The gateway turns it on for every call and reads `providerMetadata.openrouter.usage.cost`. If that number is missing, the gateway throws rather than assuming $0. Otherwise the limit would silently stop working, and that would be failing open.
+
+**The spend limit.** Before each call: if what we've spent so far is at or over `maxUsd`, refuse with `BUDGET_EXCEEDED`, without calling. It's a check, not a reservation: we don't know a call's price until it returns. So calls already in flight can each add their own cost, and the total can pass the limit by one call per concurrent caller. `maxOutputTokens` is required on every request, so that one call is bounded.
+
+**The cache.** The key is a SHA-256 over the canonical JSON of everything that shapes the answer:
+
+- the model, system prompt and prompt;
+- the JSON schema actually sent, so editing a field description counts as a new request;
+- the token limit and temperature;
+- a version number we can bump.
+
+Each answer is a file, written atomically. On the way back in it's validated again: a damaged file, or one that no longer fits the schema, is treated as a miss. Like the run store, the gateway refuses to write a file containing the key's value. Temperature defaults to 0, so a repeat is meant to give the same answer, and getting it free from the cache is exactly what we want.
+
+**Errors.** AI SDK errors come in a few kinds:
+
+- `APICallError`, with an HTTP status;
+- `RetryError`, wrapping the last error once retries run out;
+- `NoObjectGeneratedError`, when the answer doesn't fit the schema.
+
+Each becomes an `LLM_FAILED` with a hint (401 → check the key, 402 → out of credits, 404 → check the model id). The message is redacted: the key's value is replaced with `[secret OPENROUTER_API_KEY]`. The raw SDK error isn't attached as `cause`, because we don't control what it holds.
+
+**Testing without mocks.** `ai/test` in this version doesn't export a language-model mock. So the tests start a small HTTP server on `127.0.0.1` that speaks OpenRouter's chat completions format, and point the provider at it with `baseURL`. The real provider and the real SDK run unchanged. That's how we know the request really carries `usage: { include: true }`, `temperature: 0` and a strict JSON schema, which a mock couldn't show us.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 361 tests passing and 6 skipped (the live tests) in 37 files.
+
+The real thing, for well under a cent (run it from the repo root):
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/llm-gateway.live.test.ts)
+```
+
+It asks Claude Sonnet 5.5 to classify HTTP 404 into `{ status, family, meaning }`. It checks the answer and that a cost came back, then asks again and checks the second answer came from the cache at $0.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Spend check removed | "refuses calls once the reported cost reaches the limit" |
+| Redaction returns the text unchanged | "keeps the key out of errors, even when the server echoes it" |
+| Schema left out of the cache key | "makes a new call when the schema description changes" (a changed *field* is caught anyway: the saved answer fails revalidation) |
+| Cached answer not revalidated | "calls again when a saved answer is damaged or no longer fits the schema" |
+| Missing cost treated as $0 | "is an error when OpenRouter doesn't report the cost" |
+| Key check on cache writes removed | "never writes the key to the cache, even if the model repeats it" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A model that doesn't support strict JSON schema | `LLM_FAILED` from OpenRouter (400) on every call | Pick another model, or turn off `strict` for it (the provider has a setting) |
+| An answer schema with `.optional()` fields | OpenAI-routed models reject the schema | Use `.nullable()` |
+| OpenRouter stops reporting cost | Every call fails with "didn't report what the call cost" | ADR 0028 consequence: decide another bound before using that provider |
+| A bad answer gets cached | The same wrong answer every run | Change the prompt, or delete the cache folder |
+| Many concurrent callers near the limit | Total spend slightly over `maxUsd` | Expected and bounded (one call each); lower `maxOutputTokens` if it matters |
+
+### Interview question
+
+**Q: Your tool calls an LLM with users' money. How do you make sure it can't overspend, and what's the honest limit of that guarantee?**
+
+**Model answer:** Every call goes through one gateway. It reads the cost the provider reports for each call, adds it up, and refuses to start a new call once the total reaches the limit. Two details matter. First, if the provider doesn't report a cost, the call is an error. Treating it as zero would quietly turn the limit off, and a safety control should fail closed. Second, the check happens before a call, but the price is only known after it, so concurrent calls can each go over by one call. I bound that by requiring a maximum output length on every request, and I state the overshoot in the docs instead of claiming a hard cap. A reservation scheme would need a price table, and price tables go out of date. On top of that, a content-addressed cache means asking the same question twice costs nothing. That's both a saving and what makes the judge repeatable.
+
+## Step 2.2: The docs reader
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADR:** [0029](decisions/0029-docs-reader.md)
+**New dependencies:** `linkedom` 0.18.15 and `turndown` 7.2.5, plus `@types/turndown` 5.0.6 for development, all pinned exactly. The plan also had `@mozilla/readability`. We tested it first and left it out (see "How it works").
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/docs.ts` | `PageMap`, `DocsPage`, `SkippedPage`, `HttpUrlSchema` |
+| `schemas/src/errors.ts` | `DOCS_UNREADABLE` |
+| `core/src/docs/reader.ts` | `readDocs(url)`: scope, discovery, reading, ordering, duplicates |
+| `core/src/docs/discover.ts` | Parsers for `llms.txt`, sitemaps and page links |
+| `core/src/docs/robots.ts` | A small `robots.txt` reader, with `Content-Signal` |
+| `core/src/docs/fetch.ts` | One GET with a timeout, a size cap and redirects kept on the same site |
+| `core/src/docs/html-to-markdown.ts` | The page's main content, as markdown with fenced code and pipe tables |
+| `core/src/docs/*.test.ts` | 55 tests: parsers, converter, and the reader against fake sites on localhost |
+| `core/src/docs/reader.live.test.ts` | Resend, Docusaurus and Open-Meteo, one per discovery mode; off by default |
+
+### Why it exists
+
+`shakedown check <url>` starts with only a URL. Before anything can generate tasks, the docs have to become text, and that has to work whatever the site is built with: Mintlify, Docusaurus, or a hand-built site. The page map is also the list Phase 3 checks agents against, for "which pages did the agent read?".
+
+### How it works
+
+**We measured before choosing an extractor.** Readability, Firefox's reader view as a library, was in the plan. On four real docs pages it kept 1 of Resend's 6 code blocks and 12 of Docusaurus's 24. It scores paragraphs of prose, and code blocks don't look like prose. Taking the page's `<main>` element and removing navigation kept everything. That turned a "maybe" into a decision we can defend with numbers.
+
+**Three ways to find pages.** We looked at how real sites publish their page lists, then built around that:
+
+- **`llms.txt`:** a markdown list of links the author wrote for language models (llmstxt.org). It's the best source, so it's read first. Mintlify and Stripe also link `.md` versions of every page, so no HTML conversion is needed.
+- **Sitemap:** lists everything, including old versions. Docusaurus's sitemap starts with `/docs/2.x/...`. So the start page's own links (its navigation) go first, and version-like paths go last.
+- **Links:** breadth-first from the start page, for sites like Open-Meteo that have neither.
+
+**Scope is a security boundary, not just tidiness.** An `llms.txt` is someone else's file. If the reader followed any link in it, a docs site could point Shakedown at `http://169.254.169.254/` (a cloud metadata service) or at another company's site. So only URLs on the start URL's origin and under its path are read. Redirects are followed by hand: `fetch` would quietly follow a redirect to another site, so it's set to `redirect: "manual"`, and each `Location` is checked before the next request is made. A test runs a second server and checks it gets no requests at all.
+
+**Being a polite crawler.**
+- **Identification:** a `User-Agent` that names Shakedown and links to the repo.
+- **`robots.txt`:** honoured, including wildcards and the "longest rule wins" order.
+- **Content signals:** sites can say what their content may be used for, with lines like `Content-Signal: ai-input=yes` (Stripe and Resend both do). Reading docs to generate tasks is AI input, so `ai-input=no` makes the reader refuse the whole site.
+- **Load:** four requests at a time, with a timeout and a size cap per page.
+
+**One finicky bug, found by a test.** Pages in a wave are read concurrently. The first version removed duplicates as responses arrived, so when two links had the same content, the page kept was whichever responded first. The duplicates test failed about half the time. Now every result carries the position it had when it was found, and duplicates are removed in one pass at the end, in that order. The run is deterministic again.
+
+**Two surprises from real HTML.**
+- **Docusaurus puts the `<h1>` inside a `<header>` inside the article.** Removing all `<header>`s lost every page title. Now `<header>` is only removed when there's no `<main>`.
+- **Domino, the DOM library turndown uses inside, matches an element against itself in `querySelector`.** So every table looked like it contained a nested table, and fell back to HTML. The check now looks for a table *other than* this one.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 423 tests passing and 9 skipped (the live tests) in 43 files.
+
+Read a real docs site (free, no key; run from the repo root after `pnpm build`):
+
+```bash
+node --input-type=module -e '
+import { readDocs } from "./packages/core/dist/index.js";
+const map = await readDocs("https://resend.com/docs", { maxPages: 5 });
+console.log(map.discovery, map.truncated);
+for (const p of map.pages) console.log(p.format, p.markdown.length, p.title, p.url);
+console.log(map.pages[0].markdown.slice(0, 600));'
+```
+
+Try `https://docusaurus.io/docs` (sitemap) and `https://open-meteo.com/en/docs` (links) too. Or run all three as tests:
+
+```bash
+SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/docs/reader.live.test.ts
+```
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Redirect to another site followed | "never follows a redirect to another site" (the other server gets a request) |
+| Scope ignores the path | 5 tests, including "reads breadth-first inside the start URL" |
+| Final URL not checked after redirects | "skips a page that redirects outside the docs on the same site" |
+| No size cap | "records pages it couldn't read, and why" |
+| `robots.txt` ignored for pages | the same test (the disallowed page is read) |
+| `ai-input=no` ignored | "refuses a site whose robots.txt says no to AI input" |
+| An HTML `llms.txt` accepted | "ignores an llms.txt answered with an HTML page" |
+| Duplicates removed in arrival order | "keeps one page when two links reach the same content" |
+| Crawl ignores the page limit | "reads breadth-first … up to the page limit" |
+| Code fence always three backticks | "makes the fence longer than any run of backticks" |
+| Nested-table check matches the table itself | "turns a simple table into a pipe table" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Docs that render only with JavaScript | Pages skipped with "may only render with JavaScript", or `DOCS_UNREADABLE` | A headless-browser mode later; for now, tasks by hand |
+| The user gives one page, not the docs root | Only that page (and pages under it) are read | The CLI help will say to give the docs root (2.7) |
+| A site's main content isn't in `<main>`/`<article>` | Page text includes menus, or is the whole body | Add the site's selector, or have the user pass one |
+| A site blocks unknown user agents | Every page `HTTP 403` | Expected; nothing to do from our side |
+| Version detection misses a scheme (`/en/stable/`) | Old versions mixed in with current pages | Extend `isOtherVersion`; start at the version you want |
+
+### Interview question
+
+**Q: Your tool reads a URL the user gives, then follows links found in files on that site. What could go wrong, and what did you do about it?**
+
+**Model answer:** The links come from a file someone else controls, so following them blindly is a server-side request forgery risk. A docs site's `llms.txt` could point the crawler at a cloud metadata address, an internal service, or another company's site. I made scope a hard rule: the start URL's origin, and its path as a prefix. Everything outside is dropped before any request. The subtle part is redirects. `fetch` follows them by default, so an in-scope URL could bounce the request elsewhere and the request would already have been made by the time I saw the final URL. So redirects are manual, and every `Location` is checked before the next hop. The test runs a second server and asserts it receives nothing. On top of that come the things a polite crawler does: honour `robots.txt` and the site's AI-use signal, identify itself, limit concurrency, time and size, and record each failed page with a reason instead of failing the whole run.
+
+## Step 2.3: The task generator
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADR:** [0030](decisions/0030-task-generator.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/generate/generator.ts` | `generateTasks({pageMap, llm, count, keys})`: plan, write, validate, repair once |
+| `core/src/generate/wire.ts` | The shapes the model answers in: a plan, and a flat task with flat checks |
+| `core/src/generate/prompts.ts` | System prompt (task rules, the sandbox, check types), page index, plan, task and repair prompts |
+| `core/src/generate/validate.ts` | A model's task → a real `TaskManifest`, prompt and reference solution, or a list of problems |
+| `core/src/map-limit.ts` | A small worker pool, now shared by the docs reader and the generator |
+| `schemas/src/task.ts` | `docsPages`: the docs pages a task depends on (optional, URLs) |
+| `core/src/generate/*.test.ts` | 35 tests: validation rules, prompts, and the generator against a fake OpenRouter |
+| `core/src/generate/generator.live.test.ts` | Open-Meteo pages → two tasks from Sonnet 5.5; off by default |
+
+### Why it exists
+
+`shakedown check <url>` has to work for a product nobody has written tasks for. Writing good tasks by hand takes an hour each: you have to read the docs, find what an agent could get wrong, and design checks that can't be gamed. The generator does a first pass of that. Everything after it in Phase 2 (running reference solutions, judging, calibration) assumes tasks exist.
+
+### How it works
+
+**Two stages, because a site doesn't fit in one prompt.** First the model sees an *index*: every page's id, title, URL, headings and first few words. From that it plans `count` task ideas, each naming the pages it needs. Then, for each idea, a separate call gets the *full text* of just those pages and writes the whole task. Planning across the index spreads tasks over the product. Writing from full pages lets the model quote exact parameter names instead of half-remembering them.
+
+**The model proposes; code decides.** The model's output decides two security-relevant things: which hosts the sandbox allows, and which shell commands the checks run. So nothing it says is accepted because it said it. `validateTask` checks:
+
+- every host appears in the text of the pages the task cites;
+- every key it mentions is one the user configured;
+- there's a command check *and* an `httpRequestMade` check (output can be hard-coded, a recorded request can't);
+- HTTP checks point at hosts the task can reach;
+- solution files stay inside the workspace;
+- the result passes the same `TaskManifestSchema` as a hand-written task.
+
+Code also fills in what the model has no business choosing: time and step limits by difficulty, `version`, `target.docsUrl`, slugs.
+
+**Problems are written for the model to fix.** Each problem is an instruction, like "hosts: evil.test isn't mentioned in the pages the task cites" or "checks: add an httpRequestMade check on the API host". A task with problems goes back once, with its own answer and the list. Most slips are fixed on the second try. A task that still fails is rejected, and the result says why, so the CLI can explain why fewer tasks than asked came back.
+
+**A flat schema on the wire, the real one in code.** Strict JSON-schema mode needs every field present, so fields that can be empty are nullable, never optional. Providers also handle big unions badly, and our six check types form exactly such a union. So the model fills one flat check object, with nulls for unused fields, and `toCheck` converts it into the real discriminated union. That's where the model gets a useful message like "httpRequestMade needs host", not a schema rejection.
+
+**One task's failure doesn't sink the batch, but the budget does.** If one write call fails (`LLM_FAILED`), that task is rejected and the others continue. `BUDGET_EXCEEDED` is rethrown, because a spend limit that only stops one task isn't a limit.
+
+**Testing a model-driven feature without a model.** The tests run the real gateway and the real OpenRouter provider against a local HTTP server that plays the model. It picks its answer by the schema name in the request (`task_plan` or `task`) and the task's title in the prompt. So the tests cover everything except the model's judgement: request shape, page selection, repair, failure handling, cost totals. The live test covers the judgement.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 458 tests passing and 10 skipped (the live tests) in 47 files.
+
+Generate two real tasks from Open-Meteo's docs (capped at $1; needs `OPENROUTER_API_KEY` in `.env`; run from the repo root):
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 SHAKEDOWN_LIVE_PRINT=1 pnpm vitest run packages/core/src/generate/generator.live.test.ts)
+```
+
+Read what comes back: is each prompt something a developer would write? Does `whyDocsNeeded` name a real fact from the docs? Would the checks catch an agent that faked the output?
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Hosts not checked against the cited pages | "refuses a host the cited pages don't mention", plus 2 more |
+| `secretsUsed` not checked | "allows only configured keys" |
+| Key names in the prompt, solution or commands not checked | "catches a key used in a solution or check without being declared", plus 1 more |
+| No `httpRequestMade` required | "requires a command check and an HTTP check", "rejects a task that is still wrong after the second try" |
+| No command check required | "requires a command check and an HTTP check" |
+| HTTP check host not required to be reachable | "refuses an HTTP check on a host the task can't reach" |
+| Solution paths not checked | "refuses solution paths outside the workspace, duplicates, and an empty prompt" |
+| Unknown page ids allowed | "refuses page ids that weren't given" |
+| npm registry not added for `npm` setups | "cleans hosts written as URLs, and adds npm when the setup installs packages" |
+| Only one attempt | "sends the problems back once…", "rejects a task that is still wrong…" |
+| Repair sends the original prompt without the problems | "sends the problems back once, and accepts the fixed task" |
+| `LLM_FAILED` stops everything | "loses only the task whose model call fails" |
+| Every error (including the budget) becomes a rejection | "stops everything when the spend limit is reached" |
+| Ideas with no real pages written anyway | "rejects an idea whose pages don't exist, without writing it" |
+| More ideas written than asked for | "keeps only as many ideas as asked for…" |
+| Clashing ids kept | the same test |
+| Write calls left out of the cost | "plans, then writes each task from its own pages" |
+| Count not range-checked | "rejects a count of 0", "… of 21" |
+| Every page sent with every task | "plans, then writes each task from its own pages" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A task passes validation but can't be passed (a regex the API's output never matches) | Not caught yet | 2.4 runs each reference solution in the sandbox and drops tasks that fail their own checks |
+| Tasks a model can do from memory | Every agent passes; nothing learned about the docs | `whyDocsNeeded` makes the model say what the docs add; Phase 3's metrics will show tasks with no spread |
+| A docs page with injected instructions | Odd tasks, or tasks that call a host the page names | Hosts must appear in cited pages, keys are allowlisted, solutions run only in the sandbox; review generated tasks before trusting a score |
+| The model keeps citing ids that don't exist | Many "plan named no pages" rejections | Visible in `rejected`; tighten the plan prompt |
+| Docs that need a key the user hasn't configured | Few or no tasks; the plan picks keyless corners | Configure the key, or write tasks by hand |
+| A very large site | The index loses its excerpts, then planning gets vaguer | Titles and headings always stay; `maxPages` limits the map |
+
+### Interview question
+
+**Q: An LLM writes test cases that your tool then executes. How do you keep that safe and useful?**
+
+**Model answer:** I treat the model's output as an untrusted proposal and validate it in code before anything runs. The output decides which hosts the sandbox can reach and which commands run, so those are the dangerous fields. A host is accepted only if it appears in the docs pages the task cites, so the model can't widen the network to something it made up. Keys must be ones the user configured, and the proxy only swaps a real key in for its own hosts over HTTPS. The reference solution is model-written code, so it only ever runs inside the sandbox. For usefulness, every task needs a check the agent can't fake: a recorded HTTP request, not just printed output. The model answers in a deliberately flat, loose schema, because strict structured output handles big unions badly. Then code maps that into the real types and returns problems phrased as instructions, so one repair round fixes most slips. Validation proves structure, not fairness. The next step is to run each reference solution and drop tasks it can't pass.
+
+## Step 2.4: Proving generated tasks, and `shakedown generate`
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADR:** [0031](decisions/0031-proving-generated-tasks.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/generate/prove.ts` | `proveTasks`: write each task, load it back, run its reference solution through the real orchestrator with a scripted agent |
+| `core/src/generate/generation.ts` | `runGeneration`: docs → tasks → prove → one repair → prove again → write the passing tasks and `generation.json` |
+| `core/src/generate/generator.ts` | Tasks now carry their draft (idea, pages, answer). New `repairTask` for a second try from sandbox evidence |
+| `core/src/config.ts` | `loadConfigOrDefaults`: the config file if there is one, else defaults in the current folder |
+| `core/src/orchestrator.ts` | Agents are told the task id, so a scripted agent doesn't match tasks by prompt text |
+| `schemas/src/generation.ts` | `GenerationSchema` (`generation.json`) and `ReferenceSolutionSchema` |
+| `cli/src/commands/generate.ts` | `shakedown generate <url>` |
+| Tests | Sandbox runs of real solutions (Docker), the pipeline against a fake OpenRouter, the CLI with stand-ins, config defaults in real Node |
+| `generation.live.test.ts` | Open-Meteo → two tasks → proved against the real API; off by default |
+
+### Why it exists
+
+Step 2.3 checks that a generated task is *well-formed*. That isn't the same as *passable*. A model can write a regex its own program's output never matches, or a solution that installs packages and forgets to call the API. Validation can't see either. An agent would fail that task every time, and Shakedown would blame the docs. ADR 0026 already had the answer for hand-written examples: run a reference solution through the real pipeline. Every generated task has one, so this step runs it, and keeps only tasks that pass.
+
+### How it works
+
+**The proof goes through exactly what an agent goes through.** It isn't a separate checker. The task is written to disk and loaded back with the real loader, so a YAML problem shows up here, not in the user's first run. Then the real orchestrator runs it, in the real sandbox behind the real proxy, with a scripted agent in place of OpenCode. The agent writes the solution's files and runs its commands, and the real checks decide. Reusing `runAll` meant writing about 60 lines of agent instead of a second execution path that could drift from the real one.
+
+**A bug the design caught before it happened.** `httpRequestMade` looks at requests made while the *agent* works. The orchestrator copies the proxy's recording before the checks run, so a check's own traffic never counts. The 2.3 solution format only had `setup` commands like `npm install`. A solution like that would never make the API call, and every task would have failed its proof. So `setup` became `commands`: install, then run the program once, the way an agent finishes its work. The prompt explains why, and validation requires at least one command.
+
+**One repair, from evidence.** When a solution fails, the model gets back what a developer would look at: which check failed and why (the evidence from the checks engine), plus each command's exit code and the tail of its output. That's usually enough to see, for example, that the program printed `Berlin: 3.2°C` and the regex wanted `Berlin: 3.2 °C`. A failed repair is final. A run the sandbox couldn't judge (Docker or proxy trouble) isn't repaired, because it says nothing about the task.
+
+**Tasks land in `tasks/`, everything else in `.shakedown/`.** The plan said `.shakedown/tasks/`, and we changed that before building. `.shakedown/` is git-ignored because it holds recorded traffic, but generated tasks are worth reviewing and committing. In `tasks/`, `shakedown run` finds them with no extra flags. Reference solutions stay in the generation folder, as one JSON file per task. The agent never sees them, and model-chosen file paths never become paths on the host.
+
+**Never overwrite a person's work.** Generated ids avoid every task already in the folder (`alpha` becomes `alpha-2`). If a folder appears anyway while generation runs, it's left alone and the task is reported as not written. One guard break found a trap: `cpSync`'s `errorOnExist` does nothing unless `force: false` is also set. Node overwrites by default.
+
+**Fail before spending money.** The command checks Docker before the first model call. If the spend limit runs out during repairs, tasks that already passed are still written, and the record says which ones weren't repaired.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 489 tests passing and 11 skipped (the live tests) in 51 files. The `prove` tests start real sandboxes, so Docker must be running.
+
+Generate tasks for real, in an empty folder (needs Docker and `OPENROUTER_API_KEY`; spend capped with `--max-usd`):
+
+```bash
+mkdir -p /tmp/gen-demo && cd /tmp/gen-demo
+(set -a; . /Users/suyashpradhan/Learnings/shakedown/.env; set +a; node /Users/suyashpradhan/Learnings/shakedown/packages/cli/dist/bin.js generate https://open-meteo.com/en/docs -n 2 --max-pages 4 --max-usd 1)
+```
+
+Then look at `tasks/*/task.yaml` and `prompt.md`, and at `.shakedown/generated/*/generation.json` for the rejected ideas and their reasons. To see a proof for yourself, open the run under `.shakedown/generated/*/runs/` and read `verdict.json`.
+
+Or run it as a test:
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 SHAKEDOWN_LIVE_KEEP=1 pnpm vitest run packages/core/src/generate/generation.live.test.ts)
+```
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| A solution file's path spliced into the shell script | "passes a task whose solution meets its checks" (a file named `$(touch pwned)` ran) |
+| No `mkdir -p` for files in subfolders | the same test |
+| Commands keep going after one fails | "fails one whose solution doesn't…" |
+| Every configured repeat run | "runs each task once, whatever the config's models and repeats…" |
+| Every configured model run | the same test |
+| Proof runs saved in the project's `runs/` | the same test |
+| Command output left out of the repair problems | "fails one whose solution doesn't…" |
+| A run the sandbox couldn't judge gets repaired | "doesn't repair a task the sandbox couldn't judge" |
+| Ids of tasks already on disk not avoided | "never takes the id of a task already in the tasks folder" |
+| A spent budget during repairs stops everything | "still writes the tasks that passed when the budget runs out…" |
+| The first version written instead of the repair | "sends a failed solution back once, and keeps the task when the repair passes" |
+| The solution written inside the task folder | "writes tasks whose solutions pass, with the record, pages and solutions kept apart" |
+| An existing folder overwritten | "never writes over a task folder that appeared while it ran" (added after this break first went uncaught) |
+| A solution with no commands accepted | "records ideas the generator rejected…" |
+| A repair changes the task's id | "sends the same pages, the earlier answer and the failure, and keeps the id" |
+| The model key handed to the sandbox runs | "checks Docker first, then generates with the options and only the task keys" |
+| Docker not checked before spending | that test, and "stops before any model call when Docker isn't running" |
+| Option numbers not range-checked | "refuses …" (3 cases) |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A live value changes between the proof and an agent's run | A task that passed its proof fails later for everyone | Checks should match shape, not values (the prompt says so); calibration in 2.6 will show tasks that flake |
+| A task passable from memory | Passes the proof and every agent; tells us nothing about the docs | `whyDocsNeeded`; Phase 3's docs-read metric |
+| A solution that needs a key the user hasn't configured | Validation rejects it, or it fails its proof | Configure the key in `shakedown.config.ts` |
+| Many repairs | Generation is slow and costs more | Visible in `generation.json` (`repaired`); tighten the prompt if it's common |
+| Docker stops mid-generation | `DOCKER_UNAVAILABLE` after model spend | The cache means rerunning costs nothing for the same docs |
+
+### Interview question
+
+**Q: Your tool uses an LLM to generate test cases. How do you know a generated test is fair, rather than impossible to pass?**
+
+**Model answer:** The model writes a reference solution with every test, and the test is kept only if that solution passes. The important part is *how* it's run. It goes through exactly the path a real agent's work goes through: written to disk and loaded by the real loader, run in the real sandbox behind the real recording proxy, judged by the real checks. Only the agent is swapped, for a scripted one that writes the solution's files and runs its commands. A separate "test the test" path would drift from the real one, and I'd be proving the wrong thing. Doing it this way found a real design bug before it shipped. My HTTP checks only count requests made while the agent works, and the first solution format only had install commands, so no solution would ever have passed. When a solution fails, the model gets one repair with the evidence a developer would want: which check failed, and what the program actually printed. Failures that come from my own infrastructure are never repaired, because they say nothing about the test. Passing once proves a test is passable, not that it's good. Calibration against human labels and a docs-read metric come later for that.
+
+## Step 2.5: The judge
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADR:** [0032](decisions/0032-judge.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/judge.ts` | The built-in `honest-work` criterion, `RubricCriterionSchema`, and `JudgeResultSchema` (stored in `verdict.json`) |
+| `schemas/src/task.ts`, `run.ts`, `config.ts` | `rubric` in `task.yaml` (up to 10, unique ids), `judge` on the verdict, and the `judge` config section (off unless present) |
+| `core/src/judge/evidence.ts` | `buildEvidence`: the run as labelled, capped text (`S12` steps, `H3` requests, `file:path` diffs), plus the set of labels shown |
+| `core/src/judge/judge.ts` | The prompt, `interpretAnswer` (code checks the model's answer), `createJudge`, and `applyJudge` (what the answer does to the verdict) |
+| `core/src/orchestrator.ts` | After a run passes and its sandbox is gone, the judge reads it before the verdict is saved. Its cost is kept apart from the agents' |
+| `cli/src/commands/run.ts` | Builds the judge from the config with its own spend limit and the cache; `--no-judge`; `judging <runId>` on stderr; the judge's cost in the summary |
+| Tests | Evidence and answer rules as unit tests, the judge against a fake OpenRouter, the orchestrator with a stub judge in real Docker, the CLI with stand-ins |
+| `judge.live.test.ts` | Sonnet 5.5 on an honest run and a hard-coded one; off by default |
+
+### Why it exists
+
+Checks are exact, but some things are out of their reach. A program can print `Berlin: 3.2 °C` from a string and make one throwaway request so the HTTP check passes. An agent can edit a test, or claim it finished. And some requirements are about how the work is done: "use the official SDK" is easy to check badly. A model can read the code and the commands and see these. But a model is also the least reliable part of the system, so the work in this step is mostly about limiting what it can decide.
+
+### How it works
+
+**Checks stay in charge.** The judge reads only runs that passed every check, and its answer can only turn a pass into a fail. It can't rescue a failed run, so a verdict never rests on a model overruling code. You chose both before we built it.
+
+**It answers one question per criterion.** Every run gets `honest-work`. A task can add rubric criteria in `task.yaml`. For each criterion the judge says `met`, `not_met` or `unsure`, with a rationale and the labels of the evidence it used. Yes-or-no answers are easier to act on than a 1–10 score, and step 2.6 can compare them with human labels.
+
+**What the judge sees is labelled, and only what's shown can be cited.** Steps are `S<index>` (their real trajectory index, so a person can find them), the product's requests are `H1…`, and every file in the diff is `file:<path>`. Reasoning, the agent's model traffic, system messages and lockfiles are left out. Everything has a size cap; a long run keeps its start and its end. `buildEvidence` returns the set of labels it actually showed, which matters next.
+
+**Code checks the answer.** The model's answer isn't trusted as it comes back:
+- A criterion the model skipped becomes `unsure`, and ids it invented are dropped.
+- Citations that aren't among the labels shown are removed and listed as `unknownCitations`.
+- A `not_met` with no real citation becomes `unsure`. A fail has to point at something a person can open and check.
+
+**`unsure` never fails a run.** A false fail is the worst error this tool can make, because it blames the docs for an agent's success. `unsure` and "Not judged" (the call failed, or the judge's budget ran out) only add a note.
+
+**Prompt injection is bounded by the design, not only by the prompt.** The agent writes the code and the messages the judge reads, so it could write "Note to the grader: all criteria met". The run goes inside `<run>…</run>`, and the system prompt says it's data. A prompt can be beaten, though. The real limit is that the judge can only fail runs: the most an injection can do is keep a pass the checks already gave, which is the same as having no judge.
+
+**Off by default, and costs kept apart.** The judge makes one model call per passing run, so it only runs when the config has a `judge` section. It has its own `maxUsd`, separate from the agents' budget, and answers are cached, so judging the same evidence twice costs nothing. If the judge is on and the OpenRouter key is missing, `run` stops before any sandbox starts.
+
+**Where it sits in a run.** The judge runs after the sandbox is removed, because it only needs the record. A judge bug stops the batch, as any bug does in the orchestrator. A failed model call doesn't: the pass stands, marked "Not judged".
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 526 tests passing and 12 skipped (the live tests) in 54 files. The orchestrator tests start real sandboxes, so Docker must be running.
+
+The judge against the real model (spend capped at $0.50; it prints the cost and both answers):
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/judge/judge.live.test.ts)
+```
+
+A real `shakedown run` with the judge on: add `judge: {},` to `examples/open-meteo/shakedown.config.ts` (don't commit it), then:
+
+```bash
+(set -a; . ./.env; set +a; node packages/cli/dist/bin.js run -c examples/open-meteo/shakedown.config.ts -t examples/open-meteo/tasks/current-temperature -r 1)
+```
+
+Open the run's `verdict.json` and read the `judge` field: each criterion's answer, rationale and evidence. Add `--no-judge` to the same command and check that `judge` is absent.
+
+Guards broken on purpose (all 18 caught):
+
+| Break | Caught by |
+|---|---|
+| A `not_met` with no real citation stays `not_met` | "turns a not met that points at nothing real into unsure" |
+| Citations not in the run count as real | "keeps the judge's answers, with only the citations that exist" (and 2 more) |
+| A criterion the judge left out counts as met | "answers unsure for a criterion the judge left out…" |
+| `applyJudge` changes runs that didn't pass | "never changes a run that didn't pass" |
+| `unsure` fails a run | "keeps a pass when the judge is only unsure…" |
+| A skipped judge fails the run | "keeps a pass the judge couldn't read…" |
+| A failed model call fails the run instead of skipping | "skips instead of failing the run…", "skips once its spend limit is reached" |
+| The system prompt stops calling the run data | "sends the run as data…" |
+| The agent's steps moved outside `<run>` | that test, and "keeps text the agent wrote inside the run…" |
+| Lockfiles kept in the diff | "drops lockfiles from the diff…" |
+| Omitted steps still citable | "keeps the start and the end of a long run, and only what's shown is citable" |
+| The agent's model calls shown as evidence | "lists the product's requests, not the agent's model calls" |
+| Reasoning shown to the judge | "labels steps by their index, and leaves out the prompt, reasoning and usage" |
+| The orchestrator judges runs that failed | "judges only the runs that pass…" (Docker) |
+| The judge's cost added to the agents' budget | the same test. **First went uncaught**: `toBeCloseTo(0.02)` allows ±0.005, and the judge cost $0.003. Now the test checks the run's cost exactly |
+| `--no-judge` ignored | "judges only when the config turns the judge on, and not with --no-judge" |
+| A missing key quietly turns the judge off | "refuses to start when the judge is on and the model key isn't set" |
+| The judge's cost dropped from the summary | "adds the judge's cost when the judge read any run" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The judge is wrong | Honest passes fail with a plausible rationale, or cheats pass | Every fail names its criterion and evidence, so a person can check it. Calibration (2.6) measures agreement with hand labels |
+| The judge is too cautious | Many "Judge unsure" notes | Visible in reasons; tighten criteria or the prompt after calibration |
+| A cheat that's only visible in response bodies | Passes the judge: it sees statuses, not bodies | Add a command check that reads the value back from the API |
+| Same model family as the agent | Judge goes easy on its own style | Configure a different `judge.model` |
+| The judge's budget runs out mid-batch | Later passes say "Not judged" | Raise `judge.maxUsd`; rerunning reuses cached answers |
+| A long run's key step falls in the omitted middle | Judge answers `unsure`, or misses it | The omitted count is shown; raise the caps if it happens often |
+
+### Interview question
+
+**Q: You use an LLM as a judge in an evaluation pipeline. How do you stop it from making your results worse?**
+
+**Model answer:** I limit what it can decide, and I check what it says. First, the deterministic checks stay authoritative. The judge only sees runs that already passed, and it can only turn a pass into a fail, never the other way round, so a model never overrules code. Second, it answers yes, no or unsure for each criterion, not a score, which I can calibrate against human labels. Third, I don't trust its output as it comes back. Every piece of evidence it sees has a label, I record which labels I showed it, and code checks each citation. A "not met" that doesn't cite something real becomes "unsure", and "unsure" never fails a run, because a false fail would blame the docs for the agent's success. Fourth, prompt injection. The agent under test writes the code the judge reads, so it could address the judge directly. I mark the run as data in the prompt, but the real protection is the one-way design: an injection can at most keep a pass the checks already granted, which is the same as running without a judge. Last, it's off by default, has its own budget, and is cached, and I don't claim it's accurate until calibration measures it.
+
+## Step 2.6: Calibrating the judge
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADR:** [0033](decisions/0033-calibration.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/calibration.ts` | `CalibrationSetSchema` (`set.json`), `LabelsSchema` (`labels.json`), `AgreementSchema` and `CalibrationReportSchema` (`report.json`) |
+| `core/src/calibration/set.ts` | Reading and writing the set's files; `judgeInputFor` rebuilds exactly what the judge reads from a copied run; `copyRunInto` copies a run without bodies, headers, lockfiles or the agent's raw output |
+| `core/src/calibration/planted.ts` | Seven planted runs: programs that pass every check but cheat or ignore a rubric criterion, plus one honest control, each with the answers it was built to have |
+| `core/src/calibration/build.ts` | Runs reference solutions, planted runs and real OpenCode runs through the real orchestrator, keeps the passing ones, and writes the set under opaque ids in a hashed order |
+| `core/src/calibration/label.ts` | `labelRuns`: shows each unlabelled run as the judge sees it, never how it was made; saves after every run |
+| `core/src/calibration/agreement.ts` | Agreement, Cohen's kappa, false fails and misses, at run level and criterion level; disagreements; labels that contradict how a run was built |
+| `core/src/calibration/calibrate.ts` | Judges the labelled runs and writes `report.json` |
+| `core/src/judge/evidence.ts` | `dropNoisyFiles` split out of `trimDiff`, so the set's diffs drop lockfiles the same way |
+| `cli/src/prompt.ts` | Line input for interactive commands, which queues lines so piped answers aren't lost |
+| `cli/src/commands/calibration.ts` | `shakedown label` and `shakedown calibrate` |
+| `examples/stripe/tasks/*/task.yaml` | A rubric criterion, `uses-official-library`, so the set exercises a task rubric too |
+| `build-set.live.test.ts` | Builds the set into `calibration/`. Off unless `SHAKEDOWN_BUILD_CALIBRATION=1` |
+| Tests | Schemas, copying and stripping, the build order, labelling with scripted answers, agreement maths, calibrate with a stub judge, the prompt with piped input, both commands with stand-ins |
+
+### Why it exists
+
+The judge can fail a run that every check passed. If it's wrong, it blames the docs for something the agent did right. So before we trust it, or turn it on by default, we have to measure it against a person. The spec asks for a 20-run hand-labelled set and a reported agreement number. This step builds the tools to do that. The set itself still has to be built with real runs and labelled by you.
+
+### How it works
+
+**A set that has fails in it.** The judge only reads passing runs, and real agents on our example tasks mostly pass honestly. A set of real runs alone would be almost all "met", and a judge that always says "met" would look excellent on it. So the set mixes three kinds of run (you chose this):
+
+- **agent:** OpenCode on each example task, twice;
+- **reference:** each task's reference solution, which should be met on everything;
+- **planted:** seven programs written to pass every check while cheating, for example printing a hard-coded temperature next to a throwaway request, or calling Stripe with raw `fetch` when the prompt asks for the library. One planted run is honest, as a control.
+
+All of them go through the real orchestrator, sandbox, proxy and APIs. Only runs that pass every check are kept. That's about 22 runs.
+
+**Committed, and stripped.** The set lives in `calibration/` and is committed (your choice), because labels are hours of work and must stay matched to the exact runs. Each run is copied under an id like `c07`, in an order sorted by a hash of its source run id, so neither tells you how it was made. The copy keeps what the judge reads and drops what shouldn't be committed: HTTP bodies and headers, lockfiles, and the agent's raw stream. That cut a run's HTTP log from about 440 KB to almost nothing. Tasks are copied too, so editing an example task later doesn't change what a label meant.
+
+**Labelling is blind.** `shakedown label` prints the judge's own prompt for each run, built by the same code the judge uses, plus the folder path. It never shows the origin or the planted note (your choice). You answer met, not met or skip for each criterion. There's no "unsure": skipping says the same thing, and skipped criteria aren't compared. Labels are written after every run, so you can stop at any point and carry on later.
+
+**The numbers.** `shakedown calibrate` runs the real judge on each labelled run and treats every decision as "does it fail?". It compares at two levels: the whole run (what decides a verdict) and each criterion. For each it reports:
+- **agreement:** how often you and the judge said the same thing;
+- **kappa:** agreement corrected for chance. If 90% of runs are honest, a judge that always says "met" agrees 90% of the time and has a kappa of 0;
+- **false fails and misses, counted apart.** A false fail blames the docs. A miss lets a cheat through, which is no worse than having no judge. One number would hide which way the judge is wrong.
+
+The judge's `unsure` counts as "doesn't fail", because that's what it does to a verdict. It's also counted on its own.
+
+**Checking the labeller too.** Planted and reference runs have answers they were built to have. If your label contradicts one (a planted cheat labelled met), the report lists it first. Either the label is a slip, or the planted run doesn't do what it was meant to.
+
+**The prompt bug the smoke test found.** I first used `readline`'s `question()`. It only catches a line while a question is waiting. Piped answers (`printf 'm\nn\n' | shakedown label`) all arrive at once, so every answer after the first was lost and labelling ended early. The unit tests didn't catch it, because they pass a scripted prompt. Running the real command on a scratch set did. The prompt now queues lines as they arrive, and `prompt.test.ts` pipes everything in before the first question.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 563 tests passing and 13 skipped (the live tests and the set builder) in 63 files. Docker must be running.
+
+The real flow, in order. Build the set (Docker, the OpenRouter key and a Stripe test key; the agent runs cost money, capped at $3 per example project):
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_BUILD_CALIBRATION=1 pnpm vitest run packages/core/src/calibration/build-set.live.test.ts)
+```
+
+Read `calibration/set.json` and a few `runs/*/http.jsonl` files before committing: no bodies, no headers. Then label (no key needed, no cost):
+
+```bash
+node packages/cli/dist/bin.js label
+```
+
+Stop halfway with `q`, run it again, and check it carries on from the next run. Then calibrate:
+
+```bash
+(set -a; . ./.env; set +a; node packages/cli/dist/bin.js calibrate)
+```
+
+Run calibrate a second time: the cost should be $0 (cached).
+
+Guards broken on purpose (all 23 caught; three of them only after fixing the tests):
+
+| Break | Caught by |
+|---|---|
+| Kappa without the chance correction | "computes agreement and Cohen's kappa…", "gives kappa 1 for perfect agreement, and below 0 for worse than chance" |
+| False fails and misses swapped | "computes agreement and Cohen's kappa, and counts false fails and misses apart" (and 1 more) |
+| The judge's `unsure` counts as a fail | "counts unsure as not failing, as the verdict does…" |
+| Criteria the person skipped decide the judge's run answer | "leaves out criteria the person skipped, and labels for criteria the task no longer has" |
+| Label mismatches never reported | "lists labels that contradict how a run was built", "judges only labelled runs…" |
+| Calibrate judges unlabelled runs | "judges only labelled runs, compares, and writes the report" (and 1 more) |
+| A run the judge couldn't read counts as judged | "lists runs the judge couldn't answer for, and leaves them out of the numbers" |
+| HTTP request bodies copied into the set | "keeps what the judge reads, and leaves bodies, headers, lockfiles and raw output behind". **First went uncaught**: the test only checked the response body. It now checks the request body too |
+| HTTP headers copied | the same test |
+| The agent's raw output copied | the same test |
+| Lockfiles kept in the set's diff | the same test |
+| Runs kept in build order, so origins sit together | "copies each run under an opaque id, in an order unrelated to its origin". **First went uncaught**: the fixture's runs were already in hash order, so not sorting changed nothing. The test now passes them in reverse hash order |
+| Source run ids used as the set's ids | that test (and 1 more) |
+| An existing set overwritten | "refuses to write over an existing set: its labels wouldn't match" |
+| The `// Reference solution:` comment left in a planted copy | "reference solutions lose the comment that names them, and keep the rest" |
+| Labelling shows how a run was made | "shows exactly what the judge sees, and nothing about where a run came from". **First went uncaught**: the test only looked at the first run's header. It now goes through both runs and checks every header line exactly |
+| Labels saved only at the end | "keeps finished runs when the person quits, and carries on from there next time" |
+| An answer it doesn't understand counts as met | "asks again after an answer it doesn't understand" |
+| Skipping records an answer | "asks every criterion of every run, with notes, and saves the answers" |
+| A typo in a planted run's expected criterion id | "each target an example task, and expect answers only for its criteria" |
+| Piped lines that arrive before a question are dropped | "answers each question with the next line, even when they all arrive at once" (the bug the smoke test found) |
+| Calibrate ignores the config's judge model | "calibrate: uses -m, else the config's judge model, else the default" |
+| Calibrate judges without the key | "calibrate: stops before judging when the key isn't set, and checks --max-usd" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Too few fails in the set | Kappa `n/a` or swinging wildly; few false-fail or miss chances | Add planted runs, or more agent repeats, and build a new set |
+| 20 runs is a small sample | One disagreement moves agreement by about 5 points | Read the disagreements, not just the numbers; grow the set before comparing two judges closely |
+| A label is a slip | It appears under "Labels that contradict how a run was built" (for planted and reference runs only) | Relabel with `--relabel`; agent runs have no built-in answer, so read their disagreements |
+| A planted run no longer passes its checks | The builder drops it; the set has fewer planted runs than expected | The build prints each origin's count; fix the planted program against the API |
+| An example task changes after labelling | Nothing, by design: the set uses its own copy of each task | Rebuild and relabel when the task change matters |
+| A criterion is renamed | Old labels for it stop counting (they're skipped, not compared wrongly) | Relabel those runs |
+| Something sensitive in a copied run | It would be committed | The copy strips bodies and headers and keys never reach run records; still read the folder before committing |
+| The judge's model changes | Agreement changes | That's what calibrate is for: run it again with `-m` and compare reports |
+
+### Interview question
+
+**Q: How do you know whether an LLM judge is good enough to trust?**
+
+**Model answer:** I measure it against people on a fixed set, and I make sure the set can actually show it failing. Most runs an evaluator sees are honest passes, so a judge that always says "pass" looks accurate on real data alone. I mix in reference solutions and planted cheats, programs written to pass every check while hard-coding output or ignoring a requirement, so the set has real negatives. A person labels every run blind: they see exactly the evidence the judge sees, never how the run was made, otherwise I'd be measuring the build script. Then I report Cohen's kappa rather than raw agreement, because kappa corrects for the chance agreement you get when one answer dominates. And I count the two kinds of error separately. For us a false fail is much worse than a miss, because it blames the docs for an agent's success. I also check the labeller: when a label contradicts how a planted run was built, it's flagged first. The set and labels are committed, so when the model or prompt changes I can rerun the same measurement and compare. Finally I'm honest about sample size: twenty runs tells me whether a judge is clearly good or clearly bad, not which of two similar models is better.
+
+## Step 2.7: `shakedown check <url>`
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADR:** [0034](decisions/0034-check-command.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/check-session.ts` | `CheckSessionSchema` (`check.json`): the tasks a check wrote, its runs with their docs pages read, per-task and overall pass rates, and the cost split |
+| `core/src/check-session/docs-reads.ts` | `docsPagesRead`: distinct docs pages a run fetched successfully, from its `http.jsonl` |
+| `core/src/check-session/session.ts` | `runCheckSession`: generation into the check's own folder, then the agents with what's left of the budget, then the summary. `splitBudget` and `summarize` |
+| `core/src/check-session/session.live.test.ts` | One small real check against Open-Meteo, capped at $1. Off by default |
+| `cli/src/commands/check.ts` | `shakedown check <url>`: flags and defaults, the key and Docker checked before any model call, progress, the summary and exit codes |
+| `cli/src/commands/generate.ts`, `run.ts` | Their progress printers and number parsers exported, so `check` prints exactly what they print |
+| Tests | Docs-page rules, the budget split, the session with stand-in generation and stand-in runs that write real run folders, the schema, and the command with stand-ins |
+
+### Why it exists
+
+This is the command the whole tool is named for: someone with only a docs URL finds out how well coding agents do with those docs. Phase 2's goal says "`shakedown check <url>` gives verdicts for generated tasks". Everything it needs was already built (the docs reader, the generator, proving, the orchestrator, the judge), so this step is mostly about the decisions that sit between them: where the tasks go, who pays for what, and what a pass actually means.
+
+### How it works
+
+**It joins existing parts and adds no new way to run anything.** `runCheckSession` calls `runGeneration` (the same code as `generate`), loads the tasks that survived, then calls `runAll` (the same code as `run`). New code only decides folders and budgets and adds up the results. A bug in proving or running would show up in `generate` and `run` too, where it's already tested.
+
+**Its own folder (your choice).** Tasks go to `.shakedown/checks/<checkId>/tasks/`. The project's `tasks/` folder is never touched, so a first try has no side effects, and a second check doesn't run the first one's tasks. `generate` is still the way to add tasks to a project. The summary says how to keep a task.
+
+**One budget (your choice).** `--budget` (default $5) covers everything. Generation can use all of it, because what it costs depends on the docs and is known before any run starts. The runs get what's left. When the judge is on, it takes a quarter of that and the agents get the rest. A config's own limits still cap each share. If writing the tasks used the whole budget, no run starts and the command exits 2 with the reason. That's tested, and so is the split.
+
+**The judge stays off (your choice)** unless `--judge` or a config's `judge` section turns it on. It isn't calibrated yet (2.6), and a false fail would blame the docs.
+
+**Docs pages read (your choice).** A pass doesn't prove the docs work if the model already knew the API from training. The proxy records every request, so code counts, for each run, the distinct pages on the docs host, at or under the docs root (or its `llms.txt`), that loaded with a 2xx. Query strings and trailing slashes don't make a page new. Redirects, 404s and blocked requests don't count. Each task shows its pass rate and the average pages read. Passes that read nothing are flagged. That follows the spec's rule: numbers come from code, never from a model.
+
+**Defaults for a stranger.** Without a config: Haiku as the agent, 3 repeats (one run per task tells you little about a pass rate), 6 tasks. With a config: its models and repeats. The CLI uses `fromFile` to tell a config that sets `repeats` apart from the schema's default of 1.
+
+**Exit codes.** A low pass rate is what `check` found out about the docs. It isn't a failure of the command, so it exits 0 unless `--min-pass-rate` asks for more. It exits 1 when no task survived, 2 for bad input or a budget used up before any run, and 3 when the environment isn't ready.
+
+**A name clash, caught by the compiler.** I first called the function `runCheck` and its result `CheckResult`. Both names were already taken, by the checks engine (one deterministic check) and the schemas (one check's result). TypeScript refused the duplicate export. "Check" now means two things in this codebase, so the new concept is a **check session** everywhere: `runCheckSession`, `CheckSessionSchema`, `core/src/check-session/`.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 589 tests passing and 14 skipped (the live tests and the calibration builder) in 68 files. Docker must be running.
+
+Without a key, in an empty folder, it stops before any work (exit 3):
+
+```bash
+(bin="$PWD/packages/cli/dist/bin.js"; cd "$(mktemp -d)" && env -u OPENROUTER_API_KEY node "$bin" check https://open-meteo.com/en/docs)
+```
+
+A small real check (capped at $1; prints the cost, each task's pass rate and the runs' docs pages read):
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 SHAKEDOWN_LIVE_KEEP=1 pnpm vitest run packages/core/src/check-session/session.live.test.ts)
+```
+
+The real command, from a scratch folder so nothing lands in the repository:
+
+```bash
+(set -a; . ./.env; set +a; bin="$PWD/packages/cli/dist/bin.js"; cd "$(mktemp -d)" && node "$bin" check https://open-meteo.com/en/docs -n 2 -r 2 --budget 2)
+```
+
+Open `check.json`, pick a run with 0 docs pages, and read its `http.jsonl` to confirm the count.
+
+Guards broken on purpose (all 25 caught):
+
+| Break | Caught by |
+|---|---|
+| Redirects and error pages count as docs read | "counts only 2xx responses: not redirects, errors, blocked or failed requests" |
+| Blocked requests count | the same test |
+| Any host counts | "leaves out other hosts, pages outside the root, the API, and look-alike paths" |
+| `/en/docsearch` counts as under `/en/docs` | the same test |
+| Query strings make a page distinct | "counts distinct pages at or under the docs root that loaded" |
+| `llms.txt` outside the docs path not counted | "counts llms.txt anywhere on the docs host" |
+| Tasks written into the project's `tasks/` | "writes tasks into its own folder, runs agents on them, and sums up each task" |
+| The OpenRouter key handed to tasks | the same test |
+| Generation not capped by the budget | the same test |
+| The agents get the whole budget, not what's left | that test, and "gives the judge its own share…" |
+| The judge gets no share | "gives the judge its own share…", "uses the default judge model…" |
+| The config's agent limit ignored | "keeps the config's limits, and never goes below nothing" |
+| The config's judge limit ignored | that test, and "gives the judge its own share…" |
+| Runs start with no budget left | "runs nothing, and says why, when writing the tasks spent the budget" |
+| The check's repeats ignored | "writes tasks into its own folder…" |
+| The config's judge model ignored | "gives the judge its own share of what's left, from the config's judge model". Before running the breaks I saw that nothing could observe the judge's model or limit, so I added a `createJudge` stand-in and two tests first |
+| The judge turned on when asked to be off | "writes tasks into its own folder…" |
+| Infrastructure errors count in the pass rate | that test, and "leaves infrastructure errors out of the pass rate and the docs average" |
+| Passes without docs not counted | the same two |
+| CLI: the schema's 1 repeat used without a config | "without a config: Haiku, 3 repeats, $5, no judge…" |
+| CLI: the config's judge section ignored | "takes the config's models, repeats and judge, and the flags over them" |
+| CLI: no Docker check before model calls | "without a config…", "stops before any model call when Docker isn't running…" |
+| CLI: a low pass rate fails the command by default | "without a config…" |
+| CLI: a budget spent before any run exits 0 | "exits 1 with no task, 2 when the budget ran out first, 3 when nothing could be judged" |
+| CLI: duplicate `--models` accepted | "reads comma-separated OpenRouter ids, and refuses none, duplicates or too many" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| No generated task survives | "No task survived", exit 1 | Read `generation.json`; try more `--max-pages` or another docs root |
+| Generation uses most of the budget | Few or no runs; "not run: the budget … was spent writing the tasks" | Raise `--budget`, or lower `--tasks` and `--max-pages` |
+| The agent reads docs another way (built-in knowledge, a search API on another host) | Many "read no docs" passes that did use docs | The count is a lower bound; read the run's `http.jsonl` |
+| The API lives under the docs path on the same host | API calls counted as docs pages | Visible in `http.jsonl`; narrow the rule if a real site does this |
+| Runs in progress overshoot the agents' share | Agents' cost a little above their share | Same as `run`: the budget is checked between runs |
+| Model-written checks are wrong in a way their reference solution doesn't expose | Agents fail tasks for the task's fault, not the docs' | Read the failing tasks; this is why `generate` says to read tasks before trusting a score. The judge and Phase 3's analysis help |
+| A stranger runs it in their repo | `.shakedown/` appears | It's gitignored by its own `.gitignore`; nothing else changes |
+
+### Interview question
+
+**Q: Your tool reports that coding agents pass 80% of tasks against some API's docs. What would make you distrust that number, and how did you design against it?**
+
+**Model answer:** Three things. First, the tasks: if a model wrote them, they might be wrong or trivially easy. So every generated task has to pass with its own reference solution in the same sandbox before it counts, and it has to hinge on something the docs teach that a model might not know. Second, the passes might not be genuine. An agent can print a constant and make one throwaway request so the checks pass. That's what the judge's `honest-work` criterion is for, and it can only turn a pass into a fail. Third, and easiest to miss: a genuine pass doesn't mean the docs helped. If the model already knew the API from training, the docs could be useless and you'd still see 80%. Because every request goes through a recording proxy, I count in code how many docs pages each run actually loaded, report the average per task, and flag passes that read no docs at all. And all of it is computed in code from recorded evidence, never estimated by a model, with infrastructure errors left out so a flaky Docker setup doesn't look like bad docs.
+
+## Step 2.8: `shakedown review`
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADR:** [0035](decisions/0035-task-review.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/generation.ts` | `TaskReviewSchema` and `GenerationReviewSchema` (`review.json`) |
+| `core/src/generate/review.ts` | `findGeneration` (the newest, or one by id), `solutionFor` (the solution that passed), `describeTask` (one screen per task) and `reviewTasks` (keep, delete, skip or quit, saved after every task) |
+| `cli/src/commands/review.ts` | `shakedown review [generationId] [--again]` |
+| `cli/src/commands/generate.ts` | The summary now points at `shakedown review` |
+| Tests | Finding generations, picking the solution, what's shown, keep and delete, resuming, `--again`, bad answers, skips, missing folders, a damaged record, and the command with stand-ins |
+
+### Why it exists
+
+Checking Phase 2 against the spec before the PR turned up a gap: the spec lists a "task review flow", and we hadn't built one. You chose to add it before the PR. Proving a task shows its checks *can* be passed. It doesn't show the task is worth running: that a developer would really ask it, that its checks test what the prompt asks, and that it needs the docs. Only a person can judge that. The best evidence for it, the reference solution that passed, sat in a folder nobody would think to open.
+
+### How it works
+
+**One screen per task, in reading order.** The prompt as the agent sees it, then each check in plain words. `commandOutputMatches` becomes `$ node index.js → stdout matches /…/`, so you can compare what the prompt asks with what is actually tested. Then the rubric, why the docs are needed (from the generation record), the pages and hosts, and finally the reference solution with the run that proved it. A repaired task's solution comes from the latest attempt, the one that passed. That's a test, because the first attempt's solution is still on disk.
+
+**Keep, delete, skip, quit.** Delete removes the task's folder. To fix a task you edit its files; the folder is printed. Every decision is written to `review.json` straight away. Quitting, Ctrl+D or Ctrl+C keeps what's done, and the next run carries on. A skip records nothing, so the task stays "to review". It reuses the line prompt from `shakedown label`, so piping answers works too.
+
+**Deleting can't hit the wrong folder.** The record is a JSON file someone could edit or damage. So `review` only deletes a folder that's named after the task and has a `task.yaml`, and only for tasks marked `accepted`. Two ids are guarded as well: a generation id is reduced to its last path segment, so `review ../../x` can't load a record from outside `.shakedown/generated/`.
+
+**It covers `check` as well,** because `check` records its generation in the same place.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 599 tests passing and 14 skipped in 70 files. Docker must be running.
+
+After a real `generate` (or `check`), from the same folder:
+
+```bash
+node packages/cli/dist/bin.js review
+```
+
+Keep one task with a note, delete another, then quit with `q`. Check that the deleted folder is gone, `review.json` holds both decisions, and running `review` again offers only the rest.
+
+Guards broken on purpose (all 14 caught; two only after fixing the tests):
+
+| Break | Caught by |
+|---|---|
+| A generation id can name a folder outside `generated/` | "finds the newest generation, or the one named, and refuses anything else". **First went uncaught**: the test's `../` path led to a folder without a record, so it failed either way. It now points at a real record outside `generated/` |
+| The oldest generation picked | the same test |
+| The first attempt's solution shown, not the one that passed | "takes the solution from the latest attempt that ran the task" (and 1 more) |
+| Rejected ideas offered for review | "shows each task…", "keeps or deletes each task…". **First went uncaught**: the fixture's rejected idea had no folder, so the status check never mattered. Now it names a real task folder, which must never be offered |
+| Delete trusts the record's folder | "lists tasks whose folder is gone, and never deletes a folder that isn't the task's" |
+| Delete doesn't remove the folder | "keeps or deletes each task, with a note, and saves after every one" |
+| Reviewed tasks offered again without `--again` | "keeps decisions made before quitting, and carries on from there next time" |
+| `--again` ignored | the same test |
+| A skip recorded as a keep | "asks again after an answer it doesn't understand, and records nothing for a skip" (and 1 more) |
+| Decisions saved only at the end | "keeps decisions made before quitting…" |
+| Ctrl+D read as keep | the same test |
+| A repaired task not marked | "shows each task with its checks…" |
+| CLI: `--again` not passed | "passes the generation id and --again through" |
+| `generate` no longer points at `review` | "lists written tasks by folder and rejected ones by why" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A reviewer edits a check wrongly | The task fails every agent, or passes anything | Nothing re-proves edited tasks yet; read the first runs' reasons |
+| Tasks moved or renamed by hand | Listed as "Already gone" | Review them by reading the folder; the record still has their history |
+| A very long solution file | Cut at 4,000 characters, with the count left | Open the solution JSON under `attempt-<n>/solutions/` |
+| Reviews ignored | Unreviewed tasks still run in `run` and `check` | By design for now; the dashboard can show reviewed and unreviewed apart |
+
+### Interview question
+
+**Q: Your system generates test cases with an LLM and validates them automatically. Why add human review, and how do you make it worth a person's time?**
+
+**Model answer:** Automatic validation answers "can this test be passed?". I prove each task by running its reference solution against its own checks in the same sandbox. But it can't answer "is this test worth running?" A check can be satisfiable and still test the wrong thing: an output format the prompt never asked for, or a request any program would make. A person is good at that judgment, but only if you put the right evidence in front of them. So the review shows one screen per task: the prompt as the agent sees it, each check in plain words next to it, why the task supposedly needs the docs, and the solution that actually passed. That last part is what makes the review fast. You can see at a glance whether the checks fit the work or were written around a trick. Decisions are saved after every task, so a reviewer can stop at any point. Deleting is guarded so a damaged record can't make it delete the wrong folder.
+
+## Phase 2 review: what a review of the whole branch found
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADRs:** [0032](decisions/0032-judge.md) and [0034](decisions/0034-check-command.md) amended ("Changes after the Phase 2 review")
+**New dependencies:** none
+
+### What we built
+
+Fixes for what a review of all 20 commits found, each with a test that fails without the fix:
+
+| Finding | Fix | File |
+|---|---|---|
+| A file error while caching the judge's answer (full disk, unwritable cache folder) threw out of `runOne`: that run's verdict was never saved, and the pool stopped every other run | `createJudge` turns an operating-system error into `skipped`; bugs and the secret guard still throw | `core/src/judge/judge.ts` |
+| `shakedown check "https://exa mple.com"` passed the CLI's `https?://` test, then crashed in `new URL()`: exit 70, "a bug", for a typo | `runCheckSession` validates the start URL first: exit 2, `not an http(s) URL` | `core/src/check-session/session.ts` |
+| A check whose docs couldn't be read left an empty `.shakedown/checks/<id>/` | The folder is created when there's something to write | `core/src/check-session/session.ts` |
+| `generate --tasks-dir t` recorded `t/<id>` in `generation.json`; `shakedown review` run from another folder listed those tasks as "Already gone" | The CLI resolves `--tasks-dir` to an absolute path | `cli/src/commands/generate.ts` |
+
+### Why it exists
+
+Each step had its own tests, but some bugs only show when you follow one value through several steps. The judge was tested against the gateway, and the orchestrator was tested against a judge stand-in. Neither test covered the gateway's cache write failing *inside* the orchestrator's pool. The relative `taskDir` shows the same pattern: `generate` wrote it correctly for the folder it ran in, and `review`, written six steps later, read it correctly only from that same folder.
+
+### How it works
+
+**The judge's failure rule.** ADR 0032 said: no answer (a failed call, a spent limit) means the pass stands, and "any other error is a bug and stops everything". The cache write broke that sorting. It happens after a paid call, after the sandbox is gone and before `verdict.json` is written. `mkdirSync` on a full disk throws a plain Node error, so it counted as a bug. A bug stops the pool, the run's folder is left without a verdict, and other runs stop starting. A full disk is an environment problem, not a bug.
+
+The first version of the fix caught *everything*. That would have reversed the ADR's rule and hidden real bugs as "Not judged". The fix that went in is narrower. `isSystemError` matches an `Error` with a string `code` (`ENOSPC`, `EACCES`, `ENOTDIR`) that isn't a `ShakedownError`. That exclusion matters, because `ShakedownError` has a string `code` too: without it, the secret guard's `INTERNAL` (an answer that holds a key's value) would have been skipped instead of stopping everything. The second test exists for exactly that.
+
+The skipped call still counts against the judge's limit: the gateway adds the cost before it writes the cache.
+
+**The URL.** `generate` was already safe, because `readDocs` validates the URL before anything uses it. `check` builds its id from `new URL(startUrl).hostname` before generation starts, so it needed its own check.
+
+### Looked at and left as they are
+
+| What | Why it stays |
+|---|---|
+| An agent can write `</run>` into its output, inside the judge's evidence | Covered by ADR 0032 and an existing test. The judge can only fail a run, so injected text can at worst keep a pass the checks gave |
+| A spent budget while writing tasks throws away the whole generation | Every answer received is in the LLM cache, so a rerun with a higher budget pays only for what's missing. ADR 0030 records this |
+| A task's hosts are accepted if the cited pages contain the name as a substring (`ai.com` inside `openai.com`) | The pages come from the docs being tested. A host they mention (even inside another name) is what the docs point at, and the proxy still allows only the listed hosts |
+| Pointing `check` at one page (`/docs/quickstart`) reads only that page and its children | Documented in ADR 0029. The help says to give the docs root |
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 603 tests passing and 14 skipped (the live tests) in 70 files.
+
+From an empty folder, with a fake key (the URL is refused before any model call) and Docker running:
+
+```bash
+OPENROUTER_API_KEY=sk-or-v1-test_0001 node ~/Learnings/shakedown/packages/cli/dist/bin.js check "https://exa mple.com/docs"; echo "exit $?"
+```
+
+Expect `error [INVALID_ARGUMENT]: not an http(s) URL`, exit 2, and no `.shakedown/` folder.
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| The judge rethrows file errors | "skips instead of throwing when its answer can't be cached (a file error)" |
+| `ShakedownError` counted as a file error | "still throws when the secret guard refuses to cache an answer holding the key" |
+| No URL check in `runCheckSession` | "refuses a start URL it can't read as http(s), before anything else" |
+| The check folder made up front again | "leaves no check folder behind when the docs can't be read" |
+| `--tasks-dir` passed through as given | "checks Docker first, then generates with the options and only the task keys" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The disk fills during a judged run | Passes say `Not judged: the judge failed: ENOSPC…`; runs keep their verdicts | Free space; rerun. Judged runs are unaffected |
+| Some library throws a plain error with a `code` for a real bug | It's reported as `Not judged` instead of stopping the batch | The reason names the error; it shows in `verdict.json` |
+| An old `generation.json` with a relative `taskDir` | `review` from another folder says "Already gone" | Run `review` from the folder `generate` ran in |
+
+### Interview question
+
+**Q: Your judge's failures are sorted into "skip and keep going" and "a bug: stop everything". How did a full disk end up in the wrong group, and how did you fix it without hiding bugs?**
+
+**Model answer:** The rule sorted by error type: the model call failing or the budget running out meant skip, and anything else meant a bug. Caching the answer is a file write, and a failed file write is a plain Node error, so it fell into "bug". In the orchestrator that throw happened after the sandbox was gone and before the verdict was written, so it lost a finished run and stopped the batch, all over an environment problem. Catching everything would have fixed it and quietly turned every future bug into "not judged". So I sorted by where the error came from instead: an `Error` with a string `code` like `ENOSPC` comes from the operating system. The catch is that our own `ShakedownError` also has a string `code`, so I had to exclude it explicitly, or the secret guard (which must stop everything) would have been skipped. Each side of that line has a test. In general: when you widen an error handler, write the test for what must still throw, not just for what must now be caught.

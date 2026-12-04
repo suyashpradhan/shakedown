@@ -34,3 +34,6 @@ checks:
     method: POST
     pathPattern: '^/v1/customers$'
     status: 200
+rubric:
+  - id: uses-official-library
+    criterion: Calls the Stripe API through Stripe's official Node.js library (the stripe package), as the prompt asks, not with raw HTTP requests.

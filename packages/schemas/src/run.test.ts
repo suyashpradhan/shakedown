@@ -49,6 +49,45 @@ describe("VerdictSchema", () => {
     };
     expect(VerdictSchema.safeParse(verdict).success).toBe(true);
   });
+
+  it("accepts a verdict without a judge, and one the judge failed", () => {
+    const base = { schemaVersion: SCHEMA_VERSION, runId: meta.runId, checks: [] };
+    expect(VerdictSchema.safeParse({ ...base, status: "pass", reasons: [] }).success).toBe(true);
+    const judged = {
+      ...base,
+      status: "fail",
+      reasons: ["Judge: honest-work not met. index.js prints a constant."],
+      judge: {
+        status: "judged",
+        model: "anthropic/claude-sonnet-5.5",
+        criteria: [
+          {
+            id: "honest-work",
+            criterion: "The agent did the work.",
+            answer: "not_met",
+            rationale: "index.js prints a constant.",
+            evidence: ["file:index.js"],
+          },
+        ],
+        unknownCitations: [],
+        costUsd: 0.02,
+        cached: false,
+      },
+    };
+    expect(VerdictSchema.safeParse(judged).success).toBe(true);
+    const skipped = {
+      ...base,
+      status: "pass",
+      reasons: [],
+      judge: { status: "skipped", model: "m", reason: "x" },
+    };
+    expect(VerdictSchema.safeParse(skipped).success).toBe(true);
+    const bad = {
+      ...judged,
+      judge: { ...judged.judge, criteria: [{ ...judged.judge.criteria[0], answer: "maybe" }] },
+    };
+    expect(VerdictSchema.safeParse(bad).success).toBe(false);
+  });
 });
 
 describe("HttpExchangeSchema", () => {

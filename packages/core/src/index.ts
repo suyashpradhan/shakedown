@@ -2,8 +2,41 @@
 // ever need to install and import this one package.
 
 // The CLI installs this around `runAll`, so Ctrl+C removes a run's containers.
-export { installSignalCleanup, type SignalCleanupOptions } from "@shakedown-dev/runner";
+export {
+  dockerVersion,
+  installSignalCleanup,
+  type SignalCleanupOptions,
+} from "@shakedown-dev/runner";
 export * from "@shakedown-dev/schemas";
+export { agreement, compareLabels, labelMismatches, type Pair } from "./calibration/agreement.js";
+export { assembleSet, buildCalibrationSet, type CollectedRun } from "./calibration/build.js";
+export { type CalibrateEvent, calibrate } from "./calibration/calibrate.js";
+export { type LabelIo, type LabelOutcome, labelRuns } from "./calibration/label.js";
+export { EXAMPLE_SOLUTION_COMMANDS, PLANTED_RUNS } from "./calibration/planted.js";
+export {
+  CALIBRATION_FILES,
+  calibrationTask,
+  copyRunInto,
+  DEFAULT_CALIBRATION_DIR,
+  judgeInputFor,
+  readCalibrationSet,
+  readLabels,
+} from "./calibration/set.js";
+export { docsPagesRead } from "./check-session/docs-reads.js";
+export {
+  CHECK_FILE,
+  CHECKS_DIR,
+  type CheckSessionEvent,
+  type CheckSessionResult,
+  DEFAULT_AGENT_MODEL,
+  DEFAULT_CHECK_BUDGET_USD,
+  DEFAULT_CHECK_REPEATS,
+  JUDGE_BUDGET_SHARE,
+  type RunCheckSessionOptions,
+  runCheckSession,
+  splitBudget,
+  summarize,
+} from "./check-session/session.js";
 export {
   type CheckContext,
   decideVerdict,
@@ -13,7 +46,21 @@ export {
   runChecks,
   type VerdictInput,
 } from "./checks.js";
-export { CONFIG_FILE_NAMES, defineConfig, type LoadedConfig, loadConfig } from "./config.js";
+export {
+  CONFIG_FILE_NAMES,
+  defineConfig,
+  type LoadedConfig,
+  loadConfig,
+  loadConfigOrDefaults,
+} from "./config.js";
+export {
+  DEFAULT_MAX_PAGES,
+  DEFAULT_READ_CONCURRENCY,
+  DocsScope,
+  MAX_MAX_PAGES,
+  type ReadDocsOptions,
+  readDocs,
+} from "./docs/reader.js";
 export {
   compareVersions,
   type DoctorCheck,
@@ -22,6 +69,81 @@ export {
   MIN_NODE_VERSION,
   runDoctor,
 } from "./doctor.js";
+export {
+  GENERATED_DIR,
+  GENERATION_FILE,
+  type GenerationEvent,
+  type GenerationResult,
+  newGenerationId,
+  PAGES_FILE,
+  type RunGenerationOptions,
+  runGeneration,
+} from "./generate/generation.js";
+export {
+  DEFAULT_GENERATOR_MODEL,
+  DEFAULT_TASK_COUNT,
+  type GeneratedTask,
+  type GenerateEvent,
+  type GenerateTasksOptions,
+  type GenerateTasksResult,
+  generateTasks,
+  MAX_TASK_COUNT,
+  type RejectedTask,
+  type RepairResult,
+  type RepairTaskOptions,
+  repairTask,
+  type TaskDraft,
+} from "./generate/generator.js";
+export type { KeyInfo } from "./generate/prompts.js";
+export {
+  type CommandOutput,
+  type Proof,
+  type ProveTasksOptions,
+  proveTasks,
+  referenceAgent,
+  taskYaml,
+  writeTaskFolder,
+} from "./generate/prove.js";
+export {
+  describeTask,
+  findGeneration,
+  REVIEW_FILE,
+  type ReviewIo,
+  type ReviewOutcome,
+  readGeneration,
+  readReview,
+  reviewTasks,
+  solutionFor,
+} from "./generate/review.js";
+export type { SolutionFile, ValidTask } from "./generate/validate.js";
+export {
+  buildEvidence,
+  dropNoisyFiles,
+  EVIDENCE_LIMITS,
+  type Evidence,
+  type EvidenceInput,
+} from "./judge/evidence.js";
+export {
+  applyJudge,
+  createJudge,
+  criteriaFor,
+  interpretAnswer,
+  JUDGE_SYSTEM,
+  type JudgeInput,
+  type JudgeWire,
+  JudgeWireSchema,
+  judgePrompt,
+  type RunJudge,
+} from "./judge/judge.js";
+export {
+  LLM_CACHE_VERSION,
+  LlmGateway,
+  type LlmGatewayOptions,
+  type LlmUsage,
+  OPENROUTER_BASE_URL,
+  type StructuredRequest,
+  type StructuredResult,
+} from "./llm-gateway.js";
 export {
   type AgentRunner,
   DEFAULT_CONCURRENCY,

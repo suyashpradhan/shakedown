@@ -45,6 +45,20 @@ const BudgetSchema = z
     path: ["maxUsdPerRun"],
   });
 
+/** Default model for Shakedown's own judgement calls. */
+export const DEFAULT_JUDGE_MODEL = "anthropic/claude-sonnet-5.5";
+
+/**
+ * The judge (ADR 0032). Off unless this section is present: it calls a model
+ * for every run that passes its checks. `judge: {}` turns it on with defaults.
+ */
+const JudgeConfigSchema = z.strictObject({
+  /** OpenRouter model id. */
+  model: z.string().min(1).default(DEFAULT_JUDGE_MODEL),
+  /** Stop judging once judge calls have cost this much, in US dollars. Later passes stand unjudged. */
+  maxUsd: z.number().positive().max(100).default(2),
+});
+
 /**
  * `shakedown.config.ts`. Written by people, so unknown keys are rejected.
  * Holds the *names* of secret variables, never their values.
@@ -64,6 +78,7 @@ export const ShakedownConfigSchema = z.strictObject({
   budget: BudgetSchema.prefault({}),
   /** Extra hosts the sandbox may reach, beyond the model provider and the task targets. */
   allowHosts: z.array(HostnameSchema).default([]),
+  judge: JudgeConfigSchema.optional(),
   secrets: z
     .array(SecretSpecSchema)
     .default([])

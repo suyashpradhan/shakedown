@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  type Model,
   parseOrThrow,
   type ShakedownConfig,
   type ShakedownConfigInput,
@@ -69,6 +70,35 @@ export async function loadConfig(
     config,
     paths: { tasksDir: resolve(dir, config.tasksDir), outDir: resolve(dir, config.outDir) },
     hash: sha256Hex(canonicalJson(config)),
+  };
+}
+
+/**
+ * The config file if there is one, else Shakedown's defaults as if an empty
+ * config sat in `cwd`: tasks in `./tasks`, results in `./.shakedown`, no
+ * secrets. A config must name a model, so the defaults use `defaultModel`.
+ * Commands that work without a config (`generate`, `check`) use this.
+ *
+ * @throws ShakedownError `CONFIG_NOT_FOUND` when `configPath` is given and missing, or `INVALID_CONFIG`
+ */
+export async function loadConfigOrDefaults(options: {
+  cwd?: string;
+  configPath?: string;
+  defaultModel: Model;
+}): Promise<LoadedConfig & { fromFile: boolean }> {
+  const cwd = options.cwd ?? process.cwd();
+  const exists = CONFIG_FILE_NAMES.some((name) => existsSync(join(cwd, name)));
+  if (options.configPath !== undefined || exists) {
+    const path = options.configPath === undefined ? {} : { configPath: options.configPath };
+    return { ...(await loadConfig({ cwd, ...path })), fromFile: true };
+  }
+  const config = ShakedownConfigSchema.parse({ models: [options.defaultModel] });
+  return {
+    path: join(cwd, CONFIG_FILE_NAMES[0]),
+    config,
+    paths: { tasksDir: resolve(cwd, config.tasksDir), outDir: resolve(cwd, config.outDir) },
+    hash: sha256Hex(canonicalJson(config)),
+    fromFile: false,
   };
 }
 
