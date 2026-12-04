@@ -9,6 +9,7 @@ import {
   type SkippedPage,
 } from "@shakedown-dev/schemas";
 import { sha256Hex } from "../hash.js";
+import { mapLimit } from "../map-limit.js";
 import { SHAKEDOWN_VERSION } from "../version.js";
 import {
   absolute,
@@ -441,22 +442,4 @@ function pathOf(url: string): string {
 
 function unique<T>(items: T[]): T[] {
   return [...new Set(items)];
-}
-
-/** Runs `task` over `items` with at most `limit` in flight. */
-async function mapLimit<T, R>(
-  items: T[],
-  limit: number,
-  task: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let index = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (index < items.length) {
-      const i = index++;
-      results[i] = await task(items[i] as T);
-    }
-  });
-  await Promise.all(workers);
-  return results;
 }
