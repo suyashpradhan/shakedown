@@ -27,6 +27,8 @@ export const ERROR_CODES = {
   SANDBOX_FAILED: "environment",
   CLEANUP_FAILED: "environment",
   RUN_UNREADABLE: "environment",
+  LLM_FAILED: "environment",
+  BUDGET_EXCEEDED: "config",
   INTERNAL: "internal",
 } as const satisfies Record<string, ErrorCategory>;
 

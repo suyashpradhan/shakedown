@@ -23,9 +23,12 @@
     "!**/*.test.*"
   ],
   "dependencies": {
+    "@openrouter/ai-sdk-provider": "3.1.0",
     "@shakedown-dev/runner": "workspace:*",
     "@shakedown-dev/schemas": "workspace:*",
-    "yaml": "2.9.1"
+    "ai": "7.0.184",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
   },
   "publishConfig": {
     "access": "public"

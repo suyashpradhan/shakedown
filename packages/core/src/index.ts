@@ -23,6 +23,15 @@ export {
   runDoctor,
 } from "./doctor.js";
 export {
+  LLM_CACHE_VERSION,
+  LlmGateway,
+  type LlmGatewayOptions,
+  type LlmUsage,
+  OPENROUTER_BASE_URL,
+  type StructuredRequest,
+  type StructuredResult,
+} from "./llm-gateway.js";
+export {
   type AgentRunner,
   DEFAULT_CONCURRENCY,
   type FinishedRun,
