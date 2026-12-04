@@ -2862,3 +2862,95 @@ Guards broken on purpose (all 3 caught):
 **Q: Your benchmark reported a 67% pass rate, and every failure turned out to be correct work. How did that happen, and how do you stop it happening again?**
 
 **Model answer:** A model-generated test included a check that no request to the API host ever returned an error. It sounds like hygiene, but agents explore. They try a plausible URL, get a 404, read the docs and find the right one. So the check measured how few wrong guesses an agent made, not whether it did the work. I found it by reading the raw evidence of each failure instead of trusting the aggregate. Every outcome check had passed, and one process check had failed. The fix had two parts. First, I took the check out of the generator's vocabulary at the schema level, so the model can't produce it, and the prompt says why. Second, the signal behind it is real, so I kept it as a measure, wrong requests before success, for the analysis rather than a pass/fail. The general lesson: before you attribute failures, separate outcome checks from process checks, and look at a few failures by hand before trusting a rate.
+
+## Step 3.3: run summaries and the failure step
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0037](decisions/0037-run-summary-and-failure-step.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/analyze/summary.ts` | `summarizeRun` and `loadRunSummary`: a run in brief, and its failure step. `requestSteps` places each recorded request in the step that made it. `checkKind` splits outcome and process checks |
+| `core/src/checks.ts` | `matchesHttpCheck`, taken out of the `httpRequestMade` check so the summary uses the same rule |
+| `core/src/check-session/docs-reads.ts` | `docsPageOf`, the per-request half of `docsPagesRead` |
+| `core/src/judge/evidence.ts` | `stepLine` exported: failure context uses the judge's step format |
+| Tests | Request placement (parallel calls, the `/api` vs `/api-docs` boundary, clock skew), counts, docs, guesses before the first hit, the timeline and its cap, each failure rule and their order |
+
+### Why it exists
+
+Phase 3 explains failures, and that starts with two questions per run: what happened, and where it went wrong. A whole trajectory is too big to send to a model for every failed run, and a finding needs a step to point at. The first real check added a third need. All four failures there had done the work and failed only a check on how they did it, so a summary must show outcome and process failures apart, or every later step blames the docs.
+
+### How it works
+
+**Code, not a model.** Everything here is mechanical: which checks failed, which requests failed, where. Code does that for free, the same way every time, with tests. The classifier in 3.4 is where judgment is needed, and it will read this summary rather than the raw run.
+
+**Placing requests.** The proxy's records aren't in the trajectory, so each request is matched to the latest tool call or shell command that started before it (with 250 ms for clock skew). OpenCode runs calls in parallel. In the real run, `/api-docs` and `/docs` were fetched in the same second and reached the proxy in the opposite order. So when calls start together, the one whose input names the request's URL wins. The match must end at a path boundary: without that, `/api` "matches" a call for `/api-docs`. Requests from the agent's own program (`node index.js`) fall to the shell step that ran it.
+
+**What's in a summary:** counts; failed checks marked `outcome` (result) or `process` (how), with `onlyProcessFailed`; the product's traffic with `failedBeforeFirstHit` (wrong guesses before the first request an HTTP check accepts); docs read, including whether the agent opened `llms.txt` or a spec; and a timeline of up to 40 events. The timeline includes a `first_hit` event for each HTTP check: the moment the agent found the right call.
+
+**The failure step** is chosen by named rules, most specific first: `agent_error`, `ran_out`, `wrong_request`, `missing_request`, `bad_output`, `process_only`, `unlocated`. HTTP rules come before output rules because a wrong request is upstream of wrong output. Each step says which rule chose it and why, and carries `firstTrouble` (where trouble started, which may be earlier) and three evidence lines on each side.
+
+**On the real check** (12 runs from esimadvice.com), the summary reproduces what reading the runs by hand found:
+
+```
+FAIL esim-price-index-top3-per-gb r0 · 44 steps · http 10 (4 failed, before first hit: 4) · docs 1
+  failed: no-http-errors (process) · onlyProcess=true
+  failure: S3 process_only (first trouble S3): only no-http-errors failed: GET esimadvice.com/api → 404
+    S3 request_failed: GET esimadvice.com/api → 404
+    S5 request_failed: GET esimadvice.com/global-esim-data-price-index → 404
+    S10 request_failed: GET esimadvice.com/api-docs → 404
+    S12 request_failed: GET esimadvice.com/docs → 404
+    S30 docs_read: GET esimadvice.com/developers
+    S39 file_edit: create index.js
+```
+
+The 8 passing runs show 0 guesses. The 3 runs of the integration task each read 4 docs pages, including `llms.txt` and the spec. The 3 runs of the plans task read one docs page each.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 653 tests passing and 14 skipped in 72 files.
+
+To summarize a real check's runs, from the repo root, with the check's folder:
+
+```bash
+node --input-type=module -e 'import { readFileSync } from "node:fs"; import { join } from "node:path"; const c = await import("./packages/core/dist/index.js"); const dir = process.argv[1]; const check = JSON.parse(readFileSync(join(dir, "check.json"), "utf8")); const store = new c.RunStore(".shakedown"); for (const r of check.runs) { const s = c.loadRunSummary(store, r.runId, c.loadTask(join(dir, "tasks", r.taskId)).manifest); console.log(s.status, s.taskId, s.http.failedBeforeFirstHit, s.failure?.rule ?? "", s.failure?.why ?? ""); }' .shakedown/checks/<checkId>
+```
+
+Expect one line per run. Failed runs show a rule and why.
+
+Guards broken on purpose (all 9 caught):
+
+| Break | Caught by |
+|---|---|
+| Placement ignores the URL (the latest call always wins) | "places each request in the call that made it…" (and 2 more) |
+| URL match without the path boundary | "doesn't take /api for the start of /api-docs" |
+| No clock-skew allowance | "allows a little clock skew, and leaves out requests before any call" |
+| Model calls counted as product traffic | "counts the run, its traffic and the docs it read, leaving out model calls" (and 1 more) |
+| `httpRequestMade` counted as an outcome check | "calls HTTP checks process checks and the rest outcome checks" |
+| `onlyProcessFailed` true when nothing failed | "counts the run, its traffic…" |
+| Guesses counted including the hit itself | the same test (and 1 more) |
+| Agent errors not checked first | "agent_error comes first" |
+| Outcome checks ranked before HTTP checks | "puts a failed HTTP check before a failed outcome check: the request is upstream" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Clock skew over 250 ms between proxy and sandbox | Requests land one step early, or not at all | Both run on the same Docker host, so skew should be tiny; widen `skewMs` if summaries show unplaced requests |
+| Many identical calls in parallel (same URL) | Requests swap between those calls | Harmless: the calls are the same |
+| A program that fails for a reason unrelated to its last edit | `bad_output` points at the edit, not the cause | The rule and why are shown; the classifier reads the context and can disagree |
+| Another agent adapter that doesn't emit tool calls with their inputs | Placement falls back to time only | Each adapter must keep tool inputs; the summary still works, less precisely |
+| A very long run | Middle events dropped | `omittedEvents` says how many; the failure step and its context are kept separately |
+
+### Interview question
+
+**Q: You need to explain thousands of failed agent runs with an LLM. How do you keep it affordable and trustworthy?**
+
+**Model answer:** Split the work by what needs judgment. Most of what a failure analysis needs is mechanical: which checks failed, which requests failed and where, whether the agent read the docs, how many wrong guesses it made before the right call. I compute all of that in code from the run's records. It's free, the same every time, and unit-tested. The model only gets the judgment calls, such as "is this a docs gap or the agent ignoring the docs?", and it reads a small typed summary with citable step labels instead of a 25,000-token trajectory. Two details made the summary trustworthy. First, I split checks into outcome checks and process checks, because on our first real run every "failure" had correct output and failed only a process check. Second, I placed HTTP requests into the trajectory by time *and* by the URL in the tool call, because agents make parallel calls and their requests arrive out of order. I validated it against real runs I had diagnosed by hand: it reproduced my conclusions exactly.
