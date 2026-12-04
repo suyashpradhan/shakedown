@@ -134,6 +134,7 @@ hint: See the task format in docs/tasks.md.
 | `SANDBOX_FAILED` | environment | 3 | A run's proxy or sandbox couldn't be started, or the sandbox went away mid-run |
 | `CLEANUP_FAILED` | environment | 3 | A run's containers or networks couldn't be removed; the next run sweeps them |
 | `RUN_UNREADABLE` | environment | 3 | A run folder's file is missing, damaged, or written by a newer Shakedown |
+| `DOCS_UNREADABLE` | environment | 3 | No page of the docs URL could be read, or its `robots.txt` disallows it or says no to AI input |
 | `LLM_FAILED` | environment | 3 | A call to the model provider failed, or its answer didn't match the expected shape |
 | `BUDGET_EXCEEDED` | config | 2 | The spend limit for model calls (generating tasks, judging) has been reached |
 | `INTERNAL` | internal | 70 | Shakedown detected a state that should be impossible: a bug |

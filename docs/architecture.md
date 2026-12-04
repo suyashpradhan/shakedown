@@ -74,7 +74,7 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Storage | core | One folder of files per run: atomic writes, a secret guard on every write, versioned reads. A SQLite index comes when queries need it ([ADR 0023](decisions/0023-run-store.md)) | 1 ✓ (files) |
 | Tasks | core | Load task folders: `task.yaml` (manifest and checks), `prompt.md`, `fixtures/`; hash each folder ([tasks.md](tasks.md)) | 1 ✓ |
 | Orchestrator | core + cli | Expand task × agent × model × repeat; a worker pool (default 2, max 8); each run from empty sandbox to saved verdict; stop on spent budget or a refused key; `shakedown run` ([ADR 0024](decisions/0024-orchestrator.md)). Retries, streamed events and the step limit are deferred | 1 ✓ |
-| Docs reader | core | `llms.txt`, sitemap, pages → markdown page map | 2 |
+| Docs reader | core | Docs URL → page map: pages found by `llms.txt`, sitemap or links; markdown as served, or the HTML page's main content converted; same site and path only; honours `robots.txt` and `Content-Signal` ([ADR 0029](decisions/0029-docs-reader.md)) | 2 ✓ |
 | Task generator | core | Page map → tasks with at least one deterministic check | 2 |
 | Judge | core | LLM rubric for what code can't check; calibrated | 2 |
 | LLM gateway | core | Shakedown's own model calls: structured output (AI SDK + OpenRouter), reported cost, spend limit, file cache, redacted errors ([ADR 0028](decisions/0028-llm-gateway.md)). Vertex deferred | 2 ✓ (OpenRouter) |
@@ -92,6 +92,7 @@ The concepts, named the same everywhere. `Target`, `Task`, `Check`, `Run`, `Traj
 | Concept | One line |
 |---|---|
 | `Target` | What's under test: docs URL, optional `llms.txt` and OpenAPI, package and version |
+| `PageMap` | The docs as read: each page's URL, title and markdown, how pages were found, and what was skipped |
 | `Task` | A realistic developer request plus setup and checks |
 | `Check` | A deterministic pass/fail assertion with evidence |
 | `Run` | One execution: task × agent × model × repeat index |

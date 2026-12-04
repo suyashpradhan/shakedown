@@ -1898,3 +1898,108 @@ Guards broken on purpose:
 **Q: Your tool calls an LLM with users' money. How do you make sure it can't overspend, and what's the honest limit of that guarantee?**
 
 **Model answer:** Every call goes through one gateway. It reads the cost the provider reports for each call, adds it up, and refuses to start a new call once the total reaches the limit. Two details matter. First, if the provider doesn't report a cost, the call is an error. Treating it as zero would quietly turn the limit off, and a safety control should fail closed. Second, the check happens before a call, but the price is only known after it, so concurrent calls can each go over by one call. I bound that by requiring a maximum output length on every request, and I state the overshoot in the docs instead of claiming a hard cap. A reservation scheme would need a price table, and price tables go out of date. On top of that, a content-addressed cache means asking the same question twice costs nothing. That's both a saving and what makes the judge repeatable.
+
+## Step 2.2: The docs reader
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-2-generate-judge`
+**ADR:** [0029](decisions/0029-docs-reader.md)
+**New dependencies:** `linkedom` 0.18.15 and `turndown` 7.2.5, plus `@types/turndown` 5.0.6 for development, all pinned exactly. The plan also had `@mozilla/readability`. We tested it first and left it out (see "How it works").
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/docs.ts` | `PageMap`, `DocsPage`, `SkippedPage`, `HttpUrlSchema` |
+| `schemas/src/errors.ts` | `DOCS_UNREADABLE` |
+| `core/src/docs/reader.ts` | `readDocs(url)`: scope, discovery, reading, ordering, duplicates |
+| `core/src/docs/discover.ts` | Parsers for `llms.txt`, sitemaps and page links |
+| `core/src/docs/robots.ts` | A small `robots.txt` reader, with `Content-Signal` |
+| `core/src/docs/fetch.ts` | One GET with a timeout, a size cap and redirects kept on the same site |
+| `core/src/docs/html-to-markdown.ts` | The page's main content, as markdown with fenced code and pipe tables |
+| `core/src/docs/*.test.ts` | 55 tests: parsers, converter, and the reader against fake sites on localhost |
+| `core/src/docs/reader.live.test.ts` | Resend, Docusaurus and Open-Meteo, one per discovery mode; off by default |
+
+### Why it exists
+
+`shakedown check <url>` starts with only a URL. Before anything can generate tasks, the docs have to become text, and that has to work whatever the site is built with: Mintlify, Docusaurus, or a hand-built site. The page map is also the list Phase 3 checks agents against, for "which pages did the agent read?".
+
+### How it works
+
+**We measured before choosing an extractor.** Readability, Firefox's reader view as a library, was in the plan. On four real docs pages it kept 1 of Resend's 6 code blocks and 12 of Docusaurus's 24. It scores paragraphs of prose, and code blocks don't look like prose. Taking the page's `<main>` element and removing navigation kept everything. That turned a "maybe" into a decision we can defend with numbers.
+
+**Three ways to find pages.** We looked at how real sites publish their page lists, then built around that:
+
+- **`llms.txt`:** a markdown list of links the author wrote for language models (llmstxt.org). It's the best source, so it's read first. Mintlify and Stripe also link `.md` versions of every page, so no HTML conversion is needed.
+- **Sitemap:** lists everything, including old versions. Docusaurus's sitemap starts with `/docs/2.x/...`. So the start page's own links (its navigation) go first, and version-like paths go last.
+- **Links:** breadth-first from the start page, for sites like Open-Meteo that have neither.
+
+**Scope is a security boundary, not just tidiness.** An `llms.txt` is someone else's file. If the reader followed any link in it, a docs site could point Shakedown at `http://169.254.169.254/` (a cloud metadata service) or at another company's site. So only URLs on the start URL's origin and under its path are read. Redirects are followed by hand: `fetch` would quietly follow a redirect to another site, so it's set to `redirect: "manual"`, and each `Location` is checked before the next request is made. A test runs a second server and checks it gets no requests at all.
+
+**Being a polite crawler.**
+- **Identification:** a `User-Agent` that names Shakedown and links to the repo.
+- **`robots.txt`:** honoured, including wildcards and the "longest rule wins" order.
+- **Content signals:** sites can say what their content may be used for, with lines like `Content-Signal: ai-input=yes` (Stripe and Resend both do). Reading docs to generate tasks is AI input, so `ai-input=no` makes the reader refuse the whole site.
+- **Load:** four requests at a time, with a timeout and a size cap per page.
+
+**One finicky bug, found by a test.** Pages in a wave are read concurrently. The first version removed duplicates as responses arrived, so when two links had the same content, the page kept was whichever responded first. The duplicates test failed about half the time. Now every result carries the position it had when it was found, and duplicates are removed in one pass at the end, in that order. The run is deterministic again.
+
+**Two surprises from real HTML.**
+- **Docusaurus puts the `<h1>` inside a `<header>` inside the article.** Removing all `<header>`s lost every page title. Now `<header>` is only removed when there's no `<main>`.
+- **Domino, the DOM library turndown uses inside, matches an element against itself in `querySelector`.** So every table looked like it contained a nested table, and fell back to HTML. The check now looks for a table *other than* this one.
+
+### How to test it manually
+
+```bash
+pnpm test
+```
+
+Expect 423 tests passing and 9 skipped (the live tests) in 43 files.
+
+Read a real docs site (free, no key; run from the repo root after `pnpm build`):
+
+```bash
+node --input-type=module -e '
+import { readDocs } from "./packages/core/dist/index.js";
+const map = await readDocs("https://resend.com/docs", { maxPages: 5 });
+console.log(map.discovery, map.truncated);
+for (const p of map.pages) console.log(p.format, p.markdown.length, p.title, p.url);
+console.log(map.pages[0].markdown.slice(0, 600));'
+```
+
+Try `https://docusaurus.io/docs` (sitemap) and `https://open-meteo.com/en/docs` (links) too. Or run all three as tests:
+
+```bash
+SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/docs/reader.live.test.ts
+```
+
+Guards broken on purpose:
+
+| Break | Caught by |
+|---|---|
+| Redirect to another site followed | "never follows a redirect to another site" (the other server gets a request) |
+| Scope ignores the path | 5 tests, including "reads breadth-first inside the start URL" |
+| Final URL not checked after redirects | "skips a page that redirects outside the docs on the same site" |
+| No size cap | "records pages it couldn't read, and why" |
+| `robots.txt` ignored for pages | the same test (the disallowed page is read) |
+| `ai-input=no` ignored | "refuses a site whose robots.txt says no to AI input" |
+| An HTML `llms.txt` accepted | "ignores an llms.txt answered with an HTML page" |
+| Duplicates removed in arrival order | "keeps one page when two links reach the same content" |
+| Crawl ignores the page limit | "reads breadth-first … up to the page limit" |
+| Code fence always three backticks | "makes the fence longer than any run of backticks" |
+| Nested-table check matches the table itself | "turns a simple table into a pipe table" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Docs that render only with JavaScript | Pages skipped with "may only render with JavaScript", or `DOCS_UNREADABLE` | A headless-browser mode later; for now, tasks by hand |
+| The user gives one page, not the docs root | Only that page (and pages under it) are read | The CLI help will say to give the docs root (2.7) |
+| A site's main content isn't in `<main>`/`<article>` | Page text includes menus, or is the whole body | Add the site's selector, or have the user pass one |
+| A site blocks unknown user agents | Every page `HTTP 403` | Expected; nothing to do from our side |
+| Version detection misses a scheme (`/en/stable/`) | Old versions mixed in with current pages | Extend `isOtherVersion`; start at the version you want |
+
+### Interview question
+
+**Q: Your tool reads a URL the user gives, then follows links found in files on that site. What could go wrong, and what did you do about it?**
+
+**Model answer:** The links come from a file someone else controls, so following them blindly is a server-side request forgery risk. A docs site's `llms.txt` could point the crawler at a cloud metadata address, an internal service, or another company's site. I made scope a hard rule: the start URL's origin, and its path as a prefix. Everything outside is dropped before any request. The subtle part is redirects. `fetch` follows them by default, so an in-scope URL could bounce the request elsewhere and the request would already have been made by the time I saw the final URL. So redirects are manual, and every `Location` is checked before the next hop. The test runs a second server and asserts it receives nothing. On top of that come the things a polite crawler does: honour `robots.txt` and the site's AI-use signal, identify itself, limit concurrency, time and size, and record each failed page with a reason instead of failing the whole run.

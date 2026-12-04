@@ -33,7 +33,7 @@ A *shakedown run* is a new ship's first test voyage, taken to find every problem
 |---|---|---|
 | 0. Scaffold | Monorepo, build, lint, tests, CI, `shakedown --help` | Done |
 | 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | Done |
-| 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | In progress: LLM gateway |
+| 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | In progress: LLM gateway, docs reader |
 | 3. Findings, fixes, verify | Root causes, patches, measured lift, Shakedown Score | |
 | 4. CLI + dashboard | Live terminal view, `--json`, local web dashboard | |
 | 5. Share | Redacted, shareable report links | |
@@ -68,7 +68,7 @@ pnpm install
 
 CI runs install, Biome, build and tests on every pull request, with Node 22.18 and 24.
 
-Three tests are off by default, because they reach real services. Turn them on with `SHAKEDOWN_LIVE_TESTS=1`:
+Four tests are off by default, because they reach real services. Turn them on with `SHAKEDOWN_LIVE_TESTS=1`:
 
 - OpenCode against a real model. It costs about $0.002 and needs `OPENROUTER_API_KEY` (in your shell or `.env`):
   ```bash
@@ -81,6 +81,10 @@ Three tests are off by default, because they reach real services. Turn them on w
 - The LLM gateway against OpenRouter: one structured answer from Claude Sonnet 5.5, then the same request from the cache. It costs well under a cent and needs `OPENROUTER_API_KEY`:
   ```bash
   SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/llm-gateway.live.test.ts
+  ```
+- The docs reader against three real docs sites (Resend, Docusaurus, Open-Meteo), one per way of finding pages. Free, no key, but it depends on those sites:
+  ```bash
+  SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/docs/reader.live.test.ts
   ```
 
 ## Examples
