@@ -3453,3 +3453,147 @@ Guards broken on purpose (all 19 caught):
 **Q: You have an LLM propose edits to a document that code must apply exactly. How do you design the interface?**
 
 **Model answer:** I'd ask for anchored edits: each edit quotes text from the document and says replace it or insert after it. Then code finds the quote, requires exactly one match, rejects overlaps and no-ops, and builds the result. Models copy text well and count lines badly, so a unified diff with line numbers often doesn't apply, and a whole-document rewrite costs tokens in proportion to the page and can silently change unrelated text. Requiring a unique match turns ambiguity into an explicit error, and that error goes back to the model once with what to fix ("quote more so it occurs once"), which repairs most mistakes cheaply. The edits are the stored artifact; the diff for humans is computed from them. Then I check content, not just form: every fix must cite a step of a failed run, facts must come from evidence I show (including a reference solution proven against the live API), and a deterministic overlap check stops it from pasting the task's own wording into the docs. Finally I'd say plainly what this doesn't prove: a well-formed, grounded patch can still not help. Only re-running the agents with it applied measures that.
+
+## Step 3.8: experiments, `shakedown verify`, and measured lift at the end of `check`
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0042](decisions/0042-experiments.md)
+**New dependencies:** none. The statistics are about 40 lines of code.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/src/proxy.ts`, `images/proxy/shakedown_proxy.py` | A `serve` list in the proxy's config: a GET to a listed host and path is answered by the proxy with the given page and never sent on. The exchange is recorded with `served.label`. `servedPath` / `_route` match paths the same way on both sides |
+| `runner/src/run-environment.ts` | `files`: plain-named files added at the top of the workspace, replacing a task file of the same name (`workspaceEntries`) |
+| `core/src/orchestrator.ts` | `RunArm`, and arms in `planRuns` and `runAll`: each repeat runs once per arm, arms innermost, so the two sides alternate. A run's arm decides what the proxy serves, which files it gets, its `meta.json` `experiment` tag and its id |
+| `schemas/src/experiment.ts` | `ArmTally`, `Lift`, `ExperimentRecord` (measured, not verifiable, skipped) and `CheckExperimentsSchema` for `experiments.json`. `RunMeta.experiment`, `HttpExchange.served` and `costUsd.verify` |
+| `core/src/experiment/stats.ts` | `wilson`, `liftBetween` (Newcombe's interval), `outcomeOf` |
+| `core/src/experiment/verify.ts` | `planExperiment` (a fix → two arms, or why not), `verifyCheck` (runs, tallies, saves, merges), `selectFixes`, `agentsMarker`, `readExperiments` |
+| `core/src/check-session/session.ts` | Step 6 of `check`: experiments on the top 3 proposed fixes with a quarter of the budget left after writing tasks |
+| `cli/src/commands/verify.ts` | `shakedown verify [fixId]` with `--check`, `--repeats`, `--budget`, `-j`; `liftLine` for `check` and `analyze` |
+| `cli/src/commands/check.ts`, `analyze.ts` | `--no-verify`; each fix's lift under it; how many fixes held up; `experiments` in the cost line |
+| Tests | `stats.test.ts` (7, against Newcombe's published values), `verify.test.ts` (9), `verify.docker.test.ts` (1, real Docker), `workspace-entries.test.ts` (8), `verify.test.ts` in the CLI (8), new cases in `proxy.test.ts`, `proxy-image.test.ts`, `test_shakedown_proxy.py`, `orchestrator.test.ts`, `session.test.ts` and `check.test.ts` |
+
+### Why it exists
+
+A fix is a guess until it's tested. The point of Shakedown is the claim "this change makes agents succeed more", and that claim needs a measurement that can't be argued with:
+- the same tasks and model, with and without the change;
+- enough repeats to tell an effect from noise;
+- a rule for "it worked" that code applies, not an LLM.
+
+Without this step, every fix in the report is a proposal.
+
+### How it works
+
+**Two arms, alternating.** `planRuns` puts the arm innermost: repeat 0 baseline, repeat 0 fix, repeat 1 baseline, and so on, in one `runAll` call. So the arms share the budget, the concurrency and the time window. If the API slows down for two minutes, both arms feel it.
+
+**A docs patch is served by the proxy, in both arms** (your choice). The fixer's edits apply to the page's markdown in `pages.json`, so code builds two versions:
+- the baseline gets the markdown as read;
+- the fix arm gets it patched.
+
+Each run's proxy config lists that page under `serve`, and the proxy answers a GET for it itself. Serving the baseline the same way is the important part. If the baseline got the live HTML instead, a lift could come from markdown being easier to read, not from the fix. Before running, code checks the page's hash against the fix and that the edits still apply.
+
+**An `AGENTS.md` goes into the fix arm's workspace**, through the same tar that carries the task's fixtures. The baseline runs the task as it is.
+
+**The lift is computed in code.**
+- Each arm's pass rate leaves out infrastructure errors.
+- Lift = fix rate − baseline rate, with a 95% interval: Newcombe's method, built from each arm's Wilson interval.
+- `improved` only when the whole interval is above 0 (your choice). With 5 runs a side, 0/5 → 3/5 counts and 1/5 → 3/5 doesn't.
+- The tests pin the code to the paper's published values, including both edge cases (0 against 0, and 10/10 against 0/20).
+
+**"Reached".** Each arm counts the runs that met its version of the fix:
+- for a docs patch, the proxy's `served` label in the run's HTTP record;
+- for an `AGENTS.md`, its longest line, JSON-escaped, found in a model request's body.
+
+It's reported, never used to filter. Keeping only the runs that read the docs would compare careful agents with careless ones. That's the same reason trials analyse by intention to treat.
+
+**The tasks are the finding's own** (your choice). Every report says so, because the fixer saw them and the lift is optimistic for other tasks.
+
+**Budget.** `verify` gives each experiment an equal share of what's left (default $1 in all). `check` sets aside a quarter of what's left after writing tasks, taken from the agents. On the esimadvice check a Haiku run cost about $0.0055, so an experiment on one task (10 runs) costs about $0.06.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm build && pnpm test
+```
+
+Expect 795 tests passing and 16 skipped in 89 files.
+
+The whole chain offline, in real Docker, no model calls (about 30 seconds). A scripted agent writes `index.js` only if the page the proxy served it names the price index, so only the fix arm can pass:
+
+```bash
+pnpm vitest run packages/core/src/experiment/verify.docker.test.ts
+```
+
+On the real esimadvice check, free (no fix was proposed, so nothing runs):
+
+```bash
+node packages/cli/dist/bin.js verify --check 20261204-124207-esimadvice-com-54c1
+```
+
+```
+Verifying .shakedown/checks/20261204-124207-esimadvice-com-54c1 · anthropic/claude-haiku-5.5 · 5 runs per task and arm · up to $1.00
+  0 fixes to verify
+
+0 fixes · 0 measured · $0.0000
+No proposed fixes to verify.
+Record: .shakedown/checks/20261204-124207-esimadvice-com-54c1/experiments.json
+```
+
+A real lift needs a check with a docs finding. That's paid, so you run it. Something like the following, on a docs site where agents fail for docs reasons (the EyeWall docs were the plan). It prints each fix's lift under it:
+
+```bash
+cd /Users/suyashpradhan/Learnings/shakedown && (set -a; . ./.env; set +a; node packages/cli/dist/bin.js check <docs-url> -n 3 --budget 3)
+```
+
+Guards broken on purpose (22 of 22 caught; one first attempt didn't compile, so it was redone as a change that did):
+
+| Break | Caught by |
+|---|---|
+| `stats.ts`: the interval uses the wrong side of the baseline's Wilson interval | the four Newcombe rows, and "writes a lift in percentage points with its interval" |
+| `stats.ts`: a positive lift counts as improved, whatever its interval | "calls 5 repeats reliable only when the whole interval is on one side of 0", "calls a lift inconclusive unless it holds across repeats" |
+| `orchestrator.ts`: arms are ignored when planning | the session's verify test and three `verify.test.ts` cases |
+| `orchestrator.ts`: served pages don't reach the proxy | the real-Docker verify test, and "gives each arm its own version of the page and its own files…" |
+| `orchestrator.ts`: the fix arm's files don't reach the workspace | "gives each arm its own version of the page and its own files…" (real Docker) |
+| Proxy addon: serves a page for any method, not just GET | the addon's own unit tests, run inside the image |
+| Proxy addon: a served exchange isn't labelled | the addon's unit tests, and "records every exchange in the shared schema…" |
+| Proxy addon: the path match keeps trailing slashes | the addon's unit tests, "answers a page on its serve list itself, over HTTPS…", the records test |
+| `proxy.ts`: the path match keeps trailing slashes | "refuses the same page twice, however its path is written", "matches the way the proxy does…" |
+| `proxy.ts`: a page on a host the proxy doesn't allow is accepted | "serves nothing by default, and refuses a page on a host it doesn't allow" |
+| `run-environment.ts`: an injected file doesn't replace the task's own | "adds a file at the top of the workspace, replacing one of the same name" |
+| `verify.ts`: the baseline is served the patched page | "serves the page as read to the baseline and patched to the fix…" |
+| `verify.ts`: a patch for a changed page is run anyway | "runs nothing for an error message, or a patch whose page changed or no longer applies" |
+| `verify.ts`: infrastructure errors count as failures | "leaves infrastructure errors out of the rates…" |
+| `verify.ts`: the first experiment may spend the whole budget | "gives each experiment an equal share of what's left, and skips once nothing is" |
+| `verify.ts`: verifying one fix drops the others' records | "replaces only the records of the fixes it verified, in fix order" |
+| `verify.ts`: the `AGENTS.md` marker isn't JSON-escaped | "is the longest line, as it appears inside a JSON request body" |
+| `session.ts`: the experiments' share isn't taken from the agents | the session's verify test, "gives the experiments a quarter when verifying is on…" |
+| `session.ts`: experiments run when verifying is off | "runs no experiment when asked not to" |
+| `session.ts`: the experiments' cost is left out of the total | the session's verify test |
+| `check.ts`: `--no-verify` is ignored | "proposes fixes for the top findings, shows each under its finding, and can be told not to" |
+| `verify.ts` (CLI): the fix id isn't passed | "takes a fix, a check, repeats, a budget and a concurrency" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| OpenCode doesn't read `AGENTS.md` from `/workspace`, or the text lands past the 64 KB preview | An `AGENTS.md` fix shows 0 of 5 reached and no lift | Look at one fix-arm run's `http.jsonl`; raise the preview size for model requests or match a hash of the file |
+| Agents find the page at another URL (a `.md` variant, `llms-full.txt`) | Fix arm reached count below its runs; lift lower than it should be | Serve the variants too, once real runs show which ones agents use |
+| The finding came from the judge, not the checks | Both arms pass on checks, lift ≈ 0 | Run the judge in experiments for such findings (costs more) |
+| Same-task optimism | Lift that doesn't hold on new tasks | Held-out tasks (deferred, labelled in every report) |
+| 5 repeats miss a real but modest effect | `inconclusive` for a fix that helps a little | `verify --repeats 10`, if it's worth the cost |
+| The first experiment overspends its share between runs | Later fixes `skipped: no budget left` | The limit is checked between runs, as in `run`; raise `--budget` |
+
+### Interview question
+
+**Q: You changed a prompt (or a doc) and your agent's success rate went from 40% to 60% over 5 runs each. Did your change work?**
+
+**Model answer:** I can't tell from that. 2 of 5 against 3 of 5 is well within what chance alone produces. A 95% interval on the difference (Newcombe's method, from Wilson intervals, which behave at small n) runs from about −0.3 to +0.6. So I'd design the measurement before claiming anything:
+- **Same conditions:** same tasks, same model, same everything except the change. The two variants run interleaved, so drift over time hits both.
+- **Only one difference:** if the change also alters the format or the delivery path, I serve the baseline through the same path, so the comparison isolates the content.
+- **A rule fixed in advance, in code:** "improved" only when the whole interval is above zero. I report the interval, not just the point estimate.
+- **Every run counts.** I don't drop runs that "didn't use" the change, because that selects on behaviour. I report how many did as a separate number.
+- **Honest about bias:** if the change was written while looking at those exact tasks, the lift is optimistic, and I say so. The real test is held-out tasks.
+
+The general lesson: with agents, the noise between identical runs is often as big as the effect you're hoping for. So repeats, intervals and a pre-registered rule aren't academic; they decide whether you ship a fix that does nothing.
