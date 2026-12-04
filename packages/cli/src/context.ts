@@ -14,12 +14,14 @@ import {
   readAnalysis,
   readCheck,
   readEnvFile,
+  readFixes,
   resolveSecrets,
   reviewTasks,
   runAll,
   runCheckSession,
   runDoctor,
   runGeneration,
+  verifyCheck,
 } from "@shakedown-dev/core";
 import { ExitCode } from "./exit-codes.js";
 import { openTerminalPrompt, type Prompt } from "./prompt.js";
@@ -62,6 +64,8 @@ export interface CliDeps {
   analyzeCheck: typeof analyzeCheck;
   readAnalysis: typeof readAnalysis;
   fixCheck: typeof fixCheck;
+  readFixes: typeof readFixes;
+  verifyCheck: typeof verifyCheck;
   openPrompt: () => Prompt;
 }
 
@@ -87,6 +91,8 @@ export const defaultDeps: CliDeps = {
   analyzeCheck,
   readAnalysis,
   fixCheck,
+  readFixes,
+  verifyCheck,
   openPrompt: openTerminalPrompt,
 };
 

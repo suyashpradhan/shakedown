@@ -11,7 +11,7 @@ import {
 import { afterAll, describe, expect, it } from "vitest";
 import type { LoadedConfig } from "./config.js";
 import type { JudgeInput, RunJudge } from "./judge/judge.js";
-import { type AgentRunner, planRuns, type RunEvent, runAll } from "./orchestrator.js";
+import { type AgentRunner, planRuns, type RunArm, type RunEvent, runAll } from "./orchestrator.js";
 import { RUN_FILES, RunStore } from "./run-store.js";
 import { Secret } from "./secrets.js";
 import { loadTasks } from "./tasks.js";
@@ -141,7 +141,26 @@ describe("planRuns", () => {
       "b m/two 1",
     ]);
   });
+
+  it("runs each repeat once per arm, arms innermost, so an experiment's sides alternate", () => {
+    const { loaded, tasks } = project(["a"], { repeats: 2 });
+    const plan = planRuns(tasks, loaded.config, [arm("baseline"), arm("fix")]);
+    expect(plan.map((r) => `${r.repeatIndex} ${r.arm?.experiment.arm}`)).toEqual([
+      "0 baseline",
+      "0 fix",
+      "1 baseline",
+      "1 fix",
+    ]);
+  });
 });
+
+function arm(side: "baseline" | "fix", page = "", agentsMd?: string): RunArm {
+  return {
+    experiment: { id: "20261204-120000-docs-gap-1", fixId: "docs-gap-1-patch", arm: side },
+    serve: [{ url: "https://docs.example.test/guide/", body: page, contentType: "text/markdown" }],
+    ...(agentsMd === undefined ? {} : { files: [{ name: "AGENTS.md", content: agentsMd }] }),
+  };
+}
 
 describe("runAll", () => {
   it("runs each task in its own sandbox and saves a complete run for each", async () => {
@@ -200,6 +219,54 @@ describe("runAll", () => {
         const path = join(store.runDir(run.runId), file);
         expect(readFileSync(path, "utf8")).not.toContain(REAL_KEY);
       }
+    }
+    expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("gives each arm its own version of the page and its own files, and tags its runs", async () => {
+    const { loaded, tasks } = project(["greet"]);
+    const seen = new Map<string, string>();
+    const outcome = await runAll({
+      loaded,
+      tasks,
+      secrets,
+      labels,
+      concurrency: 2,
+      arms: [
+        arm("baseline", "# Guide\nBASELINE PAGE\n"),
+        arm("fix", "# Guide\nFIXED PAGE\n", "Read the guide.\n"),
+      ],
+      agent: async (sandbox, spec) => {
+        // docs.example.test doesn't exist: only the proxy can answer.
+        const done = await sandbox.exec(
+          [
+            "sh",
+            "-c",
+            "curl -s https://docs.example.test/guide; cat AGENTS.md 2>/dev/null || echo NO-AGENTS",
+          ],
+          { timeoutMs: 30_000 },
+        );
+        seen.set(spec.taskId + (done.stdout.includes("FIXED") ? ":fix" : ":baseline"), done.stdout);
+        return goodAgent(sandbox, spec);
+      },
+    });
+
+    expect(outcome.runs.map((r) => r.run.arm?.experiment.arm)).toEqual(["baseline", "fix"]);
+    expect(seen.get("greet:baseline")).toBe("# Guide\nBASELINE PAGE\nNO-AGENTS\n");
+    expect(seen.get("greet:fix")).toBe("# Guide\nFIXED PAGE\nRead the guide.\n");
+    const store = new RunStore(loaded.paths.outDir);
+    for (const run of outcome.runs) {
+      const side = run.run.arm?.experiment.arm;
+      expect(run.runId).toContain(`-r0-${side}-`);
+      expect(store.read(run.runId).meta?.experiment).toEqual({
+        id: "20261204-120000-docs-gap-1",
+        fixId: "docs-gap-1-patch",
+        arm: side,
+      });
+      const served = store.readHttp(run.runId).filter((r) => r.served !== undefined);
+      expect(served.map((r) => [r.request.host, r.served?.label])).toEqual([
+        ["docs.example.test", side],
+      ]);
     }
     expect(leftovers()).toBe("");
   }, 300_000);

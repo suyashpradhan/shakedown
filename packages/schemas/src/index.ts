@@ -8,6 +8,7 @@ export * from "./common.js";
 export * from "./config.js";
 export * from "./docs.js";
 export * from "./errors.js";
+export * from "./experiment.js";
 export * from "./fix.js";
 export * from "./generation.js";
 export * from "./http.js";

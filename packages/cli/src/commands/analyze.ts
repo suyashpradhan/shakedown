@@ -6,6 +6,7 @@ import {
   createClassifier,
   DEFAULT_AGENT_MODEL,
   DEFAULT_CLASSIFIER_MODEL,
+  type ExperimentRecord,
   type Finding,
   type FixRecord,
   LlmGateway,
@@ -17,6 +18,7 @@ import { ExitCode } from "../exit-codes.js";
 import { fixLine } from "./fix.js";
 import { dollars } from "./generate.js";
 import { displayPath } from "./run.js";
+import { liftLine } from "./verify.js";
 
 // `shakedown analyze [checkId]` (ADR 0040): a check's runs summarized, the
 // failures classified (rules first, then a model reading the docs) and grouped
@@ -141,6 +143,8 @@ export function formatAnalysis(
     heading?: boolean;
     /** Each finding's fix, shown in one line under it. */
     fixes?: readonly FixRecord[];
+    /** Each fix's experiment, shown in one line under the fix. */
+    experiments?: readonly ExperimentRecord[];
   },
 ): string {
   const { color } = options;
@@ -183,6 +187,21 @@ export function formatAnalysis(
         lines.push(
           paint(color, fix.status === "proposed" ? "green" : "dim", `     ${fixLine(fix)}`),
         );
+        const experiment =
+          fix.status === "proposed"
+            ? options.experiments?.find((e) => e.fixId === fix.id)
+            : undefined;
+        if (experiment !== undefined) {
+          const style =
+            experiment.status !== "measured"
+              ? "dim"
+              : experiment.outcome === "improved"
+                ? "green"
+                : experiment.outcome === "worse"
+                  ? "red"
+                  : "yellow";
+          lines.push(paint(color, style, `     ${liftLine(experiment)}`));
+        }
       }
     });
     if (analysis.findings.some((f) => f.category === "task_defect")) {

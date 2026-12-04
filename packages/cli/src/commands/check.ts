@@ -12,6 +12,7 @@ import {
   DEFAULT_GENERATOR_MODEL,
   DEFAULT_MAX_PAGES,
   DEFAULT_TASK_COUNT,
+  type ExperimentRecord,
   type FixRecord,
   MAX_CONCURRENCY,
   MAX_MAX_PAGES,
@@ -27,11 +28,13 @@ import { formatAnalysis, printAnalysisEvent } from "./analyze.js";
 import { printFixEvent } from "./fix.js";
 import { dollars, integer, printGenerationEvent } from "./generate.js";
 import { displayPath, printRunEvent, rate } from "./run.js";
+import { printVerifyEvent } from "./verify.js";
 
 // `shakedown check <url>` (ADR 0034): docs URL in, verdicts out. Writes tasks
 // from the docs into the check's own folder, runs agents on them, sums up pass
-// rates and docs pages read, analyses the failures into findings (ADR 0040)
-// and proposes fixes for the top ones (ADR 0041). Fixes aren't verified yet.
+// rates and docs pages read, analyses the failures into findings (ADR 0040),
+// proposes fixes for the top ones (ADR 0041) and measures each fix's lift by
+// re-running its tasks with and without it (ADR 0042).
 
 interface CheckOptions {
   config?: string;
@@ -42,6 +45,7 @@ interface CheckOptions {
   judge?: boolean;
   analyze?: boolean;
   fix?: boolean;
+  verify?: boolean;
   generatorModel?: string;
   classifierModel?: string;
   fixerModel?: string;
@@ -56,7 +60,7 @@ export function registerCheck(program: Command, ctx: CliContext): void {
   program
     .command("check")
     .description(
-      "write tasks from a docs site, run agents on them, report how they did and why they failed, and propose fixes (not verified yet)",
+      "write tasks from a docs site, run agents on them, report how they did and why they failed, and propose fixes with their measured lift",
     )
     .argument("<url>", "the docs site's root, e.g. https://resend.com/docs")
     .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
@@ -75,13 +79,14 @@ export function registerCheck(program: Command, ctx: CliContext): void {
     )
     .option(
       "--budget <usd>",
-      "the whole check's spend limit: tasks, agents and judge",
+      "the whole check's spend limit: tasks, agents, judge, analysis, fixes and experiments",
       String(DEFAULT_CHECK_BUDGET_USD),
     )
     .option("--judge", "judge passing runs (default: on if the config has a judge section)")
     .option("--no-judge", "don't judge, even if the config turns the judge on")
     .option("--no-analyze", "don't classify failures into findings at the end")
     .option("--no-fix", "don't propose fixes for the top findings")
+    .option("--no-verify", "don't measure the fixes by re-running their tasks")
     .option(
       "--generator-model <id>",
       "OpenRouter model that writes the tasks",
@@ -157,6 +162,7 @@ export function registerCheck(program: Command, ctx: CliContext): void {
           judge,
           analyze: options.analyze !== false,
           fix: options.fix !== false,
+          verify: options.verify !== false,
           generatorModel: options.generatorModel ?? DEFAULT_GENERATOR_MODEL,
           classifierModel: options.classifierModel ?? DEFAULT_CLASSIFIER_MODEL,
           fixerModel: options.fixerModel ?? DEFAULT_FIXER_MODEL,
@@ -176,11 +182,16 @@ export function registerCheck(program: Command, ctx: CliContext): void {
             color,
             limit: 3,
             ...(outcome.fixes === undefined ? {} : { fixes: outcome.fixes.records }),
+            ...(outcome.experiments === undefined
+              ? {}
+              : { experiments: outcome.experiments.records }),
           }),
         );
       }
       if (outcome.fixes !== undefined) {
-        io.stdout(formatCheckFixes(outcome.fixes.records, outcome.fixes.path, color));
+        io.stdout(
+          formatCheckFixes(outcome.fixes.records, outcome.fixes.path, color, outcome.experiments),
+        );
       }
       ctx.exitCode = checkExitCode(outcome.check, minPassRate);
     });
@@ -206,7 +217,12 @@ function printCheckEvent(event: CheckSessionEvent, ctx: CliContext, color: boole
   else if (event.type === "run") printRunEvent(event.event, ctx, color);
   else if (event.type === "analysis") printAnalysisEvent(event.event, ctx, color);
   else if (event.type === "fix") printFixEvent(event.event, ctx);
-  else if (event.type === "fixing") {
+  else if (event.type === "verify") printVerifyEvent(event.event, ctx, color);
+  else if (event.type === "verifying") {
+    ctx.io.stderr(
+      `\nMeasuring the fixes: their tasks with and without each · agents up to $${event.verifyUsd.toFixed(2)}\n`,
+    );
+  } else if (event.type === "fixing") {
     ctx.io.stderr(
       `\nWriting fixes for the top findings · fixer up to $${event.fixUsd.toFixed(2)}\n`,
     );
@@ -281,7 +297,8 @@ export function formatCheckSummary(check: CheckSession, dir: string, color: bool
       `agents $${c.agents.toFixed(4)}` +
       (check.judge ? ` · judge $${c.judge.toFixed(4)}` : "") +
       (c.analysis === undefined ? "" : ` · analysis $${c.analysis.toFixed(4)}`) +
-      (c.fixes === undefined ? "" : ` · fixes $${c.fixes.toFixed(4)}`),
+      (c.fixes === undefined ? "" : ` · fixes $${c.fixes.toFixed(4)}`) +
+      (c.verify === undefined ? "" : ` · experiments $${c.verify.toFixed(4)}`),
   );
   if (check.tasksAccepted > 0) {
     lines.push(
@@ -300,19 +317,34 @@ export function formatCheckSummary(check: CheckSession, dir: string, color: bool
   return `${lines.join("\n")}\n`;
 }
 
-/** How many fixes were proposed, and where they are. */
+/** How many fixes were proposed and how many held up, and where they are. */
 export function formatCheckFixes(
   records: readonly FixRecord[],
   path: string,
   color: boolean,
+  experiments?: { records: readonly ExperimentRecord[]; path: string },
 ): string {
+  const dim = (text: string) => (color ? styleText("dim", text, { validateStream: false }) : text);
   const proposed = records.filter((r) => r.status === "proposed").length;
-  const where = `Fixes: ${displayPath(path, process.cwd())}`;
-  return (
-    `${proposed} ${proposed === 1 ? "fix" : "fixes"} proposed, not verified yet. ` +
-    "See each in full with shakedown fix (cached, so free).\n" +
-    `${color ? styleText("dim", where, { validateStream: false }) : where}\n`
-  );
+  const lines = [];
+  if (experiments === undefined) {
+    lines.push(
+      `${proposed} ${proposed === 1 ? "fix" : "fixes"} proposed, not verified. ` +
+        "See each in full with shakedown fix (cached, so free), and measure them with shakedown verify.",
+    );
+  } else {
+    const measured = experiments.records.filter((r) => r.status === "measured");
+    const improved = measured.filter((r) => r.outcome === "improved").length;
+    lines.push(
+      `${proposed} ${proposed === 1 ? "fix" : "fixes"} proposed · ${measured.length} measured · ` +
+        `${improved} with a lift that holds across repeats. See each fix in full with shakedown fix.`,
+    );
+  }
+  lines.push(dim(`Fixes: ${displayPath(path, process.cwd())}`));
+  if (experiments !== undefined) {
+    lines.push(dim(`Experiments: ${displayPath(experiments.path, process.cwd())}`));
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 /**

@@ -40,6 +40,14 @@ export const RunMetaSchema = z.object({
   /** Absent while the run is in progress or if Shakedown crashed mid-run. */
   endedAt: TimestampSchema.optional(),
   exitReason: ExitReasonSchema.optional(),
+  /** Set when the run is one side of an experiment on a fix (ADR 0042). */
+  experiment: z
+    .object({
+      id: PathSafeIdSchema,
+      fixId: z.string().min(1),
+      arm: z.enum(["baseline", "fix"]),
+    })
+    .optional(),
 });
 export type RunMeta = z.infer<typeof RunMetaSchema>;
 

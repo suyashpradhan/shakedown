@@ -8,6 +8,7 @@ import { registerFix } from "./commands/fix.js";
 import { registerGenerate } from "./commands/generate.js";
 import { registerReview } from "./commands/review.js";
 import { registerRun } from "./commands/run.js";
+import { registerVerify } from "./commands/verify.js";
 import {
   type CliContext,
   type CliDeps,
@@ -56,6 +57,7 @@ export function createProgram(ctx: CliContext): Command {
   registerCheck(program, ctx);
   registerAnalyze(program, ctx);
   registerFix(program, ctx);
+  registerVerify(program, ctx);
   registerReview(program, ctx);
   registerLabel(program, ctx);
   registerCalibrate(program, ctx);

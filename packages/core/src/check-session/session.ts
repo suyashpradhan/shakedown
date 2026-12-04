@@ -16,6 +16,11 @@ import { type AnalysisEvent, analyzeCheck, type CheckAnalysisResult } from "../a
 import { createClassifier, DEFAULT_CLASSIFIER_MODEL } from "../analyze/classifier.js";
 import { writeAtomic } from "../atomic-write.js";
 import type { LoadedConfig } from "../config.js";
+import {
+  type CheckExperimentsResult,
+  type VerifyEvent,
+  verifyCheck,
+} from "../experiment/verify.js";
 import { createFixer, DEFAULT_FIXER_MODEL } from "../fix/fixer.js";
 import { type CheckFixesResult, type FixEvent, fixCheck } from "../fix/fixes.js";
 import {
@@ -39,13 +44,14 @@ import { loadTask, type Task } from "../tasks.js";
 import { docsPagesRead } from "./docs-reads.js";
 
 // `shakedown check <url>` (ADR 0034): write tasks from the docs, run agents on
-// them, sum up the verdicts, analyse the failures (ADR 0040) and propose fixes
-// for the top findings (ADR 0041). Fixes aren't verified yet.
+// them, sum up the verdicts, analyse the failures (ADR 0040), propose fixes
+// for the top findings (ADR 0041) and measure each fix's lift (ADR 0042).
 //
 //   <outDir>/checks/<checkId>/
 //     check.json        what was run and what it adds up to
 //     analysis.json     summaries, classifications and findings (unless --no-analyze)
 //     fixes.json        fixes for the top findings (unless --no-fix)
+//     experiments.json  each fix's measured lift (unless --no-verify)
 //     tasks/<id>/       the tasks this check wrote; ./tasks is left alone
 //
 // The generation record stays under <outDir>/generated/ and the runs under
@@ -65,6 +71,8 @@ export const ANALYSIS_BUDGET_SHARE = 0.1;
 export const FIX_BUDGET_SHARE = 0.1;
 /** Fixable findings `check` writes fixes for; `shakedown fix` writes the rest. */
 export const CHECK_FIX_LIMIT = 3;
+/** The experiments' share of what's left after writing the tasks (ADR 0042). */
+export const VERIFY_BUDGET_SHARE = 0.25;
 
 export type CheckSessionEvent =
   | { type: "generation"; event: GenerationEvent }
@@ -76,7 +84,10 @@ export type CheckSessionEvent =
   | { type: "analysis"; event: AnalysisEvent }
   /** The findings are saved; fixes for the top ones are about to be written. */
   | { type: "fixing"; fixUsd: number }
-  | { type: "fix"; event: FixEvent };
+  | { type: "fix"; event: FixEvent }
+  /** The fixes are saved; experiments on them are about to run. */
+  | { type: "verifying"; verifyUsd: number }
+  | { type: "verify"; event: VerifyEvent };
 
 export interface RunCheckSessionOptions {
   startUrl: string;
@@ -95,6 +106,10 @@ export interface RunCheckSessionOptions {
   analyze: boolean;
   /** Propose fixes for the top findings after the analysis (ADR 0041). Needs `analyze`. */
   fix: boolean;
+  /** Measure each proposed fix's lift by re-running its tasks (ADR 0042). Needs `fix`. */
+  verify: boolean;
+  /** Runs per task, model and arm in an experiment. Default VERIFY_REPEATS. */
+  verifyRepeats?: number;
   generatorModel?: string;
   classifierModel?: string;
   fixerModel?: string;
@@ -122,13 +137,15 @@ export interface CheckSessionResult {
   analysis?: CheckAnalysisResult;
   /** Absent when fixes were off or nothing was found. */
   fixes?: CheckFixesResult;
+  /** Absent when verifying was off or no fix was proposed. */
+  experiments?: CheckExperimentsResult;
 }
 
 /**
  * How the budget left after writing tasks is split: the judge (when on) gets
  * a quarter, the classifier (when on) a tenth, the fixer (when on, after an
- * analysis) a tenth, the agents the rest. The
- * config's own limits still cap the agents and the judge.
+ * analysis) a tenth, the experiments (when on, after fixes) a quarter, the
+ * agents the rest. The config's own limits still cap the agents and the judge.
  */
 export function splitBudget(options: {
   totalUsd: number;
@@ -136,20 +153,29 @@ export function splitBudget(options: {
   judge: boolean;
   analyze: boolean;
   fix: boolean;
+  verify: boolean;
   agentsLimitUsd: number;
   judgeLimitUsd?: number;
-}): { agentsUsd: number; judgeUsd: number; analysisUsd: number; fixUsd: number } {
+}): {
+  agentsUsd: number;
+  judgeUsd: number;
+  analysisUsd: number;
+  fixUsd: number;
+  verifyUsd: number;
+} {
   const left = Math.max(0, options.totalUsd - options.generationUsd);
   const judgeUsd = options.judge
     ? Math.min(left * JUDGE_BUDGET_SHARE, options.judgeLimitUsd ?? Number.POSITIVE_INFINITY)
     : 0;
   const analysisUsd = options.analyze ? left * ANALYSIS_BUDGET_SHARE : 0;
   const fixUsd = options.analyze && options.fix ? left * FIX_BUDGET_SHARE : 0;
+  const verifyUsd = fixUsd > 0 && options.verify ? left * VERIFY_BUDGET_SHARE : 0;
   return {
-    agentsUsd: Math.min(left - judgeUsd - analysisUsd - fixUsd, options.agentsLimitUsd),
+    agentsUsd: Math.min(left - judgeUsd - analysisUsd - fixUsd - verifyUsd, options.agentsLimitUsd),
     judgeUsd,
     analysisUsd,
     fixUsd,
+    verifyUsd,
   };
 }
 
@@ -200,12 +226,13 @@ export async function runCheckSession(
   );
 
   // 2. The agents on those tasks, with what's left.
-  const { agentsUsd, judgeUsd, analysisUsd, fixUsd } = splitBudget({
+  const { agentsUsd, judgeUsd, analysisUsd, fixUsd, verifyUsd } = splitBudget({
     totalUsd: budgetUsd,
     generationUsd: generation.costUsd,
     judge: options.judge,
     analyze: options.analyze,
     fix: options.fix,
+    verify: options.verify,
     agentsLimitUsd: loaded.config.budget.maxUsdTotal,
     ...(loaded.config.judge === undefined ? {} : { judgeLimitUsd: loaded.config.judge.maxUsd }),
   });
@@ -328,7 +355,40 @@ export async function runCheckSession(
     costUsd: { ...analysed.costUsd, fixes: fixCost, total: analysed.costUsd.total + fixCost },
   });
   writeAtomic(join(dir, CHECK_FILE), `${JSON.stringify(fixed, null, 2)}\n`);
-  return { check: fixed, dir, analysis, fixes };
+  if (!options.verify || !fixes.records.some((r) => r.status === "proposed")) {
+    return { check: fixed, dir, analysis, fixes };
+  }
+
+  // 6. Each fix's lift, measured. The fixes are saved, so a failure here loses none.
+  emit({ type: "verifying", verifyUsd });
+  const experiments = await verifyCheck({
+    outDir: loaded.paths.outDir,
+    checkDir: dir,
+    check: fixed,
+    analysis: analysis.analysis,
+    fixes: fixes.fixes,
+    loaded,
+    secrets: options.secrets,
+    budgetUsd: verifyUsd,
+    limit: CHECK_FIX_LIMIT,
+    ...(options.verifyRepeats === undefined ? {} : { repeats: options.verifyRepeats }),
+    ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
+    ...(options.runAll === undefined ? {} : { runAll: options.runAll }),
+    onEvent: (event) => emit({ type: "verify", event }),
+    now,
+    ...labels,
+    ...docker,
+  });
+  const verified = CheckSessionSchema.parse({
+    ...fixed,
+    costUsd: {
+      ...fixed.costUsd,
+      verify: experiments.costUsd,
+      total: fixed.costUsd.total + experiments.costUsd,
+    },
+  });
+  writeAtomic(join(dir, CHECK_FILE), `${JSON.stringify(verified, null, 2)}\n`);
+  return { check: verified, dir, analysis, fixes, experiments };
 }
 
 function checkRun(run: FinishedRun, store: RunStore, docsUrl: string): CheckRun {

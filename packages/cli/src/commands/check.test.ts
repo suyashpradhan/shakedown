@@ -2,6 +2,7 @@ import { join } from "node:path";
 import {
   type CheckSession,
   type LoadedConfig,
+  liftBetween,
   type RunCheckSessionOptions,
   SCHEMA_VERSION,
   Secret,
@@ -462,13 +463,78 @@ describe("shakedown check", () => {
     expect(fixed.out()).toContain(
       "     Fix (docs patch): Link the marine API from the docs root · docs-gap-3f2a1c9e-patch",
     );
-    expect(fixed.out()).toContain("1 fix proposed, not verified yet.");
+    expect(fixed.out()).toContain("1 fix proposed, not verified.");
+    expect(fixed.out()).toContain("measure them with shakedown verify");
     expect(fixed.out()).toContain(`Fixes: ${join(".shakedown", "checks")}`);
 
     const off = harness();
     await check(off, "--no-fix");
     expect(off.calls.session[0]?.fix).toBe(false);
     expect(off.out()).not.toContain("Fixes:");
+
+    // With experiments: each fix's lift under it, and how many held up.
+    const tally = (passed: number) => ({ passed, counted: 5, errors: 0, reached: 5, runIds: [] });
+    const verifyFlags: boolean[] = [];
+    const verified = harness({}, false, {
+      runCheckSession: async (options) => {
+        verifyFlags.push(options.verify);
+        const outcome = await fixed.deps.runCheckSession(options);
+        options.onEvent?.({ type: "verifying", verifyUsd: 1.1 });
+        const base = session();
+        return {
+          ...outcome,
+          check: { ...base, costUsd: { ...base.costUsd, verify: 0.055 } },
+          experiments: {
+            path: join(DIR, "experiments.json"),
+            costUsd: 0.055,
+            experiments: {
+              schemaVersion: SCHEMA_VERSION,
+              checkId: base.checkId,
+              updatedAt: "2026-12-04T15:00:00.000Z",
+              experiments: [],
+            },
+            records: [
+              {
+                status: "measured",
+                experimentId: "20261204-140000-docs-gap-3f2a1c9e-patch",
+                fixId: "docs-gap-3f2a1c9e-patch",
+                findingId: gap.id,
+                kind: "docs_patch",
+                models: [HAIKU],
+                repeats: 5,
+                sameTasks: true,
+                tasks: [{ taskId: "marine", baseline: tally(0), fix: tally(5) }],
+                baseline: tally(0),
+                fix: tally(5),
+                lift: liftBetween(tally(0), tally(5)),
+                outcome: "improved",
+                reliable: true,
+                costUsd: 0.055,
+                startedAt: "2026-12-04T14:00:00.000Z",
+                endedAt: "2026-12-04T14:10:00.000Z",
+              },
+            ],
+          },
+        };
+      },
+    });
+    await check(verified);
+    expect(verifyFlags).toEqual([true]);
+    expect(verified.err()).toContain(
+      "Measuring the fixes: their tasks with and without each · agents up to $1.10",
+    );
+    expect(verified.out()).toMatch(
+      /Fix \(docs patch\): Link the marine API from the docs root · docs-gap-3f2a1c9e-patch\n {5}Lift \+100 pts \[\+\d+, \+100\] · 0\/5 → 5\/5 pass · holds across repeats/,
+    );
+    expect(verified.out()).toContain(
+      "1 fix proposed · 1 measured · 1 with a lift that holds across repeats.",
+    );
+    expect(verified.out()).toContain("· experiments $0.0550");
+    expect(verified.out()).toContain(`Experiments: ${join(".shakedown", "checks")}`);
+
+    const noVerify = harness();
+    await check(noVerify, "--no-verify");
+    expect(noVerify.calls.session[0]?.verify).toBe(false);
   });
 
   it("exits 1 below --min-pass-rate", async () => {

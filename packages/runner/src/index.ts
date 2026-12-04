@@ -50,6 +50,8 @@ export {
   type ProxyConfig,
   type ProxyConfigInput,
   ProxyConfigSchema,
+  servedPath,
+  servedRoute,
 } from "./proxy.js";
 export {
   closeAllRunEnvironments,
@@ -64,7 +66,9 @@ export {
   RUN_LABEL,
   RunEnvironment,
   type RunEnvironmentSpec,
+  type WorkspaceFile,
   withRunEnvironment,
+  workspaceEntries,
 } from "./run-environment.js";
 export {
   OPENCODE_VERSION,

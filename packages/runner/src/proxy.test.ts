@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { makePlaceholder, ProxyConfigSchema } from "./proxy.js";
+import { makePlaceholder, ProxyConfigSchema, servedPath, servedRoute } from "./proxy.js";
 
 describe("makePlaceholder", () => {
   it.each([
@@ -51,5 +51,44 @@ describe("ProxyConfigSchema", () => {
 
   it("requires at least one allowed host: a proxy that allows nothing is a mistake", () => {
     expect(ProxyConfigSchema.safeParse({ ...valid, allow: [], secrets: [] }).success).toBe(false);
+  });
+
+  const page = {
+    host: "api.stripe.com",
+    path: "/docs/quickstart",
+    contentType: "text/markdown",
+    body: "# Quickstart\n",
+    label: "fix",
+  };
+
+  it("serves nothing by default, and refuses a page on a host it doesn't allow", () => {
+    expect(ProxyConfigSchema.parse(valid).serve).toEqual([]);
+    const result = ProxyConfigSchema.safeParse({
+      ...valid,
+      serve: [{ ...page, host: "docs.example.com" }],
+    });
+    expect(result.error?.issues[0]?.message).toContain("could never be requested");
+  });
+
+  it("refuses the same page twice, however its path is written", () => {
+    const result = ProxyConfigSchema.safeParse({
+      ...valid,
+      serve: [page, { ...page, path: "/docs/quickstart/", label: "baseline" }],
+    });
+    expect(result.error?.issues[0]?.message).toBe("api.stripe.com/docs/quickstart is served twice");
+  });
+});
+
+describe("servedRoute", () => {
+  it("matches the way the proxy does: no query, fragment, escapes or trailing slash", () => {
+    expect(servedRoute("https://Docs.Example.com/en/docs/%71uickstart/?lang=node#step-2")).toEqual({
+      host: "docs.example.com",
+      path: "/en/docs/quickstart",
+    });
+    expect(servedRoute("https://docs.example.com/")).toEqual({
+      host: "docs.example.com",
+      path: "/",
+    });
+    expect(servedPath("/bad%escape")).toBe("/bad%escape");
   });
 });

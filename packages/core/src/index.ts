@@ -112,6 +112,21 @@ export {
   MIN_NODE_VERSION,
   runDoctor,
 } from "./doctor.js";
+export { liftBetween, outcomeOf, wilson } from "./experiment/stats.js";
+export {
+  agentsMarker,
+  type CheckExperimentsResult,
+  EXPERIMENTS_FILE,
+  type ExperimentPlan,
+  planExperiment,
+  readExperiments,
+  SERVED_CONTENT_TYPE,
+  selectFixes,
+  VERIFY_REPEATS,
+  type VerifyCheckOptions,
+  type VerifyEvent,
+  verifyCheck,
+} from "./experiment/verify.js";
 export { type AppliedEdits, addedText, applyEdits, docsDiff, sharedPhrase } from "./fix/edits.js";
 export {
   checkDocsFix,
@@ -232,8 +247,10 @@ export {
   planRuns,
   type RunAllOptions,
   type RunAllResult,
+  type RunArm,
   type RunEvent,
   runAll,
+  type ServedPage,
 } from "./orchestrator.js";
 export {
   newRunId,

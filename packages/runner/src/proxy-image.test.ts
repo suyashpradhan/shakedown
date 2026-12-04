@@ -37,6 +37,7 @@ import {
 const REAL = "sk_test_fake_real_value_for_proxy_tests_0042";
 const PLACEHOLDER = makePlaceholder(REAL);
 const LABEL = `${DOCKER_LABEL_PREFIX}.test=proxy-image`;
+const SERVED_PAGE = "# Quickstart\n\nThe patched page, served by the proxy.\n";
 
 let ref: string;
 let container: string;
@@ -222,6 +223,15 @@ beforeAll(async () => {
         hosts: ["host.docker.internal"],
       },
     ],
+    serve: [
+      {
+        host: "host.docker.internal",
+        path: "/docs/quickstart",
+        contentType: "text/markdown; charset=utf-8",
+        body: SERVED_PAGE,
+        label: "fix",
+      },
+    ],
   });
   // The config holds a real value: a private folder on the host, readable file
   // inside the container (docker cp keeps the mode; the addon runs as non-root).
@@ -317,6 +327,18 @@ describe("proxy image (real mitmproxy)", () => {
     });
   });
 
+  it("answers a page on its serve list itself, over HTTPS, without contacting the server", async () => {
+    const before = received.length;
+    const reply = await viaProxyTls(`https://host.docker.internal:${securePort}/docs/quickstart/`);
+    expect(reply.status).toBe(200);
+    expect(reply.headers["content-type"]).toBe("text/markdown; charset=utf-8");
+    expect(reply.body).toBe(SERVED_PAGE);
+    expect(received.length).toBe(before);
+    // Any other path on the same host still goes to the server.
+    await viaProxyTls(`https://host.docker.internal:${securePort}/docs/other`);
+    expect(received.length).toBe(before + 1);
+  });
+
   it("refuses hosts that aren't allowed, without contacting them", async () => {
     const before = received.length;
     const reply = await viaProxy("http://evil.example/steal");
@@ -360,6 +382,10 @@ describe("proxy image (real mitmproxy)", () => {
         withheld: ["STRIPE_SECRET_KEY"],
       });
     }
+    expect(records.find((r) => r.request.url.endsWith("/docs/quickstart/"))?.served).toEqual({
+      label: "fix",
+    });
+    expect(records.find((r) => r.request.url.endsWith("/docs/other"))?.served).toBeUndefined();
     const blocked = records.filter((r) => r.blocked !== undefined).map((r) => r.request.host);
     expect(blocked).toEqual(expect.arrayContaining(["evil.example"]));
   });

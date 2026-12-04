@@ -108,16 +108,22 @@ function fakeGeneration(ids: string[], costUsd: number, calls: RunGenerationOpti
   };
 }
 
-type Script = (taskId: string, repeat: number) => { status: VerdictStatus; pages: string[] };
+type Script = (
+  taskId: string,
+  repeat: number,
+  arm?: "baseline" | "fix",
+) => { status: VerdictStatus; pages: string[] };
 
 /** Saves a run folder for every planned run, with the docs requests the script asks for. */
 function fakeRunAll(script: Script, calls: RunAllOptions[] = [], costUsd = 0.01) {
   return async (options: RunAllOptions): Promise<RunAllResult> => {
     calls.push(options);
     const store = new RunStore(options.loaded.paths.outDir);
-    const runs: FinishedRun[] = planRuns(options.tasks, options.loaded.config).map((run) => {
-      const { status, pages } = script(run.task.manifest.id, run.repeatIndex);
-      const runId = newRunId(run.task.manifest.id, run.repeatIndex);
+    const plan = planRuns(options.tasks, options.loaded.config, options.arms);
+    const runs: FinishedRun[] = plan.map((run) => {
+      const arm = run.arm?.experiment.arm;
+      const { status, pages } = script(run.task.manifest.id, run.repeatIndex, arm);
+      const runId = newRunId(run.task.manifest.id, run.repeatIndex, new Date(), arm);
       const writer = store.create({
         schemaVersion: SCHEMA_VERSION,
         runId,
@@ -130,6 +136,7 @@ function fakeRunAll(script: Script, calls: RunAllOptions[] = [], costUsd = 0.01)
         configHash: options.loaded.hash,
         shakedownVersion: "0.0.0",
         startedAt: "2026-12-04T12:10:00.000Z",
+        ...(run.arm === undefined ? {} : { experiment: run.arm.experiment }),
       });
       const http = pages.map(
         (url, i): HttpExchange => ({
@@ -186,9 +193,27 @@ function options(
     judge: false,
     analyze: false,
     fix: false,
+    verify: false,
     ...extra,
   };
 }
+
+/** A fixer stand-in: an AGENTS.md for any finding, at $0.03. */
+const agentsFixer: RunCheckSessionOptions["createFixer"] = () => async (input) => ({
+  status: "proposed",
+  id: `${input.finding.id}-agents`,
+  findingId: input.finding.id,
+  change: { kind: "agents_file", path: "AGENTS.md", content: "Read the docs.\n" },
+  verifiable: true,
+  summary: "Say where the docs are",
+  rationale: "Stand-in.",
+  evidence: ["R1.S1"],
+  unknownCitations: [],
+  model: "m/fixer",
+  costUsd: 0.03,
+  cached: false,
+  attempts: 1,
+});
 
 /** A classifier stand-in: every failure is a docs gap on the docs root, at $0.02. */
 const gapClassifier: RunCheckSessionOptions["createClassifier"] = () => async (input) => ({
@@ -477,6 +502,81 @@ describe("runCheckSession", () => {
     expect(saved.costUsd.fixes).toBe(0.03);
   });
 
+  it("measures each proposed fix's lift with a quarter, after the fixes, and adds the cost to check.json", async () => {
+    const loaded = project();
+    const calls: RunAllOptions[] = [];
+    const events: CheckSessionEvent[] = [];
+    const { check, dir, experiments } = await runCheckSession(
+      options(loaded, {
+        analyze: true,
+        fix: true,
+        verify: true,
+        verifyRepeats: 2,
+        runGeneration: fakeGeneration(["alpha"], 1),
+        // The check's runs: one fails. The experiment: the fix arm passes, the baseline doesn't.
+        runAll: fakeRunAll(
+          (_task, repeat, arm) => ({
+            status:
+              arm === undefined
+                ? repeat === 0
+                  ? "fail"
+                  : "pass"
+                : arm === "fix"
+                  ? "pass"
+                  : "fail",
+            pages: [],
+          }),
+          calls,
+        ),
+        createClassifier: gapClassifier,
+        createFixer: agentsFixer,
+        onEvent: (e) => events.push(e),
+      }),
+    );
+    // $4 left after the tasks: the agents get $2.20, the experiments a quarter.
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.loaded.config.budget.maxUsdTotal).toBeCloseTo(2.2);
+    expect(calls[0]?.arms).toBeUndefined();
+    expect(calls[1]?.loaded.config.budget.maxUsdTotal).toBe(1);
+    expect(calls[1]?.arms?.map((a) => a.experiment.arm)).toEqual(["baseline", "fix"]);
+    expect(events).toContainEqual({ type: "verifying", verifyUsd: 1 });
+    expect(experiments?.records).toMatchObject([
+      {
+        status: "measured",
+        repeats: 2,
+        baseline: { passed: 0, counted: 2 },
+        fix: { passed: 2, counted: 2 },
+      },
+    ]);
+    expect(existsSync(join(dir, "experiments.json"))).toBe(true);
+    // 4 experiment runs at $0.01.
+    expect(check.costUsd.verify).toBeCloseTo(0.04);
+    expect(check.costUsd.total).toBeCloseTo(1.11);
+    const saved = CheckSessionSchema.parse(
+      JSON.parse(readFileSync(join(dir, "check.json"), "utf8")),
+    );
+    expect(saved.costUsd.verify).toBeCloseTo(0.04);
+  });
+
+  it("runs no experiment when asked not to", async () => {
+    const calls: RunAllOptions[] = [];
+    const { experiments, check, dir } = await runCheckSession(
+      options(project(), {
+        analyze: true,
+        fix: true,
+        verify: false,
+        runGeneration: fakeGeneration(["alpha"], 1),
+        runAll: fakeRunAll(() => ({ status: "fail", pages: [] }), calls),
+        createClassifier: gapClassifier,
+        createFixer: agentsFixer,
+      }),
+    );
+    expect(calls).toHaveLength(1);
+    expect(experiments).toBeUndefined();
+    expect(check.costUsd.verify).toBeUndefined();
+    expect(existsSync(join(dir, "experiments.json"))).toBe(false);
+  });
+
   it("writes no fixes when nothing was found, or when asked not to", async () => {
     const created: unknown[] = [];
     const createFixer: RunCheckSessionOptions["createFixer"] = () => {
@@ -614,39 +714,49 @@ describe("runCheckSession", () => {
 
 describe("splitBudget", () => {
   it("gives the agents what's left, less the judge's quarter when it's on", () => {
-    const base = { totalUsd: 5, generationUsd: 1, agentsLimitUsd: 10, fix: false };
+    const base = { totalUsd: 5, generationUsd: 1, agentsLimitUsd: 10, fix: false, verify: false };
     expect(splitBudget({ ...base, judge: false, analyze: false })).toEqual({
       agentsUsd: 4,
       judgeUsd: 0,
       analysisUsd: 0,
       fixUsd: 0,
+      verifyUsd: 0,
     });
     expect(splitBudget({ ...base, judge: true, analyze: false })).toEqual({
       agentsUsd: 3,
       judgeUsd: 1,
       analysisUsd: 0,
       fixUsd: 0,
+      verifyUsd: 0,
     });
   });
 
   it("gives the classifier a tenth of what's left when analysis is on", () => {
-    const base = { totalUsd: 5, generationUsd: 1, agentsLimitUsd: 10, fix: false };
+    const base = { totalUsd: 5, generationUsd: 1, agentsLimitUsd: 10, fix: false, verify: false };
     expect(splitBudget({ ...base, judge: false, analyze: true })).toEqual({
       agentsUsd: 3.6,
       judgeUsd: 0,
       analysisUsd: 0.4,
       fixUsd: 0,
+      verifyUsd: 0,
     });
     expect(splitBudget({ ...base, judge: true, analyze: true })).toEqual({
       agentsUsd: 2.6,
       judgeUsd: 1,
       analysisUsd: 0.4,
       fixUsd: 0,
+      verifyUsd: 0,
     });
   });
 
   it("gives the fixer another tenth when fixes are on, and none without an analysis", () => {
-    const base = { totalUsd: 5, generationUsd: 1, agentsLimitUsd: 10, judge: false };
+    const base = {
+      totalUsd: 5,
+      generationUsd: 1,
+      agentsLimitUsd: 10,
+      judge: false,
+      verify: false,
+    };
     const both = splitBudget({ ...base, analyze: true, fix: true });
     expect(both).toMatchObject({ judgeUsd: 0, analysisUsd: 0.4, fixUsd: 0.4 });
     expect(both.agentsUsd).toBeCloseTo(3.2);
@@ -655,7 +765,17 @@ describe("splitBudget", () => {
       judgeUsd: 0,
       analysisUsd: 0,
       fixUsd: 0,
+      verifyUsd: 0,
     });
+  });
+
+  it("gives the experiments a quarter when verifying is on, and none without fixes", () => {
+    const base = { totalUsd: 5, generationUsd: 1, agentsLimitUsd: 10, judge: false, analyze: true };
+    const all = splitBudget({ ...base, fix: true, verify: true });
+    expect(all).toMatchObject({ analysisUsd: 0.4, fixUsd: 0.4, verifyUsd: 1 });
+    expect(all.agentsUsd).toBeCloseTo(2.2);
+    expect(splitBudget({ ...base, fix: false, verify: true }).verifyUsd).toBe(0);
+    expect(splitBudget({ ...base, fix: true, verify: false }).verifyUsd).toBe(0);
   });
 
   it("keeps the config's limits, and never goes below nothing", () => {
@@ -666,10 +786,11 @@ describe("splitBudget", () => {
         judge: true,
         analyze: false,
         fix: false,
+        verify: true,
         agentsLimitUsd: 2,
         judgeLimitUsd: 0.2,
       }),
-    ).toEqual({ agentsUsd: 2, judgeUsd: 0.2, analysisUsd: 0, fixUsd: 0 });
+    ).toEqual({ agentsUsd: 2, judgeUsd: 0.2, analysisUsd: 0, fixUsd: 0, verifyUsd: 0 });
     expect(
       splitBudget({
         totalUsd: 1,
@@ -677,9 +798,10 @@ describe("splitBudget", () => {
         judge: true,
         analyze: true,
         fix: true,
+        verify: true,
         agentsLimitUsd: 10,
       }),
-    ).toEqual({ agentsUsd: 0, judgeUsd: 0, analysisUsd: 0, fixUsd: 0 });
+    ).toEqual({ agentsUsd: 0, judgeUsd: 0, analysisUsd: 0, fixUsd: 0, verifyUsd: 0 });
   });
 });
 

@@ -31,6 +31,15 @@ CONFIG = {
     "secrets": [
         {"name": "STRIPE_SECRET_KEY", "placeholder": PLACEHOLDER, "value": REAL, "hosts": ["api.stripe.com"]},
     ],
+    "serve": [
+        {
+            "host": "docs.stripe.com",
+            "path": "/payments/quickstart/",
+            "contentType": "text/markdown; charset=utf-8",
+            "body": "# Quickstart\n\nPatched page.\n",
+            "label": "fix",
+        },
+    ],
     "bodyPreviewBytes": 32,
     "recordPath": RECORDS,
 }
@@ -204,6 +213,45 @@ class Recording(unittest.TestCase):
         record = records()[-1]
         self.assertEqual(record["error"], "connection refused")
         self.assertNotIn("response", record)
+
+
+class Serve(unittest.TestCase):
+    def served(self, host="docs.stripe.com", path="/payments/quickstart", method="GET"):
+        flow = request_flow(host, path, method=method)
+        proxy.request(flow)
+        return flow
+
+    def test_answers_a_listed_page_itself_and_records_which_version(self):
+        flow = self.served()
+        # The response exists before any upstream connection: nothing was sent on.
+        self.assertIsNotNone(flow.response)
+        self.assertEqual(flow.response.status_code, 200)
+        self.assertEqual(flow.response.headers["content-type"], "text/markdown; charset=utf-8")
+        self.assertEqual(flow.response.get_text(), "# Quickstart\n\nPatched page.\n")
+        record = records()[-1]
+        self.assertEqual(record["served"], {"label": "fix"})
+        self.assertEqual(record["category"], "target")
+        self.assertEqual(record["response"]["status"], 200)
+        proxy.response(flow)  # mitmproxy still calls the response hook: no second record
+        self.assertEqual(records()[-1]["id"], record["id"])
+        self.assertEqual(sum(1 for r in records() if r["id"] == record["id"]), 1)
+
+    def test_matches_with_or_without_trailing_slash_query_or_escapes(self):
+        for path in ["/payments/quickstart/", "/payments/quickstart?lang=node", "/payments/%71uickstart"]:
+            self.assertIsNotNone(self.served(path=path).response, path)
+
+    def test_leaves_other_paths_hosts_and_methods_alone(self):
+        for flow in [
+            self.served(path="/payments/quickstart/more"),
+            self.served(host="api.stripe.com"),
+            self.served(method="POST"),
+        ]:
+            self.assertIsNone(flow.response)
+
+    def test_still_refuses_what_the_allowlist_refuses(self):
+        flow = request_flow("docs.stripe.com", "/payments/quickstart", port=8443, method="GET")
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
 
 
 class FailsClosed(unittest.TestCase):

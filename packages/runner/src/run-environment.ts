@@ -15,7 +15,7 @@ import {
   ProxyConfigSchema,
 } from "./proxy.js";
 import { SANDBOX_CA_CERT_PATH, SANDBOX_USER, SANDBOX_WORKDIR } from "./sandbox.js";
-import { createTar, tarEntriesFromDirectory } from "./tar.js";
+import { createTar, type TarEntry, tarEntriesFromDirectory } from "./tar.js";
 
 // Labels on every resource a run creates. `run` finds a run's resources;
 // `host` and `pid` say which Shakedown process owns them, so a sweep can tell
@@ -43,12 +43,57 @@ export interface RunEnvironmentSpec {
   env?: Readonly<Record<string, string>>;
   /** A host folder whose contents become the sandbox's workspace, owned by the agent's user. */
   workspace?: string;
+  /**
+   * Files added at the top of the workspace, replacing a workspace file of the
+   * same name. Experiments put a fix's `AGENTS.md` here (ADR 0042).
+   */
+  files?: readonly WorkspaceFile[];
   limits?: Partial<ResourceLimits>;
   /** How long the proxy may take to become ready. Default: 30 seconds. */
   readyTimeoutMs?: number;
   /** Extra labels on every resource, e.g. to find a test's resources. */
   labels?: Readonly<Record<string, string>>;
   docker?: DockerCliOptions;
+}
+
+/** A file for the top of the workspace: a plain name like `AGENTS.md`, no folders. */
+export interface WorkspaceFile {
+  name: string;
+  content: string;
+}
+
+/**
+ * What goes into the sandbox's workspace: the folder's contents, then
+ * `files`, each replacing an entry of the same name. Everything is owned by `owner`.
+ *
+ * @throws ShakedownError `INTERNAL` for a file name with a folder or `..` in it;
+ *   `INVALID_TASK` for a folder with something other than files and folders
+ */
+export function workspaceEntries(
+  dir: string | undefined,
+  files: readonly WorkspaceFile[],
+  owner: { uid: number; gid: number },
+): TarEntry[] {
+  const added = new Set<string>();
+  for (const file of files) {
+    if (!/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(file.name) || file.name.includes("..")) {
+      throw new ShakedownError("INTERNAL", `not a plain file name for the workspace: ${file.name}`);
+    }
+    added.add(file.name);
+  }
+  const fromDir = dir === undefined ? [] : tarEntriesFromDirectory(dir, owner);
+  return [
+    ...fromDir.filter((entry) => !added.has(entry.path)),
+    ...files.map(
+      (file): TarEntry => ({
+        path: file.name,
+        type: "file",
+        mode: 0o644,
+        content: file.content,
+        ...owner,
+      }),
+    ),
+  ];
 }
 
 export interface ExecOptions {
@@ -128,10 +173,7 @@ export class RunEnvironment {
     const env = spec.env ?? {};
     refuseRealKeys(env, proxyConfig);
     const limits = { ...DEFAULT_LIMITS, ...spec.limits };
-    const workspace =
-      spec.workspace === undefined
-        ? undefined
-        : tarEntriesFromDirectory(spec.workspace, SANDBOX_USER);
+    const workspace = workspaceEntries(spec.workspace, spec.files ?? [], SANDBOX_USER);
     const docker = spec.docker ?? {};
 
     const [proxyImage, sandboxImage] = await Promise.all([
@@ -158,7 +200,7 @@ export class RunEnvironment {
     proxyConfig: ProxyConfig,
     env: Readonly<Record<string, string>>,
     limits: ResourceLimits,
-    workspace: ReturnType<typeof tarEntriesFromDirectory> | undefined,
+    workspace: readonly TarEntry[],
     spec: RunEnvironmentSpec,
   ): Promise<void> {
     const { proxy, sandbox, internal, egress } = this.names;
@@ -241,7 +283,7 @@ export class RunEnvironment {
         },
       ]),
     });
-    if (workspace !== undefined && workspace.length > 0) {
+    if (workspace.length > 0) {
       // --archive keeps the owner from the archive (the agent's user); without it, root.
       await this.#must(["cp", "--archive", "-", `${sandbox}:${SANDBOX_WORKDIR}`], {
         input: createTar(workspace),

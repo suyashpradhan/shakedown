@@ -44,10 +44,16 @@ export type RunFile = (typeof RUN_FILES)[keyof typeof RUN_FILES];
  * A new run id: sortable by time, readable, and unique.
  * E.g. `20261203-174512-current-temperature-r0-9f2c`.
  */
-export function newRunId(taskId: string, repeatIndex: number, now = new Date()): string {
+export function newRunId(
+  taskId: string,
+  repeatIndex: number,
+  now = new Date(),
+  arm?: "baseline" | "fix",
+): string {
   const stamp = now.toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
+  const side = arm === undefined ? "" : `-${arm}`;
   return PathSafeIdSchema.parse(
-    `${stamp}-${taskId}-r${repeatIndex}-${randomBytes(2).toString("hex")}`,
+    `${stamp}-${taskId}-r${repeatIndex}${side}-${randomBytes(2).toString("hex")}`,
   );
 }
 

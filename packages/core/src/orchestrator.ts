@@ -14,7 +14,9 @@ import {
   SANDBOX_IMAGE,
   SANDBOX_WORKDIR,
   type Sandbox,
+  servedRoute,
   sweepStaleResources,
+  type WorkspaceFile,
 } from "@shakedown-dev/runner";
 import {
   type AgentName,
@@ -50,21 +52,51 @@ const BASELINE_GIT_DIR = "/home/node/.shakedown/baseline.git";
 /** The diff kept with a run is cut at this size. */
 const MAX_DIFF_BYTES = 1024 * 1024;
 
+/** A docs page the proxy answers itself, in place of the live one (ADR 0042). */
+export interface ServedPage {
+  url: string;
+  body: string;
+  contentType: string;
+}
+
+/**
+ * One side of an experiment (ADR 0042): what its runs see that the other
+ * side's don't. Recorded in each run's `meta.json`.
+ */
+export interface RunArm {
+  experiment: { id: string; fixId: string; arm: "baseline" | "fix" };
+  /** Pages the proxy serves instead of fetching them, recorded with the arm's name. */
+  serve?: readonly ServedPage[];
+  /** Files added at the top of the workspace. */
+  files?: readonly WorkspaceFile[];
+}
+
 export interface PlannedRun {
   task: Task;
   agent: AgentName;
   model: Model;
   repeatIndex: number;
+  /** Set for an experiment's runs. */
+  arm?: RunArm;
 }
 
-/** Every task × agent × model × repeat, in that order of nesting. */
-export function planRuns(tasks: readonly Task[], config: LoadedConfig["config"]): PlannedRun[] {
+/**
+ * Every task × agent × model × repeat, in that order of nesting. With arms,
+ * each repeat runs once per arm, arms innermost: an experiment's two sides
+ * alternate, so a change over time (the API, the model provider) affects both alike.
+ */
+export function planRuns(
+  tasks: readonly Task[],
+  config: LoadedConfig["config"],
+  arms: readonly RunArm[] = [],
+): PlannedRun[] {
   const plan: PlannedRun[] = [];
   for (const task of tasks) {
     for (const agent of config.agents) {
       for (const model of config.models) {
         for (let repeatIndex = 0; repeatIndex < config.repeats; repeatIndex++) {
-          plan.push({ task, agent, model, repeatIndex });
+          if (arms.length === 0) plan.push({ task, agent, model, repeatIndex });
+          for (const arm of arms) plan.push({ task, agent, model, repeatIndex, arm });
         }
       }
     }
@@ -116,6 +148,8 @@ export interface RunAllOptions {
   /** Extra Docker labels on every resource. */
   labels?: Readonly<Record<string, string>>;
   docker?: DockerCliOptions;
+  /** An experiment's sides: each planned run runs once per arm (ADR 0042). */
+  arms?: readonly RunArm[];
 }
 
 export interface RunAllResult {
@@ -155,7 +189,7 @@ export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
   await ensureImage(SANDBOX_IMAGE, options.docker);
 
   const store = new RunStore(loaded.paths.outDir);
-  const plan = planRuns(tasks, loaded.config);
+  const plan = planRuns(tasks, loaded.config, options.arms);
   const runs: FinishedRun[] = [];
   let next = 0;
   let totalCostUsd = 0;
@@ -231,8 +265,8 @@ interface RunOneContext extends RunAllOptions {
 
 /** One run, from an empty sandbox to a saved verdict. Never throws for a run's own failure. */
 async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun> {
-  const { task, model, repeatIndex } = run;
-  const runId = newRunId(task.manifest.id, repeatIndex);
+  const { task, model, repeatIndex, arm } = run;
+  const runId = newRunId(task.manifest.id, repeatIndex, new Date(), arm?.experiment.arm);
   const started = Date.now();
   const startedAt = new Date(started).toISOString();
   const meta: RunMeta = {
@@ -247,6 +281,7 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
     configHash: ctx.loaded.hash,
     shakedownVersion: SHAKEDOWN_VERSION,
     startedAt,
+    ...(arm === undefined ? {} : { experiment: { ...arm.experiment } }),
   };
   const writer = ctx.store.create(
     meta,
@@ -260,12 +295,13 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
   let verdict: Verdict;
   let judgeInput: JudgeInput | undefined;
   try {
-    const { proxy, sandboxEnv } = networkPolicy(task, model, ctx);
+    const { proxy, sandboxEnv } = networkPolicy(task, model, ctx, arm);
     env = await RunEnvironment.start({
       runId,
       proxy,
       env: sandboxEnv,
       ...(task.fixturesDir === undefined ? {} : { workspace: task.fixturesDir }),
+      ...(arm?.files === undefined ? {} : { files: arm.files }),
       ...(ctx.labels === undefined ? {} : { labels: ctx.labels }),
       ...(ctx.docker === undefined ? {} : { docker: ctx.docker }),
     });
@@ -371,8 +407,9 @@ async function closeEnvironment(
  * - the task's docs site and API hosts (`target`);
  * - the config's `allowHosts` (`other`).
  * Each key's real value is sent only to its own hosts. The sandbox gets placeholders.
+ * An experiment's served pages are answered by the proxy, labelled with the arm.
  */
-function networkPolicy(task: Task, model: Model, ctx: RunOneContext) {
+function networkPolicy(task: Task, model: Model, ctx: RunOneContext, arm?: RunArm) {
   const allow = new Map<string, "llm" | "target" | "other">();
   const add = (host: string, category: "llm" | "target" | "other") => {
     if (!allow.has(host)) allow.set(host, category);
@@ -384,6 +421,17 @@ function networkPolicy(task: Task, model: Model, ctx: RunOneContext) {
   }
   for (const host of task.manifest.hosts) add(host, "target");
   for (const host of ctx.loaded.config.allowHosts) add(host, "other");
+  const serve = (arm?.serve ?? []).map((page) => {
+    const { host, path } = servedRoute(page.url);
+    add(host, "target");
+    return {
+      host,
+      path,
+      contentType: page.contentType,
+      body: page.body,
+      label: arm?.experiment.arm ?? "served",
+    };
+  });
 
   const sandboxEnv: Record<string, string> = {};
   const secrets: ProxyConfigInput["secrets"] = ctx.secrets.map(({ secret, hosts }) => {
@@ -394,6 +442,7 @@ function networkPolicy(task: Task, model: Model, ctx: RunOneContext) {
   const proxy: ProxyConfigInput = {
     allow: [...allow].map(([host, category]) => ({ host, category })),
     secrets,
+    serve,
   };
   return { proxy, sandboxEnv };
 }

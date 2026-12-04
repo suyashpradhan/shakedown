@@ -10,6 +10,10 @@ Every request from the sandbox passes through here. For each one:
 4. On the way back, swap any real key in the response back to its
    placeholder, so neither the agent nor the recording ever holds one.
 
+A GET for a page in the config's `serve` list is answered here, with the
+page's text, and never sent on: experiments use it to show agents a docs page
+with a fix applied, or the same page unpatched (ADR 0042).
+
 Recordings are JSON lines matching HttpExchangeSchema in
 @shakedown-dev/schemas. Without a valid config the addon refuses to load, and
 mitmdump exits: the proxy fails closed rather than running open.
@@ -21,6 +25,7 @@ import asyncio
 import json
 import os
 import time
+import urllib.parse
 from datetime import datetime, timezone
 from typing import Any
 
@@ -71,6 +76,9 @@ class ShakedownProxy:
         self.secrets = [
             Secret(s["name"], s["placeholder"], s["value"], s["hosts"]) for s in config["secrets"]
         ]
+        self.serve: dict[tuple[str, str], dict[str, str]] = {}
+        for page in config.get("serve", []):
+            self.serve[(page["host"].lower(), _route(page["path"]))] = page
         self.preview_bytes = int(config.get("bodyPreviewBytes", 65536))
         self._out = open(config["recordPath"], "a", encoding="utf-8")
 
@@ -112,6 +120,10 @@ class ShakedownProxy:
         reason = self._refusal(req.host, req.port) or self._refusal(req.pretty_host, req.port)
         if reason is not None:
             self._block(flow, reason)
+            return
+        page = self.serve.get((req.pretty_host.lower(), _route(req.path)))
+        if page is not None and req.method == "GET":
+            self._serve(flow, page)
             return
         flow.metadata["shakedown.request"] = self._snapshot(req)
         flow.metadata["shakedown.secrets"] = self._swap_in(req)
@@ -167,6 +179,14 @@ class ShakedownProxy:
         )
         self._record(flow, blocked={"rule": "allowlist", "reason": reason})
 
+    def _serve(self, flow: http.HTTPFlow, page: dict[str, str]) -> None:
+        # Answered here: nothing is sent upstream, so no key is swapped in.
+        flow.metadata["shakedown.request"] = self._snapshot(flow.request)
+        flow.response = http.Response.make(
+            200, page["body"].encode("utf-8"), {"Content-Type": page["contentType"]}
+        )
+        self._record(flow, served=page["label"])
+
     # ── keys ───────────────────────────────────────────────────────────────
 
     def _swap_in(self, req: http.Request) -> dict[str, list[str]]:
@@ -218,6 +238,7 @@ class ShakedownProxy:
         flow: http.HTTPFlow,
         blocked: dict[str, str] | None = None,
         error: str | None = None,
+        served: str | None = None,
     ) -> None:
         flow.metadata["shakedown.recorded"] = True
         req = flow.request
@@ -243,6 +264,8 @@ class ShakedownProxy:
             record["blocked"] = blocked
         if error is not None:
             record["error"] = error
+        if served is not None:
+            record["served"] = {"label": served}
         secrets = flow.metadata.get("shakedown.secrets")
         if secrets and (secrets["swapped"] or secrets["withheld"]):
             record["secrets"] = secrets
@@ -273,6 +296,12 @@ class ShakedownProxy:
         if content_type:
             preview["contentType"] = content_type
         return preview
+
+
+def _route(path: str) -> str:
+    """The path as `serve` matches it. Same as servedPath in runner/src/proxy.ts."""
+    bare = path.split("?", 1)[0].split("#", 1)[0]
+    return urllib.parse.unquote(bare).rstrip("/") or "/"
 
 
 def _contains(message: http.Message, needle: str) -> bool:
