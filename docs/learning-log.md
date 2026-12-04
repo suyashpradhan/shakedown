@@ -3122,3 +3122,95 @@ Guards broken on purpose (both caught):
 **Q: Your unit tests passed and a live test passed. How did you still find a bug?**
 
 **Model answer:** I read the whole output, not just the green tick. The live test asserted the categories, and both were right, but the output also showed a failure step that didn't match the run I had built. I'd written the step numbers into the scenario myself, so I could see they were off. Reproducing it in isolation took one script: a URL fetched by a tool and then requested again by the agent's program got credited to the tool. The rule I'd written only asked "did this call start recently and name the URL?". The fix was to ask a question the data could already answer: had the call finished? Before shipping it, I compared all 225 real requests from an earlier check under the old and new rules, and none moved. That tells me the fix is narrow. Then I added the step numbers to the live test's assertions, so the same mistake fails loudly next time.
+
+## Step 3.5: findings, grouped by where the fix goes
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0039](decisions/0039-findings-by-fix-target.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/analysis.ts` | `FixTargetSchema` (`docs_page`, `unlocated`, `task`, `setup`), `FindingRunSchema` and `FindingSchema` |
+| `core/src/analyze/findings.ts` | `clusterFindings`: classified runs become findings, ranked. `groupOf` gives one run's grouping key and target |
+| `core/src/analyze/page-key.ts` | `pageKey`, the page normalisation the classifier already used, now shared so a finding matches pages the same way |
+| Tests | `findings.test.ts`: grouping per category, page matching, unlocated causes, skipped runs, titles and root causes, task counts, run links, ranking, order independence, stable ids |
+
+### Why it exists
+
+The steps after this one work per finding. `shakedown fix [findingId]` writes a fix, an experiment re-runs the finding's tasks, and the summary shows the top three. So the grouping decides how many fixes get written and tested. Two problems in one finding means one fix must solve both. One problem split across two findings gets fixed twice.
+
+### How it works
+
+**A finding is one place a fix goes.** You chose to group by fix location, in code:
+- a docs category with a page groups by category + page, matched however the URL was written (`/developers/` and `/developers.md` are the same page);
+- with no page, it groups by category + task, marked `unlocated`;
+- a `task_defect` groups by task, because the fix is to the task;
+- `environment` groups by the rule that found it, because the fix is to Shakedown's setup.
+
+Different categories on one page stay apart, because they need different fixes. One page breaking three tasks is one finding, because one docs fix should help all three.
+
+**Root-cause text isn't the key.** The model words the same cause differently each time, so exact text never matches. Each distinct sentence is kept with its runs, and the most common one becomes the title.
+
+**Stable and repeatable.** The id is the category plus a hash of the grouping key (`docs-gap-3f2a1c9e`), so the same problem has the same id in next week's check. Sorting (runs, then tasks, then category, then id) and alphabetical tie-breaks make the output the same whatever order runs arrive in.
+
+**On the real esimadvice check:**
+
+```
+task-defect-30fa9021 · task_defect · {"kind":"task","taskId":"esim-price-index-top3-per-gb"} · 3 runs
+  The work passed every outcome check; only no-http-errors failed, after a failed request while the agent explored.
+  esim-price-index-top3-per-gb: 3 of 3 runs
+task-defect-b936a09a · task_defect · {"kind":"task","taskId":"esim-dataset-headline-stats"} · 1 runs
+  esim-dataset-headline-stats: 1 of 3 runs
+```
+
+Two findings, each pointing at the task to fix. That's the fix a person reading the runs would make.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 693 tests passing and 15 skipped in 77 files.
+
+To group a real check's failures. This uses the rules only, makes no model call, and lists any run that would need the model:
+
+```bash
+node --input-type=module -e 'import { readFileSync } from "node:fs"; import { join } from "node:path"; const c = await import("./packages/core/dist/index.js"); const dir = process.argv[1]; const check = JSON.parse(readFileSync(join(dir, "check.json"), "utf8")); const store = new c.RunStore(".shakedown"); const out = []; const runsPerTask = {}; for (const r of check.runs) { runsPerTask[r.taskId] = (runsPerTask[r.taskId] ?? 0) + 1; const task = c.loadTask(join(dir, "tasks", r.taskId)); const s = c.loadRunSummary(store, r.runId, task.manifest); if (s.status !== "fail" && s.status !== "incomplete") continue; const m = c.classifyByRules({ summary: s, manifest: task.manifest, steps: store.readTrajectory(r.runId), http: store.readHttp(r.runId) }); if (!m) { console.log("needs the model:", r.runId); continue; } out.push({ status: "classified", runId: r.runId, taskId: r.taskId, category: m.category, confidence: "high", source: "rule", rule: m.rule, rootCause: m.rootCause, explanation: m.explanation, evidence: m.evidence, unknownCitations: [], costUsd: 0, cached: false }); } for (const f of c.clusterFindings(out, { runsPerTask }).findings) console.log(f.id, f.category, JSON.stringify(f.target), f.tasks.map((t) => `${t.taskId} ${t.failedRuns}/${t.totalRuns}`).join(", "));' .shakedown/checks/<checkId>
+```
+
+Guards broken on purpose (all 13 caught):
+
+| Break | Caught by |
+|---|---|
+| Pages matched by raw URL | "groups runs by category and docs page, matching a page however it was written" |
+| Category left out of the page key | "keeps different categories on one page apart: they need different fixes" |
+| Task defects grouped by page | "groups task defects by task, whatever page they mention, and environment by rule" |
+| Environment ignores the rule | the same test |
+| No-page causes grouped across tasks | "keeps a cause with no docs page to its task, marked unlocated" |
+| Skipped runs dropped | "lists runs it couldn't classify apart, never as a finding" |
+| Root-cause ties follow input order | "titles a finding with its most common root cause…" |
+| `totalRuns` taken from failed runs | "counts failed runs per task, out of all its runs when known…" |
+| Ranking ignores task count | "ranks by runs, then tasks, then category" (rewritten after this break first went uncaught: in the old test, category order gave the same answer) |
+| Ranking ignores run count | the same test |
+| Id made from a run, not the group | "gives the same findings and ids whatever order…" and "gives a finding the same id in another check…" |
+| Target URL is the first named, not the most common | "groups runs by category and docs page…" |
+| Runs kept in input order | "gives the same findings and ids whatever order the runs come in" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The classifier names different pages for the same gap | One problem split into two findings, fixed twice | Compare their root causes in the report; a model merge step (ADR 0039, alternatives) if real checks show it often |
+| Two different gaps on one page, same category | One finding with two root causes | Both are listed with their runs; the fixer must address both |
+| The classifier names no page | `unlocated` findings, one per task, even when tasks share a cause | The fixer has to find the page; better page naming in the classifier prompt |
+| A page moves or is renamed between checks | The same problem gets a new finding id | Expected: the target changed |
+
+### Interview question
+
+**Q: How would you cluster LLM-generated root-cause descriptions of failures?**
+
+**Model answer:** I'd start from what the clusters are for, not from the text. Here each cluster drives one fix and one experiment, so a cluster should be "one place a fix goes": the category plus the docs page the classifier named, the task for a broken task, the rule for a sandbox problem. That key is structured data the classifier already returns. Grouping by it is free, deterministic and explainable: I can say exactly why two runs are in one finding. Clustering the free-text root causes, with a model or embeddings, sounds smarter, but the same cause is worded differently each call, similar wording doesn't mean the same fix, and a wrong merge sends one fix to solve two problems. I kept every distinct root-cause sentence inside the finding, so nothing is lost, and gave each finding a stable id from its key so the same problem can be tracked across checks. If real data shows the same problem split under two pages, a model merge step can be added on top. That's a decision for evidence, not for the first version.
