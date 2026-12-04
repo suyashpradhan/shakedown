@@ -20,10 +20,11 @@ export const DocsPageSchema = z.strictObject({
   url: HttpUrlSchema,
   title: z.string(),
   /**
-   * What the server sent: `markdown` is used as it is; `html` is cut down to
-   * the page's main content and converted.
+   * What the server sent: `markdown` is used as it is (an `llms.txt` too);
+   * `html` is cut down to the page's main content and converted; `openapi` is
+   * an OpenAPI or Swagger document (JSON or YAML), written out as markdown.
    */
-  format: z.enum(["markdown", "html"]),
+  format: z.enum(["markdown", "html", "openapi"]),
   markdown: z.string(),
   /** SHA-256 of `markdown`. Tells a changed page from an unchanged one. */
   hash: Sha256Schema,

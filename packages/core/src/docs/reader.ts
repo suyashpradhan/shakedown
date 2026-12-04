@@ -15,24 +15,31 @@ import {
   absolute,
   extractLinks,
   type FoundLink,
+  findSpecUrls,
   looksLikePage,
+  looksLikeSpec,
   parseLlmsTxt,
   parseSitemap,
 } from "./discover.js";
 import { type Fetched, type FetchLimits, fetchText } from "./fetch.js";
 import { htmlToMarkdown } from "./html-to-markdown.js";
+import { openApiToMarkdown, parseOpenApi } from "./openapi.js";
 import { ALLOW_ALL, parseRobots, type Robots } from "./robots.js";
 
 // The docs reader: a docs URL in, a page map out (ADR 0029).
 //
 // 1. Read robots.txt: which paths may be fetched, and whether the site allows
 //    its content to be used as AI input at all.
-// 2. Find the pages: llms.txt, else sitemap.xml, else follow links.
-// 3. Read each page as markdown: as served if the server sends markdown,
-//    else the HTML page's main content, converted.
+// 2. Find the pages: llms.txt, else sitemap.xml, else follow links. An
+//    llms.txt is also read as a page itself (ADR 0036).
+// 3. Read each page as markdown: as served if the server sends markdown, an
+//    OpenAPI document written out as markdown, else the HTML page's main
+//    content, converted.
 //
 // Only pages inside the start URL are read: same origin, and under its path.
 // `https://resend.com/docs` covers `/docs` and `/docs/…`, not `/pricing`.
+// An OpenAPI document the docs point at may be anywhere on the same origin
+// (ADR 0036): specs often live under the API's path, not the docs'.
 
 export const DEFAULT_MAX_PAGES = 50;
 export const MAX_MAX_PAGES = 1000;
@@ -80,6 +87,11 @@ export class DocsScope {
     if (parsed.origin !== this.origin) return false;
     const path = parsed.pathname;
     return this.prefix === "" || path === this.prefix || path.startsWith(`${this.prefix}/`);
+  }
+
+  /** In scope, or an OpenAPI document on the same origin, wherever its path. */
+  admits(url: string): boolean {
+    return this.contains(url) || (new URL(url).origin === this.origin && looksLikeSpec(url));
   }
 }
 
@@ -135,22 +147,29 @@ export async function readDocs(startUrl: string, options: ReadDocsOptions = {}):
   let discovery: DocsDiscovery;
   let truncated: boolean;
 
+  // The llms.txt is written for models: its own text is a page, first, even
+  // when it lists nothing in scope.
+  const llms = await findLlmsTxt(scope, indexLimits);
+  if (llms !== undefined) reader.addText(llms.url, llms.text);
   const listed =
-    (await findLlmsTxt(scope, indexLimits)) ?? (await findSitemap(scope, robots, indexLimits));
+    llms !== undefined && llms.links.length > 0
+      ? { discovery: "llms.txt" as const, links: llms.links }
+      : await findSitemap(scope, robots, indexLimits);
   if (listed?.discovery === "llms.txt") {
     // The author's own list, in the author's order. The start page is left
     // out: it's usually the HTML twin of a listed .md page.
     discovery = "llms.txt";
     const candidates = preferCurrent(uniqueInScope(listed.links, scope), scope);
-    truncated = candidates.length > maxPages;
-    await mapLimit(candidates.slice(0, maxPages), concurrency, (link) => reader.read(link));
+    const room = Math.max(0, maxPages - reader.count);
+    truncated = candidates.length > room;
+    await mapLimit(candidates.slice(0, room), concurrency, (link) => reader.read(link));
   } else if (listed !== undefined) {
     // A sitemap lists everything, old versions included, in no useful order.
     // The start page's own links (its navigation) say what's current, so
     // those come first, then the rest of the sitemap.
     discovery = "sitemap";
     const startHtml = await reader.read({ url: startHref });
-    const linked = startHtml === undefined ? [] : extractLinks(startHtml, startHref);
+    const linked = startHtml === undefined ? [] : pageLinks(startHtml, startHref);
     const candidates = preferCurrent(
       uniqueInScope([...linked, ...listed.links], scope).filter((link) => link.url !== startHref),
       scope,
@@ -160,7 +179,7 @@ export async function readDocs(startUrl: string, options: ReadDocsOptions = {}):
     await mapLimit(candidates.slice(0, room), concurrency, (link) => reader.read(link));
   } else {
     discovery = "links";
-    truncated = await crawl(startHref, scope, reader, maxPages, concurrency);
+    truncated = await crawl(startHref, scope, reader, maxPages, concurrency, reader.count);
   }
 
   const { pages, skipped } = reader.finish();
@@ -220,8 +239,16 @@ class PageReader {
       skip(fetched.reason);
       return undefined;
     }
-    if (!this.scope.contains(fetched.url)) {
+    const spec = mayBeSpec(fetched.contentType, fetched.url)
+      ? parseOpenApi(fetched.text)
+      : undefined;
+    if (!(spec === undefined ? this.scope.contains(fetched.url) : this.scope.admits(fetched.url))) {
       skip(`redirects outside the docs (${fetched.url})`);
+      return undefined;
+    }
+    if (spec !== undefined) {
+      const { title, markdown } = openApiToMarkdown(spec, fetched.url);
+      this.#keep(order, { url: fetched.url, title, format: "openapi", markdown });
       return undefined;
     }
     const kind = pageKind(fetched.contentType, fetched.url);
@@ -244,10 +271,27 @@ class PageReader {
       skip("no text in the page's main content (it may only render with JavaScript)");
       return links;
     }
-    const hash = sha256Hex(markdown);
-    this.#distinct.add(hash);
-    this.#pages.push({ order, page: { url: fetched.url, title, format: kind, markdown, hash } });
+    this.#keep(order, { url: fetched.url, title, format: kind, markdown });
     return links;
+  }
+
+  /** A page whose text is already in hand: the llms.txt. */
+  addText(url: string, text: string): void {
+    const order = this.#next++;
+    if (!this.robots.allows(pathOf(url))) {
+      this.#skipped.push({ order, skip: { url, reason: "disallowed by robots.txt" } });
+      return;
+    }
+    const markdown = text.trim();
+    if (markdown === "") return;
+    const title = markdown.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? "llms.txt";
+    this.#keep(order, { url, title, format: "markdown", markdown });
+  }
+
+  #keep(order: number, page: Omit<DocsPage, "hash">): void {
+    const hash = sha256Hex(page.markdown);
+    this.#distinct.add(hash);
+    this.#pages.push({ order, page: { ...page, hash } });
   }
 
   /** Pages and skips in discovery order, without duplicates. */
@@ -285,12 +329,13 @@ async function crawl(
   reader: PageReader,
   maxPages: number,
   concurrency: number,
+  alreadyRead: number,
 ): Promise<boolean> {
   const queue: string[] = [startHref];
   // Links to other versions of the docs wait until the current ones are read.
   const later: string[] = [];
   const queued = new Set(queue);
-  let attempted = 0;
+  let attempted = alreadyRead;
   while ((queue.length > 0 || later.length > 0) && reader.count < maxPages) {
     // Never start more reads than pages still wanted, so the limit holds.
     const room = Math.min(concurrency, maxPages - reader.count);
@@ -300,8 +345,8 @@ async function crawl(
     htmls.forEach((html, i) => {
       const from = wave[i];
       if (html === undefined || from === undefined) return;
-      for (const { url } of extractLinks(html, from)) {
-        if (!queued.has(url) && scope.contains(url) && looksLikePage(url)) {
+      for (const { url } of pageLinks(html, from)) {
+        if (!queued.has(url) && scope.admits(url) && looksLikePage(url)) {
           queued.add(url);
           (isOtherVersion(url, scope) ? later : queue).push(url);
         }
@@ -319,11 +364,11 @@ async function readRobots(scope: DocsScope, limits: FetchLimits): Promise<Robots
   return parseRobots(fetched.text);
 }
 
-/** The llms.txt in the docs folder, else at the site root. */
+/** The llms.txt in the docs folder, else at the site root: its text, and its links in scope. */
 async function findLlmsTxt(
   scope: DocsScope,
   limits: FetchLimits,
-): Promise<{ discovery: DocsDiscovery; links: FoundLink[] } | undefined> {
+): Promise<{ url: string; text: string; links: FoundLink[] } | undefined> {
   const candidates = unique([
     `${scope.origin}${scope.prefix}/llms.txt`,
     `${scope.origin}/llms.txt`,
@@ -332,8 +377,9 @@ async function findLlmsTxt(
     const fetched = await fetchText(url, scope.origin, ACCEPT_TEXT, limits);
     // Single-page apps answer every path with their HTML shell and a 200.
     if (!fetched.ok || fetched.contentType.includes("html")) continue;
-    const links = parseLlmsTxt(fetched.text, fetched.url).filter((l) => scope.contains(l.url));
-    if (links.length > 0) return { discovery: "llms.txt", links };
+    if (fetched.text.trim() === "") continue;
+    const links = parseLlmsTxt(fetched.text, fetched.url).filter((l) => scope.admits(l.url));
+    return { url: fetched.url, text: fetched.text, links };
   }
   return undefined;
 }
@@ -391,13 +437,23 @@ function preferCurrent(links: FoundLink[], scope: DocsScope): FoundLink[] {
   return [...current, ...other];
 }
 
+/** A page's links, then the OpenAPI documents it points at in other ways. */
+function pageLinks(html: string, pageUrl: string): FoundLink[] {
+  return [...extractLinks(html, pageUrl), ...findSpecUrls(html, pageUrl).map((url) => ({ url }))];
+}
+
 function uniqueInScope(links: FoundLink[], scope: DocsScope): FoundLink[] {
   const seen = new Set<string>();
   return links.filter((link) => {
-    if (seen.has(link.url) || !scope.contains(link.url) || !looksLikePage(link.url)) return false;
+    if (seen.has(link.url) || !scope.admits(link.url) || !looksLikePage(link.url)) return false;
     seen.add(link.url);
     return true;
   });
+}
+
+/** JSON or YAML by its content type, or a spec-like file name: worth trying as an OpenAPI document. */
+function mayBeSpec(contentType: string, url: string): boolean {
+  return /json|yaml/.test(contentType) || looksLikeSpec(url);
 }
 
 function pageKind(contentType: string, url: string): "markdown" | "html" | undefined {

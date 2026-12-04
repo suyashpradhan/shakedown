@@ -74,7 +74,7 @@ async function failure(promise: Promise<unknown>): Promise<ShakedownError> {
 
 describe("readDocs", () => {
   describe("with an llms.txt", () => {
-    it("reads the listed pages in order, as markdown, only inside the start URL", async () => {
+    it("reads the llms.txt itself, then the listed pages in order, as markdown, only inside the start URL", async () => {
       const s = await site({
         "/docs/llms.txt": {
           type: "text/plain",
@@ -93,6 +93,12 @@ describe("readDocs", () => {
         readAt: "2026-12-04T10:00:00.000Z",
         discovery: "llms.txt",
         pages: [
+          // Written for models: a page too, first, titled by its heading.
+          expect.objectContaining({
+            url: `${s.origin}/docs/llms.txt`,
+            title: "Acme",
+            format: "markdown",
+          }),
           {
             url: `${s.origin}/docs/keys.md`,
             title: "API keys",
@@ -117,7 +123,139 @@ describe("readDocs", () => {
         "/docs/a.md": md("# A"),
       });
       const map = await readDocs(`${s.origin}/docs/`);
+      expect(map.pages.map((p) => p.url)).toEqual([
+        `${s.origin}/llms.txt`,
+        `${s.origin}/docs/a.md`,
+      ]);
+      expect(map.pages[0]?.title).toBe("llms.txt"); // no heading in it
+    });
+
+    it("reads an llms.txt that lists nothing in scope, then finds the pages another way", async () => {
+      const s = await site({
+        "/llms.txt": {
+          type: "text/plain",
+          body: "# Acme\n\nThe API is at api.acme.test. Keys: Bearer.",
+        },
+        "/docs": html("<h1>Home</h1><p>Hello</p>", '<a href="/docs/a">A</a>'),
+        "/docs/a": html("<h1>A</h1><p>Page A</p>"),
+      });
+      const map = await readDocs(`${s.origin}/docs`);
+      expect(map.discovery).toBe("links");
+      expect(map.pages.map((p) => p.url)).toEqual([
+        `${s.origin}/llms.txt`,
+        `${s.origin}/docs`,
+        `${s.origin}/docs/a`,
+      ]);
+    });
+
+    it("counts the llms.txt against the page limit", async () => {
+      const s = await site({
+        "/docs/llms.txt": { type: "text/plain", body: "- [A](/docs/a.md)\n- [B](/docs/b.md)" },
+        "/docs/a.md": md("# A"),
+        "/docs/b.md": md("# B"),
+      });
+      const map = await readDocs(`${s.origin}/docs`, { maxPages: 2 });
+      expect(map.pages.map((p) => p.title)).toEqual(["llms.txt", "A"]);
+      expect(map.truncated).toBe(true);
+    });
+
+    it("leaves out an llms.txt that robots.txt disallows, with the reason", async () => {
+      const s = await site({
+        "/robots.txt": { type: "text/plain", body: "User-agent: *\nDisallow: /docs/llms.txt" },
+        "/docs/llms.txt": { type: "text/plain", body: "- [A](/docs/a.md)" },
+        "/docs/a.md": md("# A"),
+      });
+      const map = await readDocs(`${s.origin}/docs`);
       expect(map.pages.map((p) => p.url)).toEqual([`${s.origin}/docs/a.md`]);
+      expect(map.skipped).toEqual([
+        { url: `${s.origin}/docs/llms.txt`, reason: "disallowed by robots.txt" },
+      ]);
+    });
+  });
+
+  describe("with an OpenAPI document", () => {
+    const spec = JSON.stringify({
+      openapi: "3.1.0",
+      info: { title: "Storm API", version: "2" },
+      servers: [{ url: "/v1" }],
+      paths: {
+        "/storms": { get: { summary: "List storms", responses: { "200": { description: "OK" } } } },
+      },
+    });
+
+    it("reads a spec the llms.txt links outside the docs path, on the same site, as a page", async () => {
+      const s = await site({
+        "/llms.txt": {
+          type: "text/plain",
+          body: "# Storm\n\n- [Spec](/api/openapi.json)\n- [Docs](/docs)",
+        },
+        "/api/openapi.json": { type: "application/json", body: spec },
+        "/docs": html("<h1>Docs</h1><p>Use the API.</p>"),
+      });
+      const map = await readDocs(`${s.origin}/docs`);
+      expect(map.discovery).toBe("llms.txt");
+      const page = map.pages.find((p) => p.url === `${s.origin}/api/openapi.json`);
+      expect(page).toMatchObject({ title: "Storm API", format: "openapi" });
+      expect(page?.markdown).toContain("## GET /storms");
+      expect(page?.markdown).toContain(`${s.origin}/v1`);
+      expect(() => PageMapSchema.parse(map)).not.toThrow();
+    });
+
+    it("finds the spec behind a page that only renders with JavaScript (Scalar)", async () => {
+      const s = await site({
+        "/docs": {
+          body: '<html><body><div id="app"></div><script id="api-reference" data-url="/openapi.json"></script><script>Scalar.createApiReference("#app", { "url": "/openapi.json" })</script></body></html>',
+        },
+        "/openapi.json": { type: "application/json", body: spec },
+      });
+      const map = await readDocs(`${s.origin}/docs`);
+      expect(map.pages.map((p) => [p.url, p.format])).toEqual([
+        [`${s.origin}/openapi.json`, "openapi"],
+      ]);
+      expect(map.skipped.map((p) => p.url)).toEqual([`${s.origin}/docs`]);
+    });
+
+    it("reads a YAML spec", async () => {
+      const s = await site({
+        "/docs": html("<h1>Docs</h1><p>See the spec.</p>", '<a href="/docs/swagger.yaml">Spec</a>'),
+        "/docs/swagger.yaml": {
+          type: "application/yaml",
+          body: "swagger: '2.0'\ninfo:\n  title: Old API\n  version: '1'\nhost: old.test\npaths:\n  /a:\n    get:\n      responses:\n        '200':\n          description: OK\n",
+        },
+      });
+      const map = await readDocs(`${s.origin}/docs`);
+      const page = map.pages.find((p) => p.format === "openapi");
+      expect(page?.title).toBe("Old API");
+      expect(page?.markdown).toContain("https://old.test");
+    });
+
+    it("never reads a spec on another site", async () => {
+      const other = await site({ "/openapi.json": { type: "application/json", body: spec } });
+      const s = await site({
+        "/docs": html(
+          "<h1>Docs</h1><p>Hello</p>",
+          `<a href="${other.origin}/openapi.json">Spec</a>`,
+        ),
+      });
+      const map = await readDocs(`${s.origin}/docs`);
+      expect(map.pages.map((p) => p.url)).toEqual([`${s.origin}/docs`]);
+      expect(other.hits).toEqual([]);
+    });
+
+    it("skips JSON outside the docs that isn't a spec", async () => {
+      const s = await site({
+        "/llms.txt": { type: "text/plain", body: "- [Data](/data/openapi.json)\n- [Docs](/docs)" },
+        "/data/openapi.json": { type: "application/json", body: '{"not":"a spec"}' },
+        "/docs": html("<h1>Docs</h1><p>Hello</p>"),
+      });
+      const map = await readDocs(`${s.origin}/docs`);
+      expect(map.pages.map((p) => p.format)).toEqual(["markdown", "html"]);
+      expect(map.skipped).toEqual([
+        {
+          url: `${s.origin}/data/openapi.json`,
+          reason: expect.stringContaining("redirects outside the docs"),
+        },
+      ]);
     });
 
     it("ignores an llms.txt answered with an HTML page (a single-page app's catch-all)", async () => {
