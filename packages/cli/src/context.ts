@@ -1,12 +1,15 @@
 import {
+  dockerVersion,
   installSignalCleanup,
   loadConfig,
+  loadConfigOrDefaults,
   loadTask,
   loadTasks,
   readEnvFile,
   resolveSecrets,
   runAll,
   runDoctor,
+  runGeneration,
 } from "@shakedown-dev/core";
 import { ExitCode } from "./exit-codes.js";
 
@@ -35,6 +38,9 @@ export interface CliDeps {
   resolveSecrets: typeof resolveSecrets;
   runAll: typeof runAll;
   installSignalCleanup: typeof installSignalCleanup;
+  loadConfigOrDefaults: typeof loadConfigOrDefaults;
+  runGeneration: typeof runGeneration;
+  dockerVersion: typeof dockerVersion;
 }
 
 export const defaultDeps: CliDeps = {
@@ -46,6 +52,9 @@ export const defaultDeps: CliDeps = {
   resolveSecrets,
   runAll,
   installSignalCleanup,
+  loadConfigOrDefaults,
+  runGeneration,
+  dockerVersion,
 };
 
 /** Shared by every command for one invocation. */
