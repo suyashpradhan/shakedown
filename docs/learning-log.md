@@ -4043,9 +4043,11 @@ The spec's headline number: 0 to 100, from pass rates and efficiency, explainabl
 | Check | Plain pass rate | Score |
 |---|---|---|
 | esimadvice | 67 | 100 (4 left out) |
-| EyeWall, 3 tasks | 100 | 89 (4 of 9 passes guessed) |
-| EyeWall, 8 tasks | 96 | 89 |
-| Entur, Haiku | 100 | 97 |
+| EyeWall, 3 tasks | 100 | 97 (1 of 9 passes guessed) |
+| EyeWall, 8 tasks | 96 | 94 |
+| Entur, Haiku | 100 | 100 |
+
+These are the values after the branch review's fix (below). The first version counted blocked requests as guesses and gave 89, 89 and 97.
 | Entur, small models | 0 | 0 (22 failures unclassified) |
 
 ### How to test it manually
@@ -4097,6 +4099,65 @@ Guards broken on purpose (13 of 13 caught; one needed a new test):
 
 **Model answer:** Make it explainable in one sentence, and make it measure what the docs control:
 - **The unit is the task.** Average pass rate per task, then across tasks, so a task with more runs doesn't count for more.
-- **Efficiency is what the docs control.** Steps and cost mostly track the model. Wrong requests to the product before the right one track the docs, so a pass that needed them counts ¾. It's one named constant, and it was checked against real checks: it moved EyeWall from 100 to 89, where 4 of 9 passes had guessed.
+- **Efficiency is what the docs control.** Steps and cost mostly track the model. Wrong requests to the product before the right one track the docs, so a pass that needed them counts ¾. It's one named constant, and it was checked against real checks. Count only requests the product answered: an early version also counted blocked searches and tries at the product's website, which mostly measured the agent's habits.
 - **Exclude only what's provably not the docs, and say so.** Infrastructure errors, and failures classified as the test's or the sandbox's fault, are left out. The line under the score says how many. Unclassified failures count against the score, which is the conservative default.
 - **Validate on real data before choosing.** Running the candidates on five saved checks showed the difference between "the docs are bad" and "the test was too strict" (esimadvice: 67 against 100).
+
+## Review: the Phase 3 branch, before the PR
+
+**Date:** 2026-12-05 · **Branch:** `feat/phase-3-findings-fixes`
+**ADRs:** [0042](decisions/0042-experiments.md) (amended), [0047](decisions/0047-shakedown-score.md) (corrected), [0037](decisions/0037-run-summary-and-failure-step.md) (one field added)
+**New dependencies:** none.
+
+### What we checked
+
+About 5,800 lines of non-test code over 29 commits, riskiest first:
+- **The proxy's served pages.** A served page is answered before any key is swapped in, and it's recorded once. Its host is added to the allowlist. Sound.
+- **Experiments.** Arms alternate. Budget shares redistribute what a skipped experiment didn't spend. Lift intervals are Newcombe's. Sound, apart from the first finding below.
+- **Applying edits.** Comparing only neighbouring edits is enough to find any overlap: if two edits overlap, some neighbouring pair does too.
+- **The fixer's checks** and how `check` splits its budget. Sound.
+
+### What we found and fixed
+
+| Finding | Effect | Fix |
+|---|---|---|
+| A fix written again keeps its id (finding id and kind) | `analyze` and `check` showed the earlier version's measured lift under the new text | Experiments record `fixHash`. A lift is shown, and kept, only for the same change |
+| The score counted blocked requests as guesses when a task checks a request | Most "guessed" passes were only searches or tries at the product's website. EyeWall scored 89 instead of 97 | Summaries record `blockedBeforeFirstHit`. Only requests the product answered with an error, or that got no answer, count. The user chose this |
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect 836 tests passing and 16 skipped in 92 files.
+
+Guards broken on purpose (9 of 9 caught; one needed a stronger test):
+
+| Break | Caught by |
+|---|---|
+| Experiments match on id alone | "drops an experiment once its fix is written again…", "shows an experiment under its fix only if it ran that version…" |
+| Records without a hash are dropped | "drops an experiment once its fix is written again…" |
+| The saved file keeps stale records | the same test |
+| Measured records carry no hash | the same test (it first caught this for real: `measured()` builds its record field by field) |
+| The hash ignores the change | the same test |
+| The CLI matches on id alone | "shows an experiment under its fix only if it ran that version…" |
+| Blocked guesses count again | "doesn't count requests the sandbox blocked before the first accepted one" |
+| Blocked requests before the hit aren't counted | "counts blocked and failed requests…" |
+| Every blocked request is counted, not only those before the hit | the same test, after it gained a blocked request after the first right call |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| An analysis saved before `blockedBeforeFirstHit` | Its score counts blocked requests, as before | `shakedown analyze` again; classifications are cached |
+| An experiments record saved before `fixHash` | It still shows under a fix with the same id, even a rewritten one | `shakedown verify` that fix again |
+
+### Interview question
+
+**Q: You reviewed your own branch before merging. What did you look at first, and why?**
+
+**Model answer:** Where a bug would cost most, and where state outlives a command:
+- **The security boundary first.** The proxy now answers some requests itself. Check that nothing there touches a key and nothing is recorded twice.
+- **Identity across files.** Fix records and experiment records live in different files and are joined by id. When an id is derived (finding + kind), ask what happens when the thing behind it changes. Here a rewritten fix inherited an old lift. Joining on the content's hash fixes that.
+- **The headline number against real data.** Re-reading the score's inputs run by run showed most "guesses" were blocked searches. That's a definition bug that tests written from the definition can't find. Only looking at real runs does.

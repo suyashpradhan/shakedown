@@ -95,3 +95,7 @@ No new dependencies: the statistics are about 40 lines.
 - Cost: an experiment is 10 runs per task (5 a side). On the esimadvice check a Haiku run cost about $0.0055, so roughly $0.06 per task per fix.
 - Same-task lift is optimistic. The interval covers the noise in the runs, not the fact that the fixer saw these tasks.
 - Nothing has been measured on a real target yet. The offline Docker tests prove the mechanics: served pages, injected files, tags, tallies. Only a real check with a docs finding will show a real lift.
+
+## Amendment (2026-12-05, branch review)
+
+A fix's id is its finding's id plus its kind, so `shakedown fix` writing a fix again keeps the id. `experiments.json` then attached the earlier version's lift to the new text, and `analyze` and `check` printed it under the new fix. Each experiment record now has `fixHash`, a hash of the change it ran (`fixHash` in `core/src/experiment/verify.ts`). A lift is shown only under the same change (`experimentFor`), and the next `verify` drops records for earlier versions. Records saved before `fixHash` existed still match on id.
