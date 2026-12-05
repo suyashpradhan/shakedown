@@ -21,6 +21,7 @@ import { writeAtomic } from "../atomic-write.js";
 import type { LoadedConfig } from "../config.js";
 import { applyEdits } from "../fix/edits.js";
 import { GENERATED_DIR, PAGES_FILE } from "../generate/generation.js";
+import { canonicalJson, sha256Hex } from "../hash.js";
 import {
   type RunAllOptions,
   type RunAllResult,
@@ -118,7 +119,7 @@ export async function verifyCheck(options: VerifyCheckOptions): Promise<CheckExp
   const records: ExperimentRecord[] = [];
   for (const { fix, plan } of plans) {
     const kind = fix.change.kind;
-    const base = { fixId: fix.id, findingId: fix.findingId, kind };
+    const base = { fixId: fix.id, findingId: fix.findingId, kind, fixHash: fixHash(fix) };
     let record: ExperimentRecord;
     if (plan.kind !== "arms") {
       record = { status: plan.kind, ...base, reason: plan.reason };
@@ -187,18 +188,39 @@ export async function verifyCheck(options: VerifyCheckOptions): Promise<CheckExp
   const earlier = readExperiments(checkDir);
   const byFix = new Map(earlier?.experiments.map((r) => [r.fixId, r]));
   for (const record of records) byFix.set(record.fixId, record);
+  // In fix order; records for fixes that are gone, or were written again since, are dropped.
   const experiments = CheckExperimentsSchema.parse({
     schemaVersion: SCHEMA_VERSION,
     checkId: check.checkId,
     updatedAt: now().toISOString(),
-    // In fix order; records for fixes that are gone are dropped.
     experiments: options.fixes.fixes.flatMap((f) => {
-      const record = f.status === "proposed" ? byFix.get(f.id) : undefined;
+      if (f.status !== "proposed") return [];
+      const record = experimentFor(f, [...byFix.values()]);
       return record === undefined ? [] : [record];
     }),
   });
   writeAtomic(path, `${JSON.stringify(experiments, null, 2)}\n`);
   return { experiments, records, path, costUsd };
+}
+
+/** A hash of what a fix changes: the same for the same fix, written again or not. */
+export function fixHash(fix: ProposedFix): string {
+  return sha256Hex(canonicalJson(fix.change)).slice(0, 16);
+}
+
+/**
+ * The experiment on this fix, if there is one. A fix written again keeps its
+ * id, so an experiment on the earlier version doesn't count. Records from
+ * before `fixHash` existed are taken at their word.
+ */
+export function experimentFor(
+  fix: ProposedFix,
+  experiments: readonly ExperimentRecord[] | undefined,
+): ExperimentRecord | undefined {
+  const hash = fixHash(fix);
+  return experiments?.find(
+    (e) => e.fixId === fix.id && (e.fixHash === undefined || e.fixHash === hash),
+  );
 }
 
 /** The proposed fixes to verify: those named, or the first `limit`. */
@@ -324,6 +346,7 @@ function measured(input: {
   fixId: string;
   findingId: string;
   kind: ProposedFix["change"]["kind"];
+  fixHash: string;
   check: CheckSession;
   repeats: number;
   tasks: readonly Task[];
@@ -363,6 +386,7 @@ function measured(input: {
     fixId: input.fixId,
     findingId: input.findingId,
     kind: input.kind,
+    fixHash: input.fixHash,
     models: [...input.check.models],
     repeats: input.repeats,
     sameTasks: true,

@@ -7,6 +7,7 @@ import {
   DEFAULT_AGENT_MODEL,
   DEFAULT_CLASSIFIER_MODEL,
   type ExperimentRecord,
+  experimentFor,
   type Finding,
   type FixRecord,
   LlmGateway,
@@ -233,9 +234,7 @@ export function formatAnalysis(
           paint(color, fix.status === "proposed" ? "green" : "dim", `     ${fixLine(fix)}`),
         );
         const experiment =
-          fix.status === "proposed"
-            ? options.experiments?.find((e) => e.fixId === fix.id)
-            : undefined;
+          fix.status === "proposed" ? experimentFor(fix, options.experiments) : undefined;
         if (experiment !== undefined) {
           const style =
             experiment.status !== "measured"

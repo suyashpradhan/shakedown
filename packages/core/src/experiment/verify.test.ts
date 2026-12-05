@@ -32,6 +32,7 @@ import { Secret } from "../secrets.js";
 import {
   agentsMarker,
   EXPERIMENTS_FILE,
+  experimentFor,
   readExperiments,
   SERVED_CONTENT_TYPE,
   selectFixes,
@@ -443,6 +444,36 @@ describe("verifyCheck", () => {
     expect(second.map((r) => r.fixId)).toEqual([PATCH.id, AGENTS_FIX.id]);
     expect(second[0]).toEqual(first?.[0]);
     expect(only(second[1], "measured").fix.passed).toBe(0);
+  });
+
+  it("drops an experiment once its fix is written again with different text, though the id is the same", async () => {
+    await verifyCheck(
+      options({
+        fixes: fixes([PATCH, AGENTS_FIX]),
+        runAll: fakeRunAll(() => ({ status: "pass" })),
+      }),
+    );
+    const rewritten = {
+      ...AGENTS_FIX,
+      change: { ...AGENTS_FIX.change, content: `${AGENTS}More.\n` },
+    };
+    expect(rewritten.id).toBe(AGENTS_FIX.id);
+    const earlier = readExperiments(checkDir)?.experiments ?? [];
+    expect(experimentFor(AGENTS_FIX, earlier)?.status).toBe("measured");
+    expect(experimentFor(rewritten, earlier)).toBeUndefined();
+    // An unchanged fix keeps its record; records saved before fixHash still count.
+    const { fixHash: _, ...old } = earlier[1] as ExperimentRecord;
+    expect(experimentFor(rewritten, [old as ExperimentRecord])?.fixId).toBe(AGENTS_FIX.id);
+
+    // Verifying another fix rewrites the file without the stale record.
+    await verifyCheck(
+      options({
+        fixes: fixes([PATCH, rewritten]),
+        fixIds: [PATCH.id],
+        runAll: fakeRunAll(() => ({ status: "pass" })),
+      }),
+    );
+    expect(readExperiments(checkDir)?.experiments.map((r) => r.fixId)).toEqual([PATCH.id]);
   });
 });
 

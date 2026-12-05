@@ -59,6 +59,12 @@ export const ExperimentRecordSchema = z.discriminatedUnion("status", [
     fixId: SlugSchema,
     findingId: SlugSchema,
     kind: FixKindSchema,
+    /**
+     * Hash of the fix's change as it was run. A fix written again for the same
+     * finding keeps its id, so this tells whether the record is about the fix
+     * now in fixes.json. Absent from records saved before it existed.
+     */
+    fixHash: z.string().min(1).optional(),
     models: z.array(ModelSchema).min(1),
     /** Runs per task, model and arm that were planned. */
     repeats: z.int().min(1),
@@ -88,6 +94,12 @@ export const ExperimentRecordSchema = z.discriminatedUnion("status", [
     fixId: SlugSchema,
     findingId: SlugSchema,
     kind: FixKindSchema,
+    /**
+     * Hash of the fix's change as it was run. A fix written again for the same
+     * finding keeps its id, so this tells whether the record is about the fix
+     * now in fixes.json. Absent from records saved before it existed.
+     */
+    fixHash: z.string().min(1).optional(),
     reason: z.string().min(1),
   }),
   z.strictObject({
@@ -96,6 +108,12 @@ export const ExperimentRecordSchema = z.discriminatedUnion("status", [
     fixId: SlugSchema,
     findingId: SlugSchema,
     kind: FixKindSchema,
+    /**
+     * Hash of the fix's change as it was run. A fix written again for the same
+     * finding keeps its id, so this tells whether the record is about the fix
+     * now in fixes.json. Absent from records saved before it existed.
+     */
+    fixHash: z.string().min(1).optional(),
     reason: z.string().min(1),
   }),
 ]);

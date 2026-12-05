@@ -119,6 +119,8 @@ export {
   type CheckExperimentsResult,
   EXPERIMENTS_FILE,
   type ExperimentPlan,
+  experimentFor,
+  fixHash,
   planExperiment,
   readExperiments,
   SERVED_CONTENT_TYPE,

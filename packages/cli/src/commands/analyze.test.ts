@@ -4,6 +4,7 @@ import {
   type CheckAnalysis,
   type CheckSession,
   clusterFindings,
+  fixHash,
   type LoadedConfig,
   type RunClassification,
   SCHEMA_VERSION,
@@ -154,6 +155,44 @@ describe("formatAnalysis", () => {
       "  1 failed run not classified, so counted against the score",
       "  By model: test/big 90 · test/small 50",
     ]);
+  });
+
+  it("shows an experiment under its fix only if it ran that version of the fix", () => {
+    const finding = classified();
+    const shown = analysis([finding]);
+    const findingId = shown.findings[0]?.id ?? "";
+    const fix = {
+      status: "proposed" as const,
+      id: `${findingId}-patch`,
+      findingId,
+      change: { kind: "agents_file" as const, path: "AGENTS.md" as const, content: "# Notes\n" },
+      verifiable: true,
+      summary: "Say where the price index is",
+      rationale: "…",
+      evidence: ["R1.S4"],
+      unknownCitations: [],
+      model: "test/fixer",
+      costUsd: 0.01,
+      cached: false,
+      attempts: 1,
+    };
+    const experiment = (fixHash: string) => ({
+      status: "skipped" as const,
+      fixId: fix.id,
+      findingId,
+      kind: "agents_file" as const,
+      fixHash,
+      reason: "no budget left for this experiment",
+    });
+    const text = (fixHash: string) =>
+      formatAnalysis(shown, {
+        path: "a",
+        color: false,
+        fixes: [fix],
+        experiments: [experiment(fixHash)],
+      });
+    expect(text(fixHash(fix))).toContain("Not verified: no budget left");
+    expect(text("0123456789abcdef")).not.toContain("Not verified");
   });
 
   it("says when no run could be scored, and shows nothing for analyses older than the score", () => {
