@@ -10,6 +10,7 @@ import {
   parseOpenCodeOutput,
   runOpenCode,
   type Sandbox,
+  watchRunLimits,
 } from "./opencode.js";
 import type { ExecOptions, ExecResult } from "./run-environment.js";
 
@@ -323,5 +324,110 @@ describe("runOpenCode", () => {
     const result = await runOpenCode(sandbox, spec);
     expect(result.exitReason).toBe("timeout");
     expect(result.steps.map((s) => s.kind)).toEqual(["message", "file_edit", "shell"]);
+  });
+});
+
+// A model call that asked for tools, as OpenCode 1.19.6 prints it (cost from
+// a real run); a looping agent prints these until something stops it.
+function callFinished(cost: number): string {
+  return JSON.stringify({
+    type: "step_finish",
+    timestamp: 1796316074864,
+    sessionID: "ses_test",
+    part: {
+      id: "prt_test",
+      reason: "tool-calls",
+      messageID: "msg_test",
+      sessionID: "ses_test",
+      type: "step-finish",
+      tokens: { total: 100, input: 90, output: 10, reasoning: 0, cache: { write: 0, read: 0 } },
+      cost,
+    },
+  });
+}
+
+describe("watchRunLimits", () => {
+  it("counts model calls across chunks split anywhere, and stops once at the step limit", () => {
+    const stops: string[] = [];
+    const watch = watchRunLimits({ maxSteps: 3 }, (s) => stops.push(s.exitReason));
+    const text = `${[callFinished(0.001), "not json", callFinished(0.001), callFinished(0.001), callFinished(0.001)].join("\n")}\n`;
+    // Cut mid-event: a line counts only once it's whole.
+    for (let i = 0; i < text.length; i += 37) watch.onStdout(text.slice(i, i + 37));
+    expect(stops).toEqual(["max_steps"]);
+    expect(watch.stop?.reason).toBe(
+      "Shakedown stopped the run at its step limit: 3 model calls, the task's maxSteps.",
+    );
+  });
+
+  it("stops at the spend limit, which wins when both are reached on the same call", () => {
+    const watch = watchRunLimits({ maxSteps: 2, maxUsd: 0.05 }, () => {});
+    watch.onStdout(`${callFinished(0.03)}\n`);
+    expect(watch.stop).toBeUndefined();
+    watch.onStdout(`${callFinished(0.03)}\n`);
+    expect(watch.stop).toEqual({
+      exitReason: "aborted",
+      reason: "Shakedown stopped the run at its spend limit: $0.0600 of $0.05 after 2 model calls.",
+    });
+  });
+
+  it("never stops without limits, or on events that aren't model calls", () => {
+    const watch = watchRunLimits({}, () => {});
+    for (let i = 0; i < 500; i++) watch.onStdout(`${callFinished(1)}\n`);
+    expect(watch.stop).toBeUndefined();
+    const limited = watchRunLimits({ maxSteps: 1 }, () => {});
+    limited.onStdout(`${JSON.stringify({ type: "text", part: { text: "step_finish" } })}\n`);
+    expect(limited.stop).toBeUndefined();
+  });
+});
+
+describe("runOpenCode with limits", () => {
+  /** A sandbox running an agent that loops until its signal stops it. */
+  function loopingSandbox() {
+    let stopped = false;
+    const sandbox: Sandbox = {
+      exec: async (_command, options) => {
+        let stdout = "";
+        for (let i = 0; i < 1000 && options.signal?.aborted !== true; i++) {
+          const chunk = `${callFinished(0.002)}\n`;
+          stdout += chunk;
+          options.onStdout?.(chunk);
+        }
+        stopped = options.signal?.aborted === true;
+        // What a process killed by SIGTERM looks like.
+        return { exitCode: 143, stdout, stderr: "", timedOut: false, stopped };
+      },
+    };
+    return { sandbox, wasStopped: () => stopped };
+  }
+  const spec = {
+    model: { provider: "openrouter", id: "mistralai/mistral-small-3.2-24b-instruct" },
+    prompt: "Do it.",
+    timeoutMs: 420_000,
+  };
+
+  it("stops an agent at the task's step limit and says so, as the agent's outcome", async () => {
+    const { sandbox, wasStopped } = loopingSandbox();
+    const result = await runOpenCode(sandbox, { ...spec, maxSteps: 60 });
+    expect(wasStopped()).toBe(true);
+    expect(result.exitReason).toBe("max_steps");
+    expect(result.usage.modelCalls).toBe(60);
+    expect(result.stopReason).toBe(
+      "Shakedown stopped the run at its step limit: 60 model calls, the task's maxSteps.",
+    );
+    expect(result.steps.at(-1)).toMatchObject({
+      kind: "error",
+      source: "runner",
+      message: result.stopReason,
+    });
+    // Not blamed on OpenCode: no "exited with 143", no cut-short turn.
+    expect(result.errors).toEqual([]);
+  });
+
+  it("stops an agent at the run's spend limit", async () => {
+    const { sandbox } = loopingSandbox();
+    const result = await runOpenCode(sandbox, { ...spec, maxUsd: 0.1 });
+    expect(result.exitReason).toBe("aborted");
+    expect(result.usage.costUsd).toBeCloseTo(0.1);
+    expect(result.stopReason).toContain("its spend limit: $0.1000 of $0.1 after 50 model calls");
   });
 });

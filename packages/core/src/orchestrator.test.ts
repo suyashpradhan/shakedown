@@ -290,6 +290,32 @@ describe("runAll", () => {
     expect(leftovers()).toBe("");
   }, 300_000);
 
+  it("gives the agent the task's step limit and the run's spend limit, and says which stopped it", async () => {
+    const { loaded, tasks } = project(["idle"], { budget: { maxUsdPerRun: 0.25 } });
+    const limits: Array<{ maxSteps?: number; maxUsd?: number }> = [];
+    const reason =
+      "Shakedown stopped the run at its step limit: 20 model calls, the task's maxSteps.";
+    const outcome = await runAll({
+      loaded,
+      tasks,
+      secrets,
+      labels,
+      agent: async (_sandbox, spec) => {
+        limits.push({
+          ...(spec.maxSteps === undefined ? {} : { maxSteps: spec.maxSteps }),
+          ...(spec.maxUsd === undefined ? {} : { maxUsd: spec.maxUsd }),
+        });
+        return result({ exitReason: "max_steps", stopReason: reason });
+      },
+    });
+    expect(limits).toEqual([{ maxSteps: 20, maxUsd: 0.25 }]);
+    const [run] = outcome.runs;
+    expect(run?.exitReason).toBe("max_steps");
+    expect(run?.verdict.status).toBe("incomplete");
+    expect(run?.verdict.reasons[0]).toBe(reason);
+    expect(run?.verdict.reasons.join("\n")).toMatch(/^Failed: hello\.txt says hello\./m);
+  }, 300_000);
+
   it("stops starting runs once the total budget is spent", async () => {
     const { loaded, tasks } = project(["greet"], {
       repeats: 3,

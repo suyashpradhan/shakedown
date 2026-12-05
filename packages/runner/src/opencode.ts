@@ -337,11 +337,18 @@ export interface OpenCodeRunSpec {
   timeoutMs: number;
   maxOutputTokens?: number;
   previewBytes?: number;
+  /** Stop the run after this many model calls: the task's `maxSteps` (ADR 0046). */
+  maxSteps?: number;
+  /** Stop the run once its model cost reaches this, in US dollars (ADR 0046). */
+  maxUsd?: number;
 }
 
 export interface OpenCodeRunResult {
   agent: { name: string; version: string };
-  exitReason: Extract<ExitReason, "completed" | "timeout" | "infra_error">;
+  exitReason: Extract<
+    ExitReason,
+    "completed" | "timeout" | "infra_error" | "max_steps" | "aborted"
+  >;
   exitCode: number;
   startedAt: string;
   endedAt: string;
@@ -350,6 +357,8 @@ export interface OpenCodeRunResult {
   usage: OpenCodeUsage;
   /** OpenCode's error events, and {@link CUT_SHORT} when the turn was cut short. */
   errors: string[];
+  /** Why Shakedown stopped the run, when a limit did (`max_steps` or `aborted`). */
+  stopReason?: string;
   unrecognized: number;
   /** OpenCode's output exactly as printed: kept with the run as its raw events. */
   rawEvents: string;
@@ -366,6 +375,63 @@ export interface OpenCodeRunResult {
 export const CUT_SHORT =
   "OpenCode stopped in the middle of the agent's turn: its last model call asked for tools, and the call that should have followed never finished. The connection to the model was probably lost.";
 
+export interface RunLimitStop {
+  exitReason: "max_steps" | "aborted";
+  reason: string;
+}
+
+/**
+ * Reads OpenCode's events as they arrive and counts model calls and their
+ * cost. `onStdout` takes raw chunks; `stop` is set, once, when a limit is
+ * reached, and `onStop` is called then.
+ */
+export function watchRunLimits(
+  limits: { maxSteps?: number; maxUsd?: number },
+  onStop: (stop: RunLimitStop) => void,
+): { onStdout: (chunk: string) => void; readonly stop: RunLimitStop | undefined } {
+  let pending = "";
+  let calls = 0;
+  let costUsd = 0;
+  let stop: RunLimitStop | undefined;
+  const line = (text: string) => {
+    if (stop !== undefined || !text.includes('"step_finish"')) return;
+    let event: unknown;
+    try {
+      event = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (typeof event !== "object" || event === null) return;
+    const { type, part } = event as { type?: unknown; part?: { cost?: unknown } };
+    if (type !== "step_finish") return;
+    calls += 1;
+    if (typeof part?.cost === "number" && Number.isFinite(part.cost)) costUsd += part.cost;
+    if (limits.maxUsd !== undefined && costUsd >= limits.maxUsd) {
+      stop = {
+        exitReason: "aborted",
+        reason: `Shakedown stopped the run at its spend limit: $${costUsd.toFixed(4)} of $${limits.maxUsd} after ${calls} model calls.`,
+      };
+    } else if (limits.maxSteps !== undefined && calls >= limits.maxSteps) {
+      stop = {
+        exitReason: "max_steps",
+        reason: `Shakedown stopped the run at its step limit: ${calls} model calls, the task's maxSteps.`,
+      };
+    }
+    if (stop !== undefined) onStop(stop);
+  };
+  return {
+    onStdout: (chunk) => {
+      pending += chunk;
+      const lines = pending.split("\n");
+      pending = lines.pop() ?? "";
+      for (const l of lines) line(l);
+    },
+    get stop() {
+      return stop;
+    },
+  };
+}
+
 /**
  * Runs OpenCode once in the sandbox and returns its normalized trajectory.
  *
@@ -374,6 +440,8 @@ export const CUT_SHORT =
  * the provider refused, ran out of credit, or failed), exited non-zero
  * without saying why, or exited cleanly in the middle of the agent's turn
  * (see {@link CUT_SHORT}). Either way the run says nothing about the docs.
+ * `max_steps` or `aborted` when Shakedown stopped it at the task's step
+ * limit or the run's spend limit (ADR 0046), with `stopReason`.
  * Otherwise `completed`, whatever the agent achieved: checks judge that.
  */
 export async function runOpenCode(
@@ -382,8 +450,23 @@ export async function runOpenCode(
 ): Promise<OpenCodeRunResult> {
   const { command, env, input } = openCodeInvocation(spec);
   const startedAt = new Date().toISOString();
-  const result = await sandbox.exec(command, { timeoutMs: spec.timeoutMs, env, input });
+  const abort = new AbortController();
+  const limits = watchRunLimits(
+    {
+      ...(spec.maxSteps === undefined ? {} : { maxSteps: spec.maxSteps }),
+      ...(spec.maxUsd === undefined ? {} : { maxUsd: spec.maxUsd }),
+    },
+    () => abort.abort(),
+  );
+  const result = await sandbox.exec(command, {
+    timeoutMs: spec.timeoutMs,
+    env,
+    input,
+    onStdout: limits.onStdout,
+    signal: abort.signal,
+  });
   const endedAt = new Date().toISOString();
+  const stop = limits.stop;
 
   const parsed = draftsFromOutput(result.stdout, spec.previewBytes ?? DEFAULT_PREVIEW_BYTES);
   const drafts: StepDraft[] = [
@@ -393,7 +476,12 @@ export async function runOpenCode(
 
   const errors = [...parsed.errors];
   let exitReason: OpenCodeRunResult["exitReason"] = "completed";
-  if (result.timedOut) {
+  if (stop !== undefined) {
+    // Stopped on purpose: its exit code and any error it printed on the way
+    // out are ours, not the agent's or the provider's.
+    exitReason = stop.exitReason;
+    drafts.push({ kind: "error", at: endedAt, source: "runner", message: stop.reason });
+  } else if (result.timedOut) {
     exitReason = "timeout";
   } else if (parsed.errors.length > 0) {
     exitReason = "infra_error";
@@ -421,6 +509,7 @@ export async function runOpenCode(
     steps: numbered(drafts),
     usage: parsed.usage,
     errors,
+    ...(stop === undefined ? {} : { stopReason: stop.reason }),
     unrecognized: parsed.unrecognized,
     rawEvents: result.stdout,
     stderr: result.stderr,

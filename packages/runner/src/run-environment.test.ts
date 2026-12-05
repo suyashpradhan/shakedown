@@ -77,6 +77,17 @@ describe("a run environment, from start to close", () => {
   });
 
   const sh = (script: string, timeoutMs = 30_000) => run.exec(["sh", "-c", script], { timeoutMs });
+  /**
+   * How many processes in the sandbox have `regex` in their command line. The
+   * image has no procps (no pgrep or ps), so it reads /proc. Write the regex so
+   * it can't match itself, e.g. "sleep [6]0".
+   */
+  const running = async (regex: string) => {
+    const result = await sh(
+      `for p in /proc/[0-9]*; do tr '\\0' ' ' < "$p/cmdline" 2>/dev/null; echo; done | grep -c '${regex}' || true`,
+    );
+    return Number(result.stdout.trim());
+  };
 
   it("runs commands in the workspace as the agent's user, with no capabilities", async () => {
     const result = await sh("id -u; pwd; grep CapEff /proc/self/status");
@@ -144,8 +155,44 @@ describe("a run environment, from start to close", () => {
     expect(result.timedOut).toBe(true);
     expect(Date.now() - started).toBeLessThan(10_000);
     // Nothing is left running in the sandbox.
-    expect((await sh("pgrep -x sleep || echo none")).stdout.trim()).toBe("none");
+    expect(await running("^sleep [6]0")).toBe(0);
   }, 20_000);
+
+  it("stops a command early when told, inside the sandbox, and leaves the sandbox usable", async () => {
+    const abort = new AbortController();
+    const started = Date.now();
+    const result = await run.exec(["sh", "-c", "while true; do echo tick; sleep 0.2; done"], {
+      timeoutMs: 60_000,
+      onStdout: (chunk) => {
+        if (chunk.includes("tick")) abort.abort();
+      },
+      signal: abort.signal,
+    });
+    expect(result.stopped).toBe(true);
+    expect(result.timedOut).toBe(false);
+    expect(result.stdout).toContain("tick");
+    expect(Date.now() - started).toBeLessThan(15_000);
+    // Nothing of the agent's is left running, and the sandbox still takes commands.
+    expect(await running("while [t]rue")).toBe(0);
+  }, 30_000);
+
+  it("kills a stopped command that ignores SIGTERM, and still calls it stopped, not timed out", async () => {
+    const abort = new AbortController();
+    // A 3-second limit; the kill comes 5 seconds after the stop, past it.
+    const result = await run.exec(
+      ["sh", "-c", "trap '' TERM; while true; do echo stubborn; sleep 0.2; done"],
+      {
+        timeoutMs: 3_000,
+        onStdout: (chunk) => {
+          if (chunk.includes("stubborn")) abort.abort();
+        },
+        signal: abort.signal,
+      },
+    );
+    expect(result.stopped).toBe(true);
+    expect(result.timedOut).toBe(false);
+    expect(await running("while [t]rue")).toBe(0);
+  }, 30_000);
 
   it("copies out a recording of every request, with no real key in it", async () => {
     const out = join(work, "http.jsonl");

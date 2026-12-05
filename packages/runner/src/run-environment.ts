@@ -104,6 +104,13 @@ export interface ExecOptions {
   cwd?: string;
   /** Written to the command's stdin. Without it, stdin is empty. */
   input?: string;
+  /** Called with stdout as it arrives. */
+  onStdout?: (chunk: string) => void;
+  /**
+   * Stops the command early, as its time limit would: SIGTERM to the command
+   * and everything it started, then SIGKILL 5 seconds later.
+   */
+  signal?: AbortSignal;
 }
 
 export interface ExecResult {
@@ -111,6 +118,8 @@ export interface ExecResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** `signal` stopped it. */
+  stopped?: boolean;
 }
 
 /** Environments not yet closed, so a signal handler can remove them. */
@@ -327,7 +336,51 @@ export class RunEnvironment {
   async exec(command: readonly string[], options: ExecOptions): Promise<ExecResult> {
     const seconds = Math.max(1, Math.ceil(options.timeoutMs / 1000));
     const started = Date.now();
-    const result = await this.#run(
+    let stopped = false;
+    const stop = () => {
+      stopped = true;
+      void this.#stopCommands();
+    };
+    options.signal?.addEventListener("abort", stop, { once: true });
+    if (options.signal?.aborted) stop();
+    let result: DockerResult;
+    try {
+      result = await this.#exec(command, options, seconds);
+    } finally {
+      options.signal?.removeEventListener("abort", stop);
+    }
+    if (result.exitCode !== 0 && /^Error response from daemon:/m.test(result.stderr)) {
+      throw new ShakedownError(
+        "SANDBOX_FAILED",
+        `the sandbox is gone: ${firstLine(result.stderr)}`,
+      );
+    }
+    // 124: timeout stopped it. 137: it ignored SIGTERM and was killed.
+    const timedOut =
+      !stopped &&
+      (result.exitCode === 124 ||
+        (result.exitCode === 137 && Date.now() - started >= seconds * 1000));
+    return { ...result, timedOut, ...(stopped ? { stopped } : {}) };
+  }
+
+  /**
+   * Sends SIGTERM to the `timeout` wrapping each running command. It passes
+   * the signal to the command's whole process group and sends SIGKILL after
+   * `--kill-after`, just as when its time is up. The container's own
+   * processes (docker-init and its `sleep infinity`) aren't touched, so the
+   * sandbox stays up for checks. The image has no pkill, hence /proc.
+   * Failures are ignored: the command's time limit still applies.
+   */
+  async #stopCommands(): Promise<void> {
+    const script =
+      'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = timeout ] && kill -TERM "$(basename "$p")" 2>/dev/null; done; true';
+    await this.#run(["exec", this.names.sandbox, "sh", "-c", script], {
+      timeoutMs: 15_000,
+    }).catch(() => {});
+  }
+
+  #exec(command: readonly string[], options: ExecOptions, seconds: number): Promise<DockerResult> {
+    return this.#run(
       [
         "exec",
         ...(options.input === undefined ? [] : ["--interactive"]),
@@ -349,19 +402,9 @@ export class RunEnvironment {
         // A backstop in case the engine itself hangs.
         timeoutMs: seconds * 1000 + 15_000,
         ...(options.input === undefined ? {} : { input: Buffer.from(options.input, "utf8") }),
+        ...(options.onStdout === undefined ? {} : { onStdout: options.onStdout }),
       },
     );
-    if (result.exitCode !== 0 && /^Error response from daemon:/m.test(result.stderr)) {
-      throw new ShakedownError(
-        "SANDBOX_FAILED",
-        `the sandbox is gone: ${firstLine(result.stderr)}`,
-      );
-    }
-    // 124: timeout stopped it. 137: it ignored SIGTERM and was killed.
-    const timedOut =
-      result.exitCode === 124 ||
-      (result.exitCode === 137 && Date.now() - started >= seconds * 1000);
-    return { ...result, timedOut };
   }
 
   /** Copies the proxy's recording (`http.jsonl`) to a host path. It holds no real keys. */

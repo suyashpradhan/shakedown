@@ -22,6 +22,8 @@ export interface RunDockerOptions extends DockerCliOptions {
    * passed this way never touches the disk, which matters for real keys.
    */
   input?: Buffer;
+  /** Called with stdout as it arrives. The result still holds all of it. */
+  onStdout?: (chunk: string) => void;
 }
 
 export interface DockerResult {
@@ -84,6 +86,8 @@ export function runDocker(
         reject(error);
       },
     );
+    const { onStdout } = options;
+    if (onStdout !== undefined) child.stdout?.on("data", (chunk) => onStdout(String(chunk)));
     // Always close stdin, so a command that reads it never waits for more.
     // A CLI that exits early closes its end; that shows up as its exit code,
     // not as an EPIPE error here.

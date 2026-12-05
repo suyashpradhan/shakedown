@@ -108,9 +108,19 @@ export function planRuns(
 /** What the orchestrator needs from an agent adapter. `runOpenCode` is one. */
 export type AgentRunner = (
   sandbox: Sandbox,
-  spec: { model: Model; prompt: string; timeoutMs: number; taskId: string },
+  spec: {
+    model: Model;
+    prompt: string;
+    timeoutMs: number;
+    taskId: string;
+    maxSteps?: number;
+    maxUsd?: number;
+  },
 ) => Promise<
-  Pick<OpenCodeRunResult, "agent" | "exitReason" | "steps" | "usage" | "errors" | "rawEvents">
+  Pick<
+    OpenCodeRunResult,
+    "agent" | "exitReason" | "steps" | "usage" | "errors" | "rawEvents" | "stopReason"
+  >
 >;
 
 export interface FinishedRun {
@@ -343,6 +353,9 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
       prompt: task.prompt,
       timeoutMs: task.manifest.timeoutSec * 1000,
       taskId: task.manifest.id,
+      // Enforced while the agent runs (ADR 0046).
+      maxSteps: task.manifest.maxSteps,
+      maxUsd: ctx.loaded.config.budget.maxUsdPerRun,
     });
     exitReason = result.exitReason;
     costUsd = result.usage.costUsd;
@@ -363,6 +376,10 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
     if (pausedMs > 0) exitReason = "infra_error";
     verdict = decideVerdict({ runId, exitReason, checks: task.manifest.checks, results });
     if (pausedMs > 0) verdict = { ...verdict, reasons: [hostPausedReason(pausedMs)] };
+    // Say which limit stopped it, in place of the generic "stopped" line.
+    if (pausedMs === 0 && result.stopReason !== undefined && verdict.status === "incomplete") {
+      verdict = { ...verdict, reasons: [result.stopReason, ...verdict.reasons.slice(1)] };
+    }
     judgeInput = {
       manifest: task.manifest,
       prompt: task.prompt,
