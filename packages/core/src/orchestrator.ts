@@ -520,6 +520,7 @@ async function baseline(sandbox: Sandbox): Promise<void> {
     throw new ShakedownError(
       "SANDBOX_FAILED",
       `couldn't record the workspace baseline: ${result.stderr.trim()}`,
+      { hint: "Run shakedown doctor to check Docker and the images, then try again." },
     );
   }
 }
@@ -551,7 +552,10 @@ function readRecords(text: string): ReturnType<typeof parseHttpRecords> {
     throw new ShakedownError(
       "SANDBOX_FAILED",
       `the proxy's recording couldn't be read: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
+      {
+        cause: error,
+        hint: "Run shakedown doctor to check Docker and the images, then try again.",
+      },
     );
   }
 }

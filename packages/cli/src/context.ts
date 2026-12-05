@@ -98,12 +98,29 @@ export const defaultDeps: CliDeps = {
 
 /** Shared by every command for one invocation. */
 export interface CliContext {
+  /** In `--json` mode its stdout is muted and colorless: only the JSON goes to stdout. */
   io: CliIo;
   deps: CliDeps;
   /** A command sets this to report its outcome; `run()` returns it. */
   exitCode: ExitCode;
+  /** Set with `--json`: the real stdout, for the one JSON document (ADR 0048). */
+  jsonOut?: (text: string) => void;
+  /** When the command started, for `durationMs`. */
+  startedAt: number;
 }
 
-export function createContext(io: CliIo = processIo, deps: CliDeps = defaultDeps): CliContext {
-  return { io, deps, exitCode: ExitCode.Success };
+export function createContext(
+  io: CliIo = processIo,
+  deps: CliDeps = defaultDeps,
+  options: { json?: boolean; now?: () => number } = {},
+): CliContext {
+  const startedAt = (options.now ?? Date.now)();
+  if (options.json !== true) return { io, deps, exitCode: ExitCode.Success, startedAt };
+  return {
+    io: { stdout: () => {}, stderr: io.stderr, color: false },
+    deps,
+    exitCode: ExitCode.Success,
+    jsonOut: io.stdout,
+    startedAt,
+  };
 }

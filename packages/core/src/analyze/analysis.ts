@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
   type CheckAnalysis,
@@ -18,6 +18,7 @@ import { writeAtomic } from "../atomic-write.js";
 import { CHECK_FILE, CHECKS_DIR } from "../check-session/session.js";
 import { GENERATED_DIR, PAGES_FILE } from "../generate/generation.js";
 import { readGeneration } from "../generate/review.js";
+import { readJsonFile } from "../json-file.js";
 import { mapLimit } from "../map-limit.js";
 import { RunStore } from "../run-store.js";
 import { loadTask } from "../tasks.js";
@@ -164,12 +165,7 @@ export async function analyzeCheck(options: AnalyzeCheckOptions): Promise<CheckA
 
 function readPageMap(path: string): PageMap | undefined {
   if (!existsSync(path)) return undefined;
-  let raw: unknown;
-  try {
-    raw = JSON.parse(readFileSync(path, "utf8"));
-  } catch (error) {
-    throw new ShakedownError("RUN_UNREADABLE", `${path} is not valid JSON`, { cause: error });
-  }
+  const raw = readJsonFile(path);
   return parseOrThrow(PageMapSchema, raw, { code: "RUN_UNREADABLE", source: path });
 }
 
@@ -203,12 +199,7 @@ export function findCheck(outDir: string, id?: string): string {
 
 export function readCheck(dir: string): CheckSession {
   const path = join(dir, CHECK_FILE);
-  let raw: unknown;
-  try {
-    raw = JSON.parse(readFileSync(path, "utf8"));
-  } catch (error) {
-    throw new ShakedownError("RUN_UNREADABLE", `${path} is not valid JSON`, { cause: error });
-  }
+  const raw = readJsonFile(path);
   return parseOrThrow(CheckSessionSchema, raw, { code: "RUN_UNREADABLE", source: path });
 }
 

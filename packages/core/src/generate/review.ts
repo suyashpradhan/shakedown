@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
   type CheckSpec,
@@ -15,6 +15,7 @@ import {
   type TaskReview,
 } from "@shakedown-dev/schemas";
 import { writeAtomic } from "../atomic-write.js";
+import { readJsonFile } from "../json-file.js";
 import { loadTask, TASK_FILE, type Task } from "../tasks.js";
 import { GENERATED_DIR, GENERATION_FILE } from "./generation.js";
 
@@ -275,9 +276,5 @@ function indent(text: string, prefix = "  "): string {
 }
 
 function readJson(path: string): unknown {
-  try {
-    return JSON.parse(readFileSync(path, "utf8"));
-  } catch (error) {
-    throw new ShakedownError("RUN_UNREADABLE", `${path} is not valid JSON`, { cause: error });
-  }
+  return readJsonFile(path);
 }

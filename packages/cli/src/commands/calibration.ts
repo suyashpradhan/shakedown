@@ -10,6 +10,7 @@ import {
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
+import { JSON_OPTION, printJson } from "../json.js";
 import { dollars } from "./generate.js";
 import { displayPath, makeJudge } from "./run.js";
 
@@ -66,6 +67,7 @@ export function registerCalibrate(program: Command, ctx: CliContext): void {
     .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
     .option("-m, --model <id>", "judge model (default: the config's judge.model, or the default)")
     .option("--max-usd <usd>", "stop calling the judge once it has cost this much (default: 2)")
+    .option(...JSON_OPTION)
     .action(async (options: { set: string; config?: string; model?: string; maxUsd?: string }) => {
       const { deps, io } = ctx;
       const dir = resolve(options.set);
@@ -92,6 +94,7 @@ export function registerCalibrate(program: Command, ctx: CliContext): void {
       });
       io.stdout(formatCalibration(report, displayPath(dir, process.cwd()), io.color ?? false));
       ctx.exitCode = ExitCode.Success;
+      printJson(ctx, "calibrate", { report });
     });
 }
 

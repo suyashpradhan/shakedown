@@ -14,6 +14,7 @@ import {
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
+import { JSON_OPTION, printJson } from "../json.js";
 import { dollars, integer } from "./generate.js";
 import { displayPath, printRunEvent } from "./run.js";
 
@@ -48,6 +49,7 @@ export function registerVerify(program: Command, ctx: CliContext): void {
       String(DEFAULT_VERIFY_BUDGET_USD),
     )
     .option("-j, --concurrency <n>", `sandbox runs at the same time, 1 to ${MAX_CONCURRENCY}`, "2")
+    .option(...JSON_OPTION)
     .action(async (fixId: string | undefined, options: VerifyOptions) => {
       const { deps, io } = ctx;
       const color = io.color ?? false;
@@ -110,6 +112,11 @@ export function registerVerify(program: Command, ctx: CliContext): void {
       }
       io.stdout(formatExperiments(result.records, { path: result.path, color }));
       ctx.exitCode = ExitCode.Success;
+      printJson(ctx, "verify", {
+        path: result.path,
+        experiments: result.records,
+        costUsd: result.costUsd,
+      });
     });
 }
 

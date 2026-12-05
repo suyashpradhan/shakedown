@@ -17,6 +17,7 @@ import {
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
+import { JSON_OPTION, printJson } from "../json.js";
 import { displayPath } from "./run.js";
 
 interface GenerateOptions {
@@ -60,6 +61,7 @@ export function registerGenerate(program: Command, ctx: CliContext): void {
       "where to write tasks (default: the config's tasksDir, or ./tasks)",
     )
     .option("-j, --concurrency <n>", `sandbox runs at the same time, 1 to ${MAX_CONCURRENCY}`, "2")
+    .option(...JSON_OPTION)
     .action(async (url: string, options: GenerateOptions) => {
       const { deps, io } = ctx;
       const color = io.color ?? false;
@@ -69,7 +71,9 @@ export function registerGenerate(program: Command, ctx: CliContext): void {
       const maxUsd = dollars("--max-usd", options.maxUsd ?? String(DEFAULT_GENERATE_MAX_USD));
       const model = options.model ?? DEFAULT_GENERATOR_MODEL;
       if (!/^https?:\/\//.test(url)) {
-        throw new ShakedownError("INVALID_ARGUMENT", `expected an http(s) URL, not "${url}"`);
+        throw new ShakedownError("INVALID_ARGUMENT", `expected an http(s) URL, not "${url}"`, {
+          hint: "Pass the docs site's address, starting with https://, e.g. https://resend.com/docs",
+        });
       }
 
       const loaded = await deps.loadConfigOrDefaults({
@@ -121,6 +125,7 @@ export function registerGenerate(program: Command, ctx: CliContext): void {
       }
       io.stdout(formatGenerationSummary(generation, join(dir, GENERATION_FILE), color));
       ctx.exitCode = generationExitCode(generation);
+      printJson(ctx, "generate", { path: join(dir, GENERATION_FILE), generation });
     });
 }
 

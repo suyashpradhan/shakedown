@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 import { type CliDeps, defaultDeps } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
 import { run } from "../program.js";
-import { checkExitCode, formatCheckSummary, parseModels } from "./check.js";
+import { checkExitCode, duration, formatCheckSummary, parseModels } from "./check.js";
 
 const cwd = process.cwd();
 const HAIKU = { provider: "openrouter" as const, id: "anthropic/claude-haiku-5.5" };
@@ -95,6 +95,14 @@ function session(overrides: Partial<CheckSession> = {}): CheckSession {
 }
 
 const DIR = join(cwd, ".shakedown/checks/20261204-120000-open-meteo-test-ab12");
+
+describe("duration", () => {
+  it("reads at a glance: seconds, minutes and seconds, hours and minutes", () => {
+    expect(duration(4_400)).toBe("4s");
+    expect(duration(185_000)).toBe("3m 05s");
+    expect(duration(3_720_000)).toBe("1h 02m");
+  });
+});
 
 describe("formatCheckSummary", () => {
   it("shows each task's passes and docs read, flags passes without docs, and the cost", () => {
@@ -535,6 +543,95 @@ describe("shakedown check", () => {
     const noVerify = harness();
     await check(noVerify, "--no-verify");
     expect(noVerify.calls.session[0]?.verify).toBe(false);
+  });
+
+  it("puts the score first and the paths last, with the findings and how long it took between", () => {
+    const score = {
+      value: 56,
+      counted: 9,
+      passed: 5,
+      guessed: 0,
+      leftOut: { errors: 0, taskDefect: 0, environment: 0 },
+      unclassified: 0,
+      tasks: [],
+      models: [],
+    };
+    const text = formatCheckSummary(session(), DIR, false, {
+      analysis: {
+        path: join(DIR, "analysis.json"),
+        analysis: {
+          schemaVersion: SCHEMA_VERSION,
+          checkId: session().checkId,
+          analyzedAt: "2026-12-04T13:00:00.000Z",
+          classifierModel: "m/classifier",
+          docsShown: true,
+          costUsd: 0,
+          summaries: [],
+          classifications: [],
+          findings: [],
+          unreadable: [],
+          score,
+        },
+      },
+      fixes: { path: join(DIR, "fixes.json"), records: [] },
+      durationMs: 754_000,
+    });
+    const lines = text.split("\n");
+    expect(lines[2]).toBe("Shakedown Score 56/100 · 9 runs counted, 5 passed");
+    expect(lines[3]).toBe("  ✓ current-temperature  2/2 pass · 1.0 docs page a run");
+    // The analysis's own score and record line aren't repeated.
+    expect(text.match(/Shakedown Score/g)).toHaveLength(1);
+    expect(text).not.toContain(
+      "Record: .shakedown/checks/20261204-120000-open-meteo-test-ab12/analysis.json",
+    );
+    expect(text).toContain("0 fixes proposed, not verified.");
+    expect(text).toContain("Cost $0.6223 of $5 · tasks $0.6100 · agents $0.0123 · took 12m 34s");
+    expect(lines.slice(-5)).toEqual([
+      "Tasks: .shakedown/checks/20261204-120000-open-meteo-test-ab12/tasks (copy them into tasks/ to run them again with shakedown run)",
+      "Record: .shakedown/checks/20261204-120000-open-meteo-test-ab12/check.json",
+      "Analysis: .shakedown/checks/20261204-120000-open-meteo-test-ab12/analysis.json",
+      "Fixes: .shakedown/checks/20261204-120000-open-meteo-test-ab12/fixes.json",
+      "",
+    ]);
+  });
+
+  it("with --json prints only the saved records on stdout, and the exit code is the same", async () => {
+    const h = harness();
+    expect(await check(h, "--json", "--min-pass-rate", "0.9")).toBe(ExitCode.TasksFailed);
+    const parsed = JSON.parse(h.out());
+    expect(parsed).toMatchObject({
+      schemaVersion: SCHEMA_VERSION,
+      command: "check",
+      ok: true,
+      path: join(DIR, "check.json"),
+      check: { checkId: session().checkId, passRate: 0.6 },
+    });
+    expect(parsed.durationMs).toBeGreaterThanOrEqual(0);
+    expect(parsed.analysis).toBeUndefined();
+    // Progress still goes to stderr.
+    expect(h.err()).toContain("Running agents");
+  });
+
+  it("with --json prints a failure as JSON too", async () => {
+    const noKey = harness({}, false, { resolveSecrets: () => [] });
+    expect(await check(noKey, "--json")).toBe(ExitCode.EnvironmentError);
+    expect(JSON.parse(noKey.out())).toEqual({
+      schemaVersion: SCHEMA_VERSION,
+      ok: false,
+      durationMs: expect.any(Number),
+      error: {
+        code: "MISSING_SECRET",
+        category: "environment",
+        message: "not set: OPENROUTER_API_KEY",
+        hint: expect.stringContaining("Add the key"),
+      },
+    });
+    const bad = harness();
+    expect(await check(bad, "--json", "--tasks", "nine")).toBe(ExitCode.UsageOrConfigError);
+    expect(JSON.parse(bad.out()).error).toMatchObject({
+      code: "INVALID_ARGUMENT",
+      category: "usage",
+    });
   });
 
   it("exits 1 below --min-pass-rate", async () => {

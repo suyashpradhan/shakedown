@@ -106,7 +106,9 @@ function findConfigFile(cwd: string, configPath: string | undefined): string {
   if (configPath !== undefined) {
     const path = resolve(cwd, configPath);
     if (!existsSync(path)) {
-      throw new ShakedownError("CONFIG_NOT_FOUND", `config file not found: ${path}`);
+      throw new ShakedownError("CONFIG_NOT_FOUND", `config file not found: ${path}`, {
+        hint: "Check the path given to --config, or leave --config out to use shakedown.config.ts here, if there is one.",
+      });
     }
     return path;
   }

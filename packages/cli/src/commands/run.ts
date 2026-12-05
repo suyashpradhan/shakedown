@@ -15,6 +15,7 @@ import {
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
+import { JSON_OPTION, printJson } from "../json.js";
 
 interface RunOptions {
   config?: string;
@@ -35,6 +36,7 @@ export function registerRun(program: Command, ctx: CliContext): void {
     .option("-j, --concurrency <n>", `runs at the same time, 1 to ${MAX_CONCURRENCY}`, "2")
     .option("--min-pass-rate <rate>", "exit 1 if fewer runs than this pass, 0 to 1", "1")
     .option("--no-judge", "don't judge passing runs, even if the config turns the judge on")
+    .option(...JSON_OPTION)
     .action(async (options: RunOptions) => {
       const { deps, io } = ctx;
       const color = io.color ?? false;
@@ -81,6 +83,24 @@ export function registerRun(program: Command, ctx: CliContext): void {
       }
       io.stdout(formatSummary(result, displayPath(loaded.paths.outDir, process.cwd()), color));
       ctx.exitCode = runExitCode(result, minPassRate);
+      printJson(ctx, "run", {
+        runs: result.runs.map((r) => ({
+          runId: r.runId,
+          path: join(loaded.paths.outDir, "runs", r.runId),
+          taskId: r.run.task.manifest.id,
+          agent: r.run.agent,
+          model: r.run.model,
+          repeatIndex: r.run.repeatIndex,
+          exitReason: r.exitReason,
+          verdict: r.verdict,
+          costUsd: r.costUsd,
+          judgeCostUsd: r.judgeCostUsd,
+          durationMs: r.durationMs,
+        })),
+        skipped: result.skipped,
+        ...(result.stopReason === undefined ? {} : { stopReason: result.stopReason }),
+        costUsd: { agents: result.totalCostUsd, judge: result.totalJudgeCostUsd },
+      });
     });
 }
 

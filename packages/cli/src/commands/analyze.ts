@@ -16,6 +16,7 @@ import {
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
+import { JSON_OPTION, printJson } from "../json.js";
 import { fixLine } from "./fix.js";
 import { dollars } from "./generate.js";
 import { displayPath } from "./run.js";
@@ -45,6 +46,7 @@ export function registerAnalyze(program: Command, ctx: CliContext): void {
       "spend limit for classifying failures",
       String(DEFAULT_ANALYZE_BUDGET_USD),
     )
+    .option(...JSON_OPTION)
     .action(async (id: string | undefined, options: AnalyzeOptions) => {
       const { deps, io } = ctx;
       const color = io.color ?? false;
@@ -88,6 +90,7 @@ export function registerAnalyze(program: Command, ctx: CliContext): void {
       });
       io.stdout(formatAnalysis(analysis, { path, color }));
       ctx.exitCode = ExitCode.Success;
+      printJson(ctx, "analyze", { path, analysis });
     });
 }
 
@@ -190,6 +193,10 @@ export function formatAnalysis(
     fixes?: readonly FixRecord[];
     /** Each fix's experiment, shown in one line under the fix. */
     experiments?: readonly ExperimentRecord[];
+    /** Show the Shakedown Score first. Default true; check's summary shows it at its top instead. */
+    score?: boolean;
+    /** End with the record's path. Default true; check's summary lists every path at its end. */
+    record?: boolean;
   },
 ): string {
   const { color } = options;
@@ -198,7 +205,7 @@ export function formatAnalysis(
   const skipped = analysis.classifications.filter((c) => c.status === "skipped");
   const lines: string[] = [];
   if (options.heading !== false) lines.push("");
-  if (analysis.score !== undefined) lines.push(...scoreLines(analysis.score, color));
+  if (options.score !== false) lines.push(...scoreLines(analysis.score, color));
   lines.push(
     `${analysis.summaries.length} ${analysis.summaries.length === 1 ? "run" : "runs"} · ` +
       `${analysis.classifications.length} failed: ${byRule} by rule, ${classified.length - byRule} by model` +
@@ -265,6 +272,8 @@ export function formatAnalysis(
   for (const u of analysis.unreadable) {
     lines.push(paint(color, "yellow", `Couldn't read ${u.runId}: ${u.reason}`));
   }
-  lines.push(paint(color, "dim", `Record: ${displayPath(options.path, process.cwd())}`));
+  if (options.record !== false) {
+    lines.push(paint(color, "dim", `Record: ${displayPath(options.path, process.cwd())}`));
+  }
   return `${lines.join("\n")}\n`;
 }

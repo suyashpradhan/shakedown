@@ -18,6 +18,7 @@ import {
   processIo,
 } from "./context.js";
 import { ExitCode, exitCodeFor } from "./exit-codes.js";
+import { printJsonError, wantsJson } from "./json.js";
 
 export type { CliIo } from "./context.js";
 
@@ -32,7 +33,8 @@ export function createProgram(ctx: CliContext): Command {
     .version(SHAKEDOWN_VERSION, "-v, --version", "print the Shakedown version")
     .helpOption("-h, --help", "show help")
     .showHelpAfterError("(run `shakedown --help` for usage)")
-    .configureOutput({ writeOut: io.stdout, writeErr: io.stderr })
+    // Help and the version go to the real stdout, even with --json: they were asked for.
+    .configureOutput({ writeOut: ctx.jsonOut ?? io.stdout, writeErr: io.stderr })
     .exitOverride()
     .addHelpText("after", "\nDocs: https://github.com/suyashpradhan/shakedown");
 
@@ -118,12 +120,15 @@ export async function run(
   io: CliIo = processIo,
   deps: CliDeps = defaultDeps,
 ): Promise<ExitCode> {
-  const ctx = createContext(io, deps);
+  const ctx = createContext(io, deps, { json: wantsJson(argv) });
   const program = createProgram(ctx);
   try {
     await program.parseAsync([...argv]);
     return ctx.exitCode;
   } catch (error) {
+    // Help and --version end in a CommanderError with exit code 0: not a failure.
+    const helped = error instanceof CommanderError && error.exitCode === 0;
+    if (!helped) printJsonError(ctx, error);
     return handleError(error, io);
   }
 }

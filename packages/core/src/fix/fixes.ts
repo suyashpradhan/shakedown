@@ -20,6 +20,7 @@ import { ANALYSIS_FILE } from "../analyze/analysis.js";
 import { writeAtomic } from "../atomic-write.js";
 import { GENERATED_DIR, PAGES_FILE } from "../generate/generation.js";
 import { readGeneration } from "../generate/review.js";
+import { readJsonFile } from "../json-file.js";
 import { mapLimit } from "../map-limit.js";
 import { loadTask } from "../tasks.js";
 import { type Fixer, type FixTaskContext, planFix } from "./fixer.js";
@@ -209,11 +210,7 @@ export function readSolution(generationDir: string, taskId: string): ReferenceSo
 }
 
 function readJson(path: string): unknown {
-  try {
-    return JSON.parse(readFileSync(path, "utf8"));
-  } catch (error) {
-    throw new ShakedownError("RUN_UNREADABLE", `${path} is not valid JSON`, { cause: error });
-  }
+  return readJsonFile(path);
 }
 
 function readPageMap(path: string): PageMap | undefined {
