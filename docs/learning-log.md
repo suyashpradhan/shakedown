@@ -3902,3 +3902,100 @@ print(x['status'], [(t['taskId'], t['baseline']['passed'], t['fix']['passed']) f
 **Interview question.** *Your fix raised the pass rate. How do you know why?*
 
 I check the records, not just the score. The fix was meant to send agents to the docs, but the docs fetches didn't change. What changed was the right request with the right header: in 6 runs against 1. So the lift belongs to the facts in the file, not to the pointer. That changes what I'd tell the product team: put these facts where agents land, not "link your docs harder". The result is also on the task the fixer saw, so it's an upper bound until it's checked on new tasks.
+
+## Fix: each run's step limit and spend limit, enforced while the agent runs
+
+**Date:** 2026-12-05 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0046](decisions/0046-step-and-spend-limits-per-run.md) (completes two items ADR 0024 deferred)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/src/docker.ts` | `runDocker` takes `onStdout`, so output can be read as it arrives |
+| `runner/src/run-environment.ts` | `exec` takes `onStdout` and `signal`. A stop sends SIGTERM to each in-container `timeout`, which passes it to the command's process group and sends SIGKILL after 5 s. Reports `stopped`, never `timedOut` |
+| `runner/src/opencode.ts` | `watchRunLimits`: counts `step_finish` events (model calls) and their cost as they stream, then stops the run as `max_steps` or `aborted`, with the reason in the trajectory and in `stopReason` |
+| `core/src/orchestrator.ts` | Gives the agent the task's `maxSteps` and the run's `maxUsdPerRun`. The verdict's first reason names the limit |
+| Tests | 5 new in `opencode.test.ts`, 2 in `run-environment.test.ts` (real Docker), 1 in `orchestrator.test.ts`, and the old time-limit test fixed |
+
+### Why it exists
+
+The first real experiment cost $0.91, and two looping mistral runs took $0.79 of it. Both limits that should have stopped them were in the config and the task, but neither was enforced. Shakedown read OpenCode's output only after it exited, so it couldn't stop a run partway (ADR 0024 deferred both for that reason).
+
+The cost cap alone wouldn't have helped: `verify` capped a run at $1, and the loops cost $0.45 and $0.34. The task's 60-step limit would have stopped both.
+
+### How it works
+
+**Counting.** OpenCode prints a `step_finish` event, with its cost, at the end of every model call. Output arrives in chunks that can split a line anywhere, so the watcher keeps the unfinished tail and reads only whole lines. It stops once:
+- the cost reaches `maxUsd`, which ends the run as `aborted`; or
+- the count reaches `maxSteps`, which ends it as `max_steps`.
+
+Both become `incomplete` verdicts, like a timeout. A loop is the agent's failure, so the run counts.
+
+**What a step is.** One model call. In the 119 saved runs, no passing run used more than 12 and no failed run more than 36. Only the loops went past 40 (139 and 165). The generator's limits of 40, 60 and 80 are wide margins.
+
+**Stopping.** Killing the `docker exec` client on the host wouldn't stop anything in the container. Every command already runs under `timeout --kill-after=5s` inside it. Sending that `timeout` SIGTERM makes it do what it does when time is up: signal the whole process group, then SIGKILL after 5 seconds. The image has no `pkill`, so the stop script finds `timeout` processes through `/proc/*/comm`.
+
+**The mistake a test caught.** The first version ran `kill -TERM -1` as the sandbox user. The kernel spares PID 1 (`docker-init`), but not its child, the `sleep infinity` that keeps the container alive. The container stopped, and the next command failed with "container is not running".
+
+**A test that never tested anything.** The old time-limit test checked "nothing left running" with `pgrep`. The image doesn't have `pgrep`, so `pgrep … || echo none` always printed `none`. Both tests now count processes from `/proc`.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm build && pnpm test
+```
+
+Expect 821 tests passing and 16 skipped in 90 files.
+
+The two runs that motivated it, free to read:
+
+```bash
+for r in 20261205-112715-entur-oslo-s-next-departures-r1-fix-cd9d 20261205-112859-entur-oslo-s-next-departures-r3-fix-2351; do grep -c '"step_finish"' .shakedown/runs/$r/agent-raw.jsonl; done
+```
+
+Expect 165 and 139 model calls. That task's `maxSteps` is 60.
+
+Guards broken on purpose (13 of 13 caught; the 13th needed a new test):
+
+| Break | Caught by |
+|---|---|
+| `opencode.ts`: model calls aren't counted | 3 watcher tests, "stops an agent at the task's step limit…" |
+| `opencode.ts`: cost isn't added up | "stops at the spend limit…", "stops an agent at the run's spend limit" |
+| `opencode.ts`: a half line is parsed as it comes | "counts model calls across chunks split anywhere…" |
+| `opencode.ts`: the step limit is one call late | that test, and "stops an agent at the task's step limit…" |
+| `opencode.ts`: the watcher never stops the run | both "stops an agent at…" tests |
+| `opencode.ts`: a stopped run is blamed on OpenCode | both "stops an agent at…" tests |
+| `opencode.ts`: the stop isn't recorded in the trajectory | "stops an agent at the task's step limit…" |
+| `run-environment.ts`: the stop signal is ignored | "stops a command early when told…" (real Docker) |
+| `run-environment.ts`: stopping kills the sandbox's keepalive too | the same test |
+| `run-environment.ts`: a stopped command counts as timed out | "kills a stopped command that ignores SIGTERM, and still calls it stopped" (added after this break went uncaught) |
+| `docker.ts`: stdout isn't streamed | "stops a command early when told…" |
+| `orchestrator.ts`: the agent isn't given the step limit | "gives the agent the task's step limit and the run's spend limit…" |
+| `orchestrator.ts`: the verdict doesn't say which limit stopped it | the same test |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A later OpenCode renames `step_finish` | Limits stop firing; only the timeout bounds a run, as before | The adapter's fixtures are from 1.19.6; re-capture on upgrade |
+| A hand-written task sets `maxSteps` too low | Good runs end `max_steps` | Leave a wide margin (passing runs used ≤ 12) |
+| An agent starts a process outside `timeout`'s process group | It survives the stop until the sandbox is removed | Cleanup removes the container at the end of the run anyway |
+| The stop script fails | The run continues until its time limit | Failures are ignored on purpose; the timeout still holds |
+
+### Interview question
+
+**Q: Your harness runs untrusted agents that can loop forever. How do you bound one run's cost, and how do you stop it cleanly inside a container?**
+
+**Model answer:** Use two bounds the task already declares, enforced while the agent runs, not afterwards:
+- **Count the unit that costs money.** Here that's model calls, read from the agent's event stream as it arrives. Stop at the step limit, or when the summed cost passes the run's spend limit.
+- **Ground the numbers in data.** Passing runs used at most 12 calls and the loops used 139+, so limits of 40 to 80 cut loops without touching good runs.
+- **Count it against the agent.** A stopped run is incomplete, like a timeout, because a loop is the agent's own failure.
+
+Stopping cleanly is the subtle part:
+- Killing the `docker exec` client on the host leaves the process running in the container.
+- `kill -1` inside it also killed the container's keepalive, and with it the container.
+- What works is signalling the in-container `timeout` wrapper. It already forwards the signal to the whole process group and escalates to SIGKILL.
+
+Check your tests' assumptions too. A "nothing left running" check built on a `pgrep` the image doesn't have passed every time, whatever was left running.
