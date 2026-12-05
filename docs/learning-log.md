@@ -3873,3 +3873,32 @@ Guards broken on purpose (9 of 9 caught):
 - **The real fix is held-out evaluation:** fresh tasks the fixer never saw.
 
 The general lesson: when the thing being optimized can see the test, check what it carries over, and check it in code, not just in the prompt.
+
+## Result: the first real lift (Entur, an `AGENTS.md`)
+
+**Date:** 2026-12-05 · recorded in [ADR 0044](decisions/0044-agents-file-for-unread-docs.md#result-2026-12-05). No code changed.
+
+You ran `fix` again after ADR 0045. All 4 fixes were free of task values, but the prompt-only rules held in just one. Two still mentioned the sandbox, and three were fitted to their tasks: a count, the output maths, and a field list taken from the reference solution. We verified only the clean one, the departures fix.
+
+**Result:** 0/10 → 4/10, a lift of +40 points with a 95% interval of [+4, +69], which holds across repeats. gpt-4.1-nano went 0/5 → 3/5 and mistral 0/5 → 1/5, for $0.91.
+
+**What the records say, beyond the pass rate:**
+- **The file didn't send agents to the docs.** 1 of the 10 fix-arm runs fetched a docs page, and 1 of the 10 baseline runs did.
+- **It got the call right.** In the baseline, 1 run got a 200 from the v3 endpoint, without the required header. In the fix arm, 6 runs got a 200, all with `ET-Client-Name`.
+- **So the facts did the work, not the pointer.** That's worth saying plainly in the report.
+- **Two mistral runs looped** until the time limit (163 and 68 repeated commands, with contexts of about 45k tokens). They cost $0.79, 86% of the experiment. Nothing limits the cost of a single run.
+
+**To see it yourself (free):**
+
+```bash
+python3 -c "
+import json
+e = json.load(open('.shakedown/checks/20261204-182216-developer-entur-org-64a5/experiments.json'))
+x = e['experiments'][-1]
+print(x['status'], [(t['taskId'], t['baseline']['passed'], t['fix']['passed']) for t in x['tasks']])
+"
+```
+
+**Interview question.** *Your fix raised the pass rate. How do you know why?*
+
+I check the records, not just the score. The fix was meant to send agents to the docs, but the docs fetches didn't change. What changed was the right request with the right header: in 6 runs against 1. So the lift belongs to the facts in the file, not to the pointer. That changes what I'd tell the product team: put these facts where agents land, not "link your docs harder". The result is also on the task the fixer saw, so it's an upper bound until it's checked on new tasks.

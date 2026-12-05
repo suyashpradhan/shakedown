@@ -47,3 +47,25 @@ In each of the 4 findings, every run has `docs.pagesRead` 0, and no run fetched 
 - A fix that works shows an agent problem, not a docs problem: the docs were never read. The report must say so. The finding stays `agent_limitation`, and the fix is an `AGENTS.md`, not a docs patch.
 - Reruns of `analyze` with the same cache classify runs in a different order, so a partial analysis may skip different runs than before. Complete analyses are unchanged.
 - ADR 0041's note on `agent_limitation` is amended here.
+
+## Result (2026-12-05)
+
+The first real lift. `verify agent-limitation-9409593f-agents` on the Entur check (`experiments.json`, experiment `20261205-112250-agent-limitation-9409593f-agents`):
+- **The result:** 0/10 → 4/10 on `entur-oslo-s-next-departures`, a lift of +40 points with a 95% interval of [+4, +69]. It holds across repeats.
+- **By model:** gpt-4.1-nano went 0/5 → 3/5, and mistral-small-3.2-24b 0/5 → 1/5.
+- **Cost:** $0.91 for 20 runs.
+- **Same tasks:** the experiment re-ran the finding's own task, so the lift is labelled optimistic.
+
+This fix was the only one of the four left after ADR 0045's guard that had no task values, no fitted counts and no remarks about the sandbox. The other three weren't verified.
+
+**How it worked.** It didn't send agents to the docs:
+- 1 of the 10 fix-arm runs fetched a docs page, and 1 of the 10 baseline runs did.
+- What changed was the call. In the baseline, 1 run got a 200 from the v3 GraphQL endpoint, without the `ET-Client-Name` header. In the fix arm, 6 runs got a 200, and every one of them sent the header.
+
+So the `AGENTS.md` worked by carrying the docs' facts (the endpoint, the required header, the query shape) into the workspace. Pointing at the docs did nothing measurable. The report should say "an `AGENTS.md` with the docs' key facts", not "agents now read the docs".
+
+**Cost.** Two mistral runs in the fix arm looped until the 7-minute limit:
+- one ran `node departures.mjs` and `cat departures.mjs` 163 times, $0.45;
+- the other edited and re-ran the script 68 times, $0.34.
+
+Each model call carried up to about 45k tokens. Together they were 86% of the experiment's cost. A run has no cost limit of its own; budgets are checked between runs.
