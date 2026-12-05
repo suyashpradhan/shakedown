@@ -297,6 +297,8 @@ Explains why a check's runs failed, and groups the failures into findings by whe
 
 For every run of the check it builds a summary from the run's files ([ADR 0037](decisions/0037-run-summary-and-failure-step.md)). Each failed run is classified: by a rule when one applies, else by the model, which sees the run, the task and the docs pages the task was written from ([ADR 0038](decisions/0038-failure-classifier.md)). The classifications are grouped into findings, most runs first ([ADR 0039](decisions/0039-findings-by-fix-target.md)). All of it goes to `analysis.json` beside `check.json`, replacing an earlier one. Answers are cached, so analysing again with the same model costs nothing.
 
+Failed runs go to the model one task and model at a time in turn, so if the budget runs out, every task still has runs classified ([ADR 0044](decisions/0044-agents-file-for-unread-docs.md)). The rest are listed as not classified, with the reason. Up to 4 calls run at once, so the spend can pass the limit by up to 4 calls.
+
 Without `OPENROUTER_API_KEY` only the rules run; failures no rule explains are listed as not classified. A run whose files can't be read is listed and skipped; the rest are still analysed.
 
 ```
@@ -349,7 +351,8 @@ It needs `OPENROUTER_API_KEY` and an analysed check (`shakedown analyze`).
 - `docs_gap` or `stale_example` on a page Shakedown read: a patch to that page;
 - the same with no page named: a patch to a page the model picks, or an `AGENTS.md`;
 - `misleading_error`: a proposed error message, which re-running agents can't verify;
-- the other categories: no fix, with the reason, and no model call.
+- `agent_limitation` where no run read a docs page, llms.txt or the OpenAPI document: an `AGENTS.md` saying where the docs are and how to call the API, since a patch can't reach an agent that never opens the docs ([ADR 0044](decisions/0044-agents-file-for-unread-docs.md));
+- the other categories, and `agent_limitation` where the agents did read the docs: no fix, with the reason, and no model call.
 
 **How a fix is checked.** A patch is a few edits, each quoting text from the page. Code applies them and refuses an answer when:
 - a quote isn't on the page, or appears twice;

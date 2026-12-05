@@ -3688,3 +3688,109 @@ Guards broken on purpose (13 of 13 caught):
 - **Exit codes lie.** A tool that exits 0 after losing its connection is common. Check the protocol state instead: did the conversation end where an ending is allowed?
 - **Know your clocks.** "Monotonic" doesn't mean "excludes sleep" on every platform. On macOS, Node's monotonic clock counts sleep. A heartbeat that misses ticks is a portable way to notice the process was frozen.
 - **Exclude rather than guess.** A run that infrastructure cut short is left out with its cause. It's never counted as a failure or a pass, because either would bias the comparison.
+
+## Fix: an `AGENTS.md` for agents that never read the docs, and classification in turn
+
+**Date:** 2026-12-05 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0044](decisions/0044-agents-file-for-unread-docs.md) (amends 0041)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/fix/fixer.ts` | New plan `agents_file`. `noRunReadDocs(finding, summaries)`. `planFix` takes the runs' summaries: an `agent_limitation` finding where no run read a docs page, llms.txt or the OpenAPI document gets an `AGENTS.md`. The system prompt says why; `checkDocsFix` refuses a page patch for it |
+| `core/src/fix/fixes.ts` | `fixCheck` and `selectFindings` pass the analysis's summaries, so these findings count as fixable |
+| `core/src/analyze/analysis.ts` | `inTurn(items, groupOf)`: failed runs are classified one task and model at a time in turn; results are saved in run order |
+| Tests | 4 new in `fixer.test.ts`, 1 in `fixes.test.ts`, 2 in `analysis.test.ts` |
+
+### Why it exists
+
+The Entur check with `gpt-4.1-nano` and `mistral-small-3.2-24b` failed all 36 runs. Shakedown's answer was four `agent_limitation` findings and no fix, so there was nothing to verify. The records show what happened:
+- The agents searched Google (blocked) 54 times and github.com 9 times.
+- nano fetched Entur's landing page but never the journey planner docs.
+- mistral often used no tools at all.
+
+No run read the docs. A docs patch can't help an agent that never opens the docs, but OpenCode reads an `AGENTS.md` in the workspace before it starts. ADR 0041 had said to revisit this "once real checks show how common it is"; this check is that case.
+
+The same analysis had a second problem. The classifier's budget ran out after 14 of 36 runs, all from the first two tasks, so four tasks had no run classified at all.
+
+### How it works
+
+**Which findings get an `AGENTS.md`.** All of these must hold:
+- the finding is `agent_limitation`;
+- every one of its runs has a summary;
+- no run read a docs page, llms.txt or the OpenAPI document.
+
+If even one run read something, the docs reached the agents, and the finding keeps ADR 0041's "no fix". A run with no summary isn't assumed unread.
+
+**What the fixer is told.** None of the runs read the docs, so a patch can't reach them. It's asked for an `AGENTS.md` that says where the docs and API reference are (the URLs of the pages shown), how to call the API, and to read the docs first. Facts must come from the pages shown, the runs or the reference solution. If it answers with a page patch, code sends that back once with the reason.
+
+**Experiments** needed nothing new. An `AGENTS.md` fix already goes into the fix arm's workspace, and not into the baseline's (ADR 0042).
+
+**Classification in turn.** Failed runs are grouped by task and model, and the groups keep the order they first appear in. The model gets the first run of each group, then the second of each, and so on. For runs `a1 a2 a3 b1 c1 b2` the order is `a1 b1 c1 a2 b2 a3`. If the budget runs out partway, every group has something classified. The results are put back in run order, so `analysis.json` looks as before.
+
+**The overshoot.** That analysis spent $0.40 against a $0.30 limit. This is known and left as it is. The gateway checks the limit before each call, and 4 calls run at once, so up to 4 calls can finish past the limit (about $0.10 here).
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm build && pnpm test
+```
+
+Expect 810 tests passing and 16 skipped in 90 files.
+
+The check behind it, free to read:
+
+```bash
+python3 -c "
+import json
+a = json.load(open('.shakedown/checks/20261204-182216-developer-entur-org-64a5/analysis.json'))
+for f in a['findings']:
+    ids = {r['runId'] for r in f['runs']}
+    print(f['id'], [s['docs']['pagesRead'] for s in a['summaries'] if s['runId'] in ids])
+"
+```
+
+All 4 findings show only zeros: each would now get an `AGENTS.md`. To see the fixer write one (paid, about $0.01 a finding with Sonnet 5.5):
+
+```bash
+cd /Users/suyashpradhan/Learnings/shakedown && (set -a; . ./.env; set +a; node packages/cli/dist/bin.js fix --check 20261204-182216-developer-entur-org-64a5 --budget 0.5)
+```
+
+Guards broken on purpose (12 of 12 caught):
+
+| Break | Caught by |
+|---|---|
+| `fixer.ts`: any agent limitation gets an `AGENTS.md` | "writes an AGENTS.md for an agent that missed the docs only when no run read them", "calls no model for a finding with no fix" |
+| `fixer.ts`: a run with no summary counts as unread | "writes an AGENTS.md for an agent that missed the docs only when no run read them" |
+| `fixer.ts`: llms.txt alone isn't reading the docs | the same test |
+| `fixer.ts`: the OpenAPI document isn't reading the docs | the same test |
+| `fixer.ts`: the fixer ignores the runs' summaries | "writes an AGENTS.md for agents that never read the docs, showing them the docs' pages" |
+| `fixer.ts`: a page patch is accepted for an `AGENTS.md` plan | "refuses a page patch when the plan is an AGENTS.md" |
+| `fixer.ts`: an `AGENTS.md` plan refuses `page: null` | "writes an AGENTS.md for agents that never read the docs…" |
+| `fixer.ts`: the model isn't told the agents never read the docs | the same test |
+| `fixes.ts`: selection ignores the runs' summaries | "counts an agent limitation as fixable when its runs never read the docs" |
+| `analysis.ts`: failed runs are classified in run order | "classifies one run of each task and model in turn, so a spent budget leaves none out" |
+| `analysis.ts`: results are saved in classification order | the same test |
+| `analysis.ts`: groups by task only, not task and model | the same test |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The docs counter misses a real docs read (a docs host it doesn't know) | An `AGENTS.md` for agents that did read the docs | The finding's runs show the reads; widen what counts as docs (ADR 0036) |
+| The `AGENTS.md` states a fact the evidence doesn't show | A wrong pointer in the fix arm | The rationale must name each fact's source; the experiment shows no lift, or a drop |
+| A small model ignores `AGENTS.md` | No lift | That's a real result: the fix can't reach an agent that doesn't read |
+| A partial analysis skips different runs than before | Findings shift between reruns with the same budget | Raise `--budget`; a complete analysis is unchanged |
+
+### Interview question
+
+**Q: Your tool's fixer says "the agent's fault, no fix". When should you override that?**
+
+**Model answer:** When the evidence shows the fix can be delivered somewhere other than where the rule assumed. The rule said: for `agent_limitation`, the docs had the answer and the agent missed it, so there's nothing to change in the docs. That's true, but a docs patch isn't the only channel. If no run opened the docs at all, the problem is discovery, and an `AGENTS.md` in the workspace reaches the agent before it starts. Three things make the override defensible:
+- **A crisp condition, checked by code.** Every run has a summary, and none read a page, llms.txt or the spec. One read and the override doesn't apply. That's easy to explain in a report.
+- **It's still measured.** The fix goes through the same experiment: baseline against fix arm, with a confidence interval. If small models ignore the file, the report says no lift. It doesn't claim a fix worked.
+- **Honest labelling.** The finding stays `agent_limitation`. A lift from an `AGENTS.md` shows that agents needed a pointer, not that the docs were wrong.
+
+The classification change is the same lesson at a smaller scale. When a budget can run out, the order you spend it in decides what you see. Spread it across groups, so a cutoff loses depth, not whole tasks.
