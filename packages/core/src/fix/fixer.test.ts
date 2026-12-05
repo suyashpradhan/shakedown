@@ -7,6 +7,7 @@ import {
 } from "../generate/fake-openrouter.test-helpers.js";
 import {
   checkDocsFix,
+  checkErrorFix,
   createFixer,
   type FixInput,
   fixerPrompt,
@@ -179,6 +180,29 @@ describe("checkDocsFix", () => {
     expect(PROMPT).toContain("three cheapest eSIM plans per GB for Japan");
   });
 
+  it("refuses a fix that uses the task's own values, in a patch, an AGENTS.md or an error message", () => {
+    const values = `it uses the task's own values ("index.js"); use a placeholder or a different example from the docs`;
+    const patched = check({
+      edits: [{ op: "insert_after", quote: "No key is needed.", text: "\n\nSee index.js." }],
+    });
+    expect(patched.problems).toEqual([values]);
+    const agents = check({ page: null, edits: [], agentsFile: "Write index.js with fetch." });
+    expect(agents.problems).toEqual([values]);
+    const error = checkErrorFix(
+      {
+        summary: "s",
+        rationale: "r",
+        evidence: ["R1.S4"],
+        request: "GET /api/prices → 404",
+        current: "",
+        proposed: "No such endpoint; index.js should read /price-index.json.",
+      },
+      citations,
+      i.tasks,
+    );
+    expect(error.problems).toEqual([values]);
+  });
+
   it("writes an AGENTS.md when the model picks no page, only where choosing is allowed", () => {
     const agents = check({
       page: null,
@@ -346,6 +370,8 @@ describe("createFixer", () => {
       change: { kind: "agents_file", path: "AGENTS.md" },
     });
     expect(fake.requests[0]?.system).toContain("None of these runs read the docs");
+    expect(fake.requests[0]?.system).toContain("Don't use the task's own values");
+    expect(fake.requests[0]?.system).toContain("Say nothing about the test environment.");
     expect(fake.requests[0]?.prompt).toContain(`<page id="P1" url="${DEV_URL}"`);
     expect(fake.requests[0]?.prompt).toContain("Write the AGENTS.md.");
   });

@@ -118,6 +118,36 @@ export function sharedPhrase(text: string, source: string, length = 8): string |
   return undefined;
 }
 
+/**
+ * The task-specific values in a task's prompt: identifiers (a digit with `:`,
+ * `.` or `_`, like `NSR:StopPlace:59872` or `59.911`, or a run of 5 or more
+ * digits) and file names (`trip.mjs`). URLs are left out: where the docs and
+ * API are is the point of a fix, not an answer.
+ */
+export function taskValues(prompt: string): string[] {
+  const found = new Set<string>();
+  for (const raw of prompt.match(/[^\s`'"()<>[\]{},;]+/g) ?? []) {
+    const token = raw.replace(/[.:!?]+$/, "");
+    if (token.includes("/")) continue;
+    const identifier = /\d/.test(token) && (/[:._]/.test(token) || /\d{5,}/.test(token));
+    const fileName = /^[a-z][\w-]*\.(?:mjs|cjs|js|ts|py|json|csv|txt)$/.test(token);
+    if (identifier || fileName) found.add(token);
+  }
+  return [...found];
+}
+
+/**
+ * The task-specific values of `prompt` that `text` contains, whole: a fix that
+ * uses the task's own ids or file names is fitted to the task it will be
+ * re-run on, even when the docs use the same values.
+ */
+export function sharedTaskValues(text: string, prompt: string): string[] {
+  return taskValues(prompt).filter((value) => {
+    const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?<![\\w:.])${escaped}(?![\\w:])`).test(text);
+  });
+}
+
 /** A unified diff of a page's markdown, as read and as patched. */
 export function docsDiff(url: string, before: string, after: string): string {
   return createTwoFilesPatch(url, url, before, after, "as read", "patched", { context: 3 });

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { addedText, applyEdits, docsDiff, sharedPhrase } from "./edits.js";
+import {
+  addedText,
+  applyEdits,
+  docsDiff,
+  sharedPhrase,
+  sharedTaskValues,
+  taskValues,
+} from "./edits.js";
 
 const PAGE = `# Developers
 
@@ -89,5 +96,29 @@ describe("addedText and docsDiff", () => {
     expect(diff).toContain("--- https://esim.test/developers\tas read");
     expect(diff).toContain("-All data is public. No key is needed.");
     expect(diff).toContain("+All data is public and free. No key is needed.");
+  });
+});
+
+// Two real prompts from the Entur check (2026-12-04), whose first fixes put
+// the tasks' stop ids into ready-made queries.
+const TRIP =
+  "Write a Node.js script at trip.mjs that plans one train itinerary from Oslo S (NSR:StopPlace:59872) to Bergen stasjon (NSR:StopPlace:548) using Entur's Journey Planner API. Use a client name like acme-tripplanner. Run the script with `node trip.mjs` before you finish.";
+const NEAREST =
+  "I need a small Node script, nearest.mjs, that finds stop places within 500 m of latitude 59.911, longitude 10.750, using https://api.entur.io/journey-planner/v3/graphql. Print '<name> <distance>', for example 'Jernbanetorget 123'. Times on a 24-hour clock like 14:32.";
+
+describe("taskValues", () => {
+  it("takes the prompt's ids, coordinates and file names, not its words, small numbers or URLs", () => {
+    expect(taskValues(TRIP)).toEqual(["trip.mjs", "NSR:StopPlace:59872", "NSR:StopPlace:548"]);
+    expect(taskValues(NEAREST)).toEqual(["nearest.mjs", "59.911", "10.750", "14:32"]);
+  });
+});
+
+describe("sharedTaskValues", () => {
+  it("finds a task's values in a fix only whole", () => {
+    const fix = 'trip(from: { place: "NSR:StopPlace:59872" }, to: { place: "NSR:StopPlace:5480" })';
+    expect(sharedTaskValues(fix, TRIP)).toEqual(["NSR:StopPlace:59872"]);
+    expect(sharedTaskValues("Run `node trip.mjs`.", TRIP)).toEqual(["trip.mjs"]);
+    expect(sharedTaskValues('stopPlace(id: "NSR:StopPlace:<id>")', TRIP)).toEqual([]);
+    expect(sharedTaskValues("Node.js 22 has fetch; a 24-hour clock.", NEAREST)).toEqual([]);
   });
 });
