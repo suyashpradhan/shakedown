@@ -86,7 +86,7 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Analyzer | core + cli | `shakedown analyze [checkId]`: every run of a check summarised, failed runs classified four at a time with the task's docs, one run of each task and model in turn so a spent budget leaves no task out ([ADR 0044](decisions/0044-agents-file-for-unread-docs.md)), findings grouped, all saved to the check's `analysis.json`. Unreadable runs are listed, not fatal; without a model key only the rules run ([ADR 0040](decisions/0040-analyze-command.md)) | 3 ✓ |
 | Fixer | core + cli | `shakedown fix [findingId]`: one change per finding, by category and target: anchored edits to the finding's docs page (or one the model picks), an `AGENTS.md` (also for an agent limitation whose runs never read the docs, [ADR 0044](decisions/0044-agents-file-for-unread-docs.md)), or an error message (not verifiable). The model sees the failed runs, the docs and the reference solution; code applies the edits and refuses missing or repeated quotes, uncited answers, oversize changes, copies of the task's prompt and the task's own ids or file names ([ADR 0045](decisions/0045-fixes-without-task-values.md)), with one repair. Saved to the check's `fixes.json` ([ADR 0041](decisions/0041-fixer.md)) | 3 ✓ |
 | Experiments | core + cli | `shakedown verify [fixId]`: the finding's tasks re-run in a baseline and a fix arm, alternating, 5 runs per task and arm. A docs patch is served by the proxy in both arms (as read, and patched, both markdown); an `AGENTS.md` goes into the fix arm's workspace. Lift is computed in code with a 95% Newcombe interval and holds only when the interval is above 0; runs that met the fix are counted and reported, not filtered. Saved to the check's `experiments.json` ([ADR 0042](decisions/0042-experiments.md)) | 3 ✓ (no real target yet) |
-| Scoring | core | Shakedown Score and all metrics, in code | 3 |
+| Scoring | core | Shakedown Score, in code, saved in `analysis.json` and printed first by `analyze` and `check`: the average across tasks of how often agents passed, a pass after wrong requests counting ¾, with failures blamed on the task or the sandbox left out ([ADR 0047](decisions/0047-shakedown-score.md)) | 3 ✓ |
 | Dashboard | dashboard | Overview, runs, findings, fixes, experiments | 4 |
 | Report bundler + redactor | core | Portable, secret-free report bundle | 5 |
 
@@ -111,7 +111,7 @@ The concepts, named the same everywhere. `Target`, `Task`, `Check`, `Run`, `Traj
 | `Experiment` | Tasks re-run with a fix applied; before vs after, with repeats |
 | `CheckSession` | One `shakedown check`: the tasks it wrote, its runs, pass rates and docs pages read. The first part of a `Report` |
 | `Report` | Everything about one check session, as a single bundle |
-| `Shakedown Score` | 0–100, computed in code (formula in a Phase 3 ADR) |
+| `Shakedown Score` | 0–100, computed in code ([ADR 0047](decisions/0047-shakedown-score.md)) |
 
 ```
 Report ─┬─ Target

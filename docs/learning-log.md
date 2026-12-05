@@ -3999,3 +3999,104 @@ Stopping cleanly is the subtle part:
 - What works is signalling the in-container `timeout` wrapper. It already forwards the signal to the whole process group and escalates to SIGKILL.
 
 Check your tests' assumptions too. A "nothing left running" check built on a `pgrep` the image doesn't have passed every time, whatever was left running.
+
+## Feature: the Shakedown Score
+
+**Date:** 2026-12-05 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0047](decisions/0047-shakedown-score.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/analyze/score.ts` | `shakedownScore(summaries, classifications)`: the score, what it left out, and per-task and per-model values. `guessedFirst(summary)`: did a passing run make a wrong request first? |
+| `schemas/src/analysis.ts` | `ShakedownScoreSchema`, and an optional `score` on `CheckAnalysisSchema` so earlier analyses still parse |
+| `core/src/analyze/analysis.ts` | `analyzeCheck` saves the score in `analysis.json` |
+| `cli/src/commands/analyze.ts` | `scoreLines`: the score first, then what was left out, unclassified failures and each model's score. Used by `analyze` and by `check`'s summary |
+| Tests | 8 in `score.test.ts`, 2 in `schemas/src/analysis.test.ts`, 2 in the CLI's `analyze.test.ts`, and the `analyzeCheck` test now checks the saved score |
+
+### Why it exists
+
+The spec's headline number: 0 to 100, from pass rates and efficiency, explainable in one sentence. Until now `check` showed a plain pass rate per run, which:
+- weighs a task by how many of its runs survived;
+- says nothing about how hard the agent had to fight the docs;
+- counts failures that were the test's fault, not the docs'.
+
+### How it works
+
+**The sentence:** the average, across tasks, of how often agents passed, with a pass that needed wrong requests to the product first counting three quarters.
+
+**Step by step:**
+1. Drop runs with an infrastructure error, and failed runs classified `task_defect` or `environment`. Count how many of each.
+2. Give every remaining run a credit: 1 for a pass, 0.75 for a pass that guessed first, 0 otherwise.
+3. Average the credits per task, then average the tasks. Multiply by 100 and round.
+
+**What "guessed first" means.** If the task has an `httpRequestMade` check, it's any failed request before the first one the check accepts (`failedBeforeFirstHit`, ADR 0037). Otherwise it's any failed request the sandbox didn't block. A blocked request (say, to Google) is Shakedown's network rule, not the product saying no.
+
+**Why per task.** In the real esimadvice check, one task had 3 runs and others had more. Averaging over runs would let whichever task ran most drive the number. A docs team reads tasks.
+
+**Why leave blamed runs out, and say so.** All four esimadvice failures were the `strict_process_check` rule: the work was right, and only the "no HTTP errors" check failed. Counting them scores that docs site 67. Leaving them out scores it 100, and the next line says "Left out: 4 blamed on the task". The number is about the docs, and nothing is hidden.
+
+**Real values, from the five saved checks:**
+
+| Check | Plain pass rate | Score |
+|---|---|---|
+| esimadvice | 67 | 100 (4 left out) |
+| EyeWall, 3 tasks | 100 | 89 (4 of 9 passes guessed) |
+| EyeWall, 8 tasks | 96 | 89 |
+| Entur, Haiku | 100 | 97 |
+| Entur, small models | 0 | 0 (22 failures unclassified) |
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect 833 tests passing and 16 skipped in 92 files.
+
+The score of a saved check, free, without rewriting its `analysis.json`:
+
+```bash
+node -e 'const {shakedownScore}=require("./packages/core/dist/index.js");const a=require("./.shakedown/checks/20261204-124207-esimadvice-com-54c1/analysis.json");console.log(shakedownScore(a.summaries,a.classifications))'
+```
+
+Expect `value: 100`, `counted: 8` and `leftOut.taskDefect: 4`.
+
+Guards broken on purpose (13 of 13 caught; one needed a new test):
+
+| Break | Caught by |
+|---|---|
+| `score.ts`: a guessed pass counts in full | "counts a pass that needed wrong requests first as three quarters" |
+| `score.ts`: blocked requests count as guesses | "otherwise uses failed requests that the sandbox didn't block" |
+| `score.ts`: the request check is ignored | "uses failed requests before the first accepted one…", and the ¾ test |
+| `score.ts`: every run weighs the same (per run, not per task) | "averages each task's pass rate…", "scores each model on its own runs" |
+| `score.ts`: errors are counted as failures | "leaves out errors and failures blamed on…", "is null when no run can be counted" |
+| `score.ts`: blamed runs are counted | the same two tests |
+| `score.ts`: `environment` isn't left out | "leaves out errors and failures blamed on…" |
+| `score.ts`: skipped classifications count as classified | "counts a failed run nothing classified, and says so" |
+| `score.ts`: no counted runs gives 0, not null | "is null when no run can be counted" |
+| `analysis.ts`: the score isn't saved | "summarizes every run, … and saves analysis.json" |
+| `analyze.ts`: the score isn't printed | "shows the Shakedown Score first, with what it left out and why" |
+| `analyze.ts`: what was left out isn't said | the same test |
+| schema: `score` required | Only the compiler caught it at first. "reads analyses saved before the Shakedown Score existed" now catches it at run time, which is where an old `analysis.json` is read |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The classifier calls a docs failure `task_defect` | The score rises, and the "Left out" line grows | Read the finding; `review` the task before trusting the score |
+| No classifier key, or the budget runs out | Every unclassified failure counts; a yellow line says how many | Run `shakedown analyze` again with a key or a bigger budget |
+| `check --no-analyze` | No score, only the pass rate | `shakedown analyze` adds it |
+| Comparing checks run with different models | Scores differ for reasons that aren't the docs | Compare the per-model line, or run the same models |
+
+### Interview question
+
+**Q: You have to boil "how well do agents do with these docs?" into one number. How do you keep it honest?**
+
+**Model answer:** Make it explainable in one sentence, and make it measure what the docs control:
+- **The unit is the task.** Average pass rate per task, then across tasks, so a task with more runs doesn't count for more.
+- **Efficiency is what the docs control.** Steps and cost mostly track the model. Wrong requests to the product before the right one track the docs, so a pass that needed them counts ¾. It's one named constant, and it was checked against real checks: it moved EyeWall from 100 to 89, where 4 of 9 passes had guessed.
+- **Exclude only what's provably not the docs, and say so.** Infrastructure errors, and failures classified as the test's or the sandbox's fault, are left out. The line under the score says how many. Unclassified failures count against the score, which is the conservative default.
+- **Validate on real data before choosing.** Running the candidates on five saved checks showed the difference between "the docs are bad" and "the test was too strict" (esimadvice: 67 against 100).

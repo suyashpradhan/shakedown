@@ -259,6 +259,7 @@ Cost $0.7570 of $5 · tasks $0.6100 · agents $0.0320 · analysis $0.0200 · fix
 Tasks: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/tasks (copy them into tasks/ to run them again with shakedown run)
 Record: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/check.json
 
+Shakedown Score 56/100 · 9 runs counted, 5 passed
 9 runs · 4 failed: 1 by rule, 3 by model · $0.0200
 Findings, most runs first:
   1. docs_gap · https://open-meteo.com/en/docs/marine-weather-api
@@ -309,6 +310,8 @@ Analyzing .shakedown/checks/20261204-124207-esimadvice-com-54c1 · 12 runs · an
   [3/4] 20261204-124550-esim-price-index-top3-per-gb-r1-e8a5: task_defect (rule strict_process_check)
   [4/4] 20261204-124620-esim-price-index-top3-per-gb-r2-4c86: task_defect (rule strict_process_check)
 
+Shakedown Score 100/100 · 8 runs counted, 8 passed
+  Left out: 4 blamed on the task
 12 runs · 4 failed: 4 by rule, 0 by model · $0.0000
 Findings, most runs first:
   1. task_defect · task esim-price-index-top3-per-gb
@@ -322,6 +325,8 @@ Record: .shakedown/checks/20261204-124207-esimadvice-com-54c1/analysis.json
 ```
 
 This is real output, from a check of a real docs site. Every failure there was explained by a rule, so the model wasn't called.
+
+The first lines are the Shakedown Score ([ADR 0047](decisions/0047-shakedown-score.md)): the average, across tasks, of how often agents passed, with a pass that needed wrong requests to the product first counting three quarters. Runs with an infrastructure error, and failures classified `task_defect` or `environment`, are left out, and the next line says how many. Failed runs nothing classified count against the score, and a line says how many. With more than one model, each model's own score follows.
 
 Each finding shows its category, where to fix it (a docs page, the task, or `unlocated` when the model couldn't name a page), one root cause, the runs it covers per task, and its id. A model classification with low confidence is counted beside the target.
 
