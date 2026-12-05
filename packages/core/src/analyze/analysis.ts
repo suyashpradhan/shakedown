@@ -23,6 +23,7 @@ import { RunStore } from "../run-store.js";
 import { loadTask } from "../tasks.js";
 import type { RunClassifier } from "./classifier.js";
 import { clusterFindings } from "./findings.js";
+import { shakedownScore } from "./score.js";
 import { summarizeRun } from "./summary.js";
 
 // `shakedown analyze` (ADR 0040): a check's runs, summarized (ADR 0037),
@@ -154,6 +155,7 @@ export async function analyzeCheck(options: AnalyzeCheckOptions): Promise<CheckA
     classifications,
     findings,
     unreadable,
+    score: shakedownScore(summaries, classifications),
   });
   const path = join(checkDir, ANALYSIS_FILE);
   writeAtomic(path, `${JSON.stringify(analysis, null, 2)}\n`);

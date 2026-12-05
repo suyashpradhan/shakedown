@@ -116,6 +116,50 @@ function paint(color: boolean, style: Parameters<typeof styleText>[0], text: str
   return color ? styleText(style, text, { validateStream: false }) : text;
 }
 
+/**
+ * The Shakedown Score, then what it left out and why (ADR 0047). Analyses
+ * saved before the score existed show nothing.
+ */
+export function scoreLines(score: CheckAnalysis["score"], color: boolean): string[] {
+  if (score === undefined) return [];
+  if (score === null)
+    return [paint(color, "yellow", "Shakedown Score n/a: no run could be counted")];
+  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  const lines = [
+    `${paint(color, "bold", `Shakedown Score ${score.value}/100`)} · ` +
+      `${plural(score.counted, "run")} counted, ${score.passed} passed` +
+      (score.guessed > 0 ? `, ${score.guessed} after wrong requests (counted 3/4)` : ""),
+  ];
+  const out = score.leftOut;
+  const parts = [
+    out.errors > 0 ? `${plural(out.errors, "infrastructure error")}` : "",
+    out.taskDefect > 0 ? `${out.taskDefect} blamed on the task` : "",
+    out.environment > 0 ? `${out.environment} blamed on Shakedown's sandbox` : "",
+  ].filter((p) => p !== "");
+  if (parts.length > 0) {
+    lines.push(paint(color, "dim", `  Left out: ${parts.join(", ")}`));
+  }
+  if (score.unclassified > 0) {
+    lines.push(
+      paint(
+        color,
+        "yellow",
+        `  ${plural(score.unclassified, "failed run")} not classified, so counted against the score`,
+      ),
+    );
+  }
+  if (score.models.length > 1) {
+    lines.push(
+      paint(
+        color,
+        "dim",
+        `  By model: ${score.models.map((m) => `${m.model} ${m.value}`).join(" · ")}`,
+      ),
+    );
+  }
+  return lines;
+}
+
 export function describeTarget(finding: Finding): string {
   const t = finding.target;
   switch (t.kind) {
@@ -153,6 +197,7 @@ export function formatAnalysis(
   const skipped = analysis.classifications.filter((c) => c.status === "skipped");
   const lines: string[] = [];
   if (options.heading !== false) lines.push("");
+  if (analysis.score !== undefined) lines.push(...scoreLines(analysis.score, color));
   lines.push(
     `${analysis.summaries.length} ${analysis.summaries.length === 1 ? "run" : "runs"} · ` +
       `${analysis.classifications.length} failed: ${byRule} by rule, ${classified.length - byRule} by model` +

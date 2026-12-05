@@ -262,6 +262,39 @@ export type RunSummary = z.infer<typeof RunSummarySchema>;
 // --- A check's analysis (ADR 0040) ---------------------------------------------------
 
 /** `checks/<checkId>/analysis.json`: what `shakedown analyze` found in a check's runs. */
+// --- The Shakedown Score (ADR 0047) ------------------------------------------------
+
+const ScoreValue = z.int().min(0).max(100);
+
+/**
+ * The average, across tasks, of how often agents passed, with a pass that
+ * needed wrong requests to the product first counting three quarters.
+ */
+export const ShakedownScoreSchema = z.strictObject({
+  value: ScoreValue,
+  /** Runs the score counts. */
+  counted: z.int().positive(),
+  passed: z.int().nonnegative(),
+  /** Passes that made a wrong request to the product before succeeding. */
+  guessed: z.int().nonnegative(),
+  /** Runs left out: infrastructure errors, and failures blamed on the task or the sandbox. */
+  leftOut: z.strictObject({
+    errors: z.int().nonnegative(),
+    taskDefect: z.int().nonnegative(),
+    environment: z.int().nonnegative(),
+  }),
+  /** Failed runs counted because nothing classified them (no classifier, or it was skipped). */
+  unclassified: z.int().nonnegative(),
+  tasks: z.array(
+    z.strictObject({ taskId: SlugSchema, value: ScoreValue, counted: z.int().positive() }),
+  ),
+  /** The same score from each model's runs alone. */
+  models: z.array(
+    z.strictObject({ model: z.string().min(1), value: ScoreValue, counted: z.int().positive() }),
+  ),
+});
+export type ShakedownScore = z.infer<typeof ShakedownScoreSchema>;
+
 export const CheckAnalysisSchema = z.strictObject({
   schemaVersion: SchemaVersionField,
   checkId: PathSafeIdSchema,
@@ -280,5 +313,7 @@ export const CheckAnalysisSchema = z.strictObject({
   findings: z.array(FindingSchema),
   /** Runs whose files or task couldn't be read, and why. */
   unreadable: z.array(z.strictObject({ runId: PathSafeIdSchema, reason: z.string() })),
+  /** Null when no run could be counted. Absent from analyses saved before ADR 0047. */
+  score: ShakedownScoreSchema.nullable().optional(),
 });
 export type CheckAnalysis = z.infer<typeof CheckAnalysisSchema>;

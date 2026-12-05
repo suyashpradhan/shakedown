@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest";
 import { type CliDeps, defaultDeps } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
 import { run } from "../program.js";
-import { formatAnalysis } from "./analyze.js";
+import { formatAnalysis, scoreLines } from "./analyze.js";
 
 const cwd = process.cwd();
 const DIR = join(cwd, ".shakedown", "checks", "20261204-120000-esim-test-cc11");
@@ -131,6 +131,37 @@ describe("formatAnalysis", () => {
     expect(text).toContain("Not classified: the spend limit was reached");
     expect(text).toContain("Couldn't read 20261204-120000-price-index-r8-aaaa: meta.json missing");
     expect(formatAnalysis(analysis([]), { path: "a", color: false })).toContain("No run failed.");
+  });
+
+  it("shows the Shakedown Score first, with what it left out and why", () => {
+    const score = {
+      value: 72,
+      counted: 9,
+      passed: 7,
+      guessed: 2,
+      leftOut: { errors: 1, taskDefect: 2, environment: 1 },
+      unclassified: 1,
+      tasks: [{ taskId: "price-index", value: 72, counted: 9 }],
+      models: [
+        { model: "test/big", value: 90, counted: 5 },
+        { model: "test/small", value: 50, counted: 4 },
+      ],
+    };
+    const text = formatAnalysis(analysis([], { score }), { path: "a", color: false });
+    expect(text.split("\n").slice(1, 5)).toEqual([
+      "Shakedown Score 72/100 · 9 runs counted, 7 passed, 2 after wrong requests (counted 3/4)",
+      "  Left out: 1 infrastructure error, 2 blamed on the task, 1 blamed on Shakedown's sandbox",
+      "  1 failed run not classified, so counted against the score",
+      "  By model: test/big 90 · test/small 50",
+    ]);
+  });
+
+  it("says when no run could be scored, and shows nothing for analyses older than the score", () => {
+    expect(scoreLines(null, false)).toEqual(["Shakedown Score n/a: no run could be counted"]);
+    expect(scoreLines(undefined, false)).toEqual([]);
+    expect(formatAnalysis(analysis([]), { path: "a", color: false })).not.toContain(
+      "Shakedown Score",
+    );
   });
 });
 

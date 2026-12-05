@@ -185,6 +185,7 @@ describe("analyzeCheck", () => {
       classifications: [{ runId: FAIL, category: "docs_gap" }],
       findings: [{ category: "docs_gap", tasks: [{ failedRuns: 1, totalRuns: 2 }] }],
       unreadable: [],
+      score: { counted: 2, passed: 1, unclassified: 0 },
     });
     expect(path).toBe(join(checkDir, "analysis.json"));
     expect(CheckAnalysisSchema.parse(JSON.parse(readFileSync(path, "utf8")))).toEqual(analysis);
