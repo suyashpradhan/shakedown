@@ -57,7 +57,17 @@ export const CheckSessionSchema = z.strictObject({
   repeats: z.int().positive(),
   judge: z.boolean(),
   budgetUsd: z.number().positive(),
-  costUsd: z.strictObject({ generation: Usd, agents: Usd, judge: Usd, total: Usd }),
+  /** `analysis` is the classifier's spend; absent when the check wasn't analysed (ADR 0040). */
+  costUsd: z.strictObject({
+    generation: Usd,
+    agents: Usd,
+    judge: Usd,
+    analysis: Usd.optional(),
+    fixes: Usd.optional(),
+    /** Experiments on the fixes (ADR 0042). */
+    verify: Usd.optional(),
+    total: Usd,
+  }),
   runs: z.array(CheckRunSchema),
   tasks: z.array(CheckTaskSummarySchema),
   /** Over every run, the same way as per task. */

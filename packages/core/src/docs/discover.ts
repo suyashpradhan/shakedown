@@ -2,6 +2,7 @@ import { parseHTML } from "linkedom";
 
 // Finding the pages of a docs site, three ways (ADR 0029):
 // llms.txt (the author's list), sitemap.xml, or the links on the pages.
+// OpenAPI documents are found wherever a page points at one (ADR 0036).
 
 export interface FoundLink {
   url: string;
@@ -57,6 +58,29 @@ export function extractLinks(html: string, pageUrl: string): FoundLink[] {
     if (url !== undefined) links.push({ url });
   }
   return links;
+}
+
+/** A path that names an OpenAPI or Swagger document: `openapi.json`, `swagger.yaml`, `openapi-v2.yml`. */
+const SPEC_FILE = /(?:^|\/)(?:openapi|swagger)[\w.-]*\.(?:json|ya?ml)$/i;
+
+/** True for a URL that looks like an OpenAPI or Swagger document (ADR 0036). */
+export function looksLikeSpec(url: string): boolean {
+  return SPEC_FILE.test(new URL(url).pathname);
+}
+
+/**
+ * OpenAPI documents a page points at, wherever it does: a link, a
+ * `data-openapi-url` attribute (Scalar), `spec-url` (Redoc), or the `url` in
+ * an inline script that configures a JavaScript reference. Any quoted string
+ * ending in a spec-like file name counts. Absolute, in page order, unique.
+ */
+export function findSpecUrls(html: string, pageUrl: string): string[] {
+  const urls = new Set<string>();
+  for (const match of html.matchAll(/["']([^"'\s<>]*\.(?:json|ya?ml))["']/gi)) {
+    const url = absolute(match[1], pageUrl);
+    if (url !== undefined && looksLikeSpec(url)) urls.add(url);
+  }
+  return [...urls];
 }
 
 /** True for URLs that could be a docs page: not an image, script, archive or feed. */

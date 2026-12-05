@@ -60,7 +60,7 @@ checks:
 | `target.packageName`, `target.packageVersion` | no | The SDK under test, e.g. `stripe` |
 | `difficulty` | yes | `easy`, `medium` or `hard` |
 | `timeoutSec` | yes | 10–3600. The agent is stopped after this long, and the run is `incomplete` |
-| `maxSteps` | yes | 1–1000. Recorded, but **not enforced yet**; see [ADR 0024](decisions/0024-orchestrator.md) |
+| `maxSteps` | yes | 1–1000. The most model calls the agent may make; the run then stops as `max_steps`, which counts as incomplete ([ADR 0046](decisions/0046-step-and-spend-limits-per-run.md)). Passing runs so far used at most 12, so leave a wide margin |
 | `tags` | no | Slugs, for grouping in reports |
 | `hosts` | no | API hosts the agent may call, e.g. `api.open-meteo.com`. Bare hostnames, no `https://` |
 | `docsPages` | no | URLs of the docs pages a developer would need for this task. Generated tasks list the pages they were written from |
@@ -112,7 +112,7 @@ Every check has an `id` (a slug, unique in the task) and a `description` (the se
 | `commandSucceeds` | `command`, `timeoutSec` (1–600, default 60) | `sh -c "<command>"` exits 0 in time |
 | `commandOutputMatches` | `command`, `pattern`, `stream` (`stdout`, `stderr` or `both`; default `stdout`), `timeoutSec` | The regex matches the stream's last 1 MB, even if the command timed out |
 | `httpRequestMade` | `host`, optional `method`, `pathPattern`, `status` | A request the proxy let through matches all the given fields. `pathPattern` is matched against the path with its query string |
-| `noHttpErrorsFrom` | `host` | No request to the host got a status of 400 or more, or failed to connect. No requests at all passes |
+| `noHttpErrorsFrom` | `host` | No request to the host got a status of 400 or more, or failed to connect. No requests at all passes. Strict: an agent that tries a wrong URL before the right one fails it, so `generate` never writes it ([ADR 0030](decisions/0030-task-generator.md)) |
 
 Paths are relative to `/workspace` and can't contain `..`. Regexes use JavaScript syntax with the `m` flag, so `^` and `$` match at each line. In YAML, put a regex in single quotes so backslashes stay as written.
 

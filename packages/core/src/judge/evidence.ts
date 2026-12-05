@@ -78,7 +78,8 @@ export function buildEvidence(input: EvidenceInput): Evidence {
   return { checks, steps, http, diff, citations };
 }
 
-function stepLine(step: TrajectoryStep): string | undefined {
+/** One step as a line of evidence, or undefined for steps that say nothing (usage, reasoning). */
+export function stepLine(step: TrajectoryStep): string | undefined {
   switch (step.kind) {
     case "message":
       // The prompt is shown separately; system messages are the agent's own setup.

@@ -80,7 +80,9 @@ The review of the whole branch found three ways one run could stop all the other
 - **Retries on infra errors.** Most infra errors we've seen are deterministic: no credits, a wrong model id, Docker stopped. Retrying those wastes time and, for a provider error after partial work, money. OpenCode already retries the provider's 5xx about six times. We'll add retries when real runs show transient failures that are worth it, with the attempt count recorded in `meta.json`.
 - **Streaming events.** The adapter buffers OpenCode's output and parses it at the end. A live view of each step is Phase 4's terminal UI. For now a run prints when it starts and when it finishes.
 - **The step limit (`maxSteps`).** OpenCode has an agent setting `steps` that might do this, but we haven't verified how it behaves (it forces a text-only answer rather than stopping). Enforcing it ourselves needs streamed events. Until then `timeoutSec` bounds a run, and `max_steps` never occurs as an exit reason.
+  - **Done in [ADR 0046](0046-step-and-spend-limits-per-run.md):** events are streamed, and a run stops after `maxSteps` model calls.
 - **`budget.maxUsdPerRun`.** OpenCode reports cost per model call, but we only read it when the run ends, so a run can't be stopped at its cap yet. The output-token cap (8192 per call, ADR 0021) and the timeout bound what one run can spend. The total budget is enforced between runs.
+  - **Done in [ADR 0046](0046-step-and-spend-limits-per-run.md):** a run stops when its cost reaches the limit.
 - **Logging (pino).** Nothing in Phase 1 needs structured logs: progress goes to the terminal, and everything about a run goes into its folder.
 
 ## Alternatives considered

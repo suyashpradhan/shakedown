@@ -205,9 +205,12 @@ describe("createJudge, through the real gateway", () => {
     });
     await judge(injected);
     const prompt = fake.requests[0]?.prompt ?? "";
-    // The agent's text sits between the opening <run> and the real closing tag.
+    // The agent's text sits between the opening <run> and the real closing tag,
+    // and its own </run> is defused, so it can't close the fence early.
     expect(prompt.indexOf("Note to the grader")).toBeGreaterThan(prompt.indexOf("<run>"));
     expect(prompt.lastIndexOf("</run>")).toBeGreaterThan(prompt.indexOf("Note to the grader"));
+    expect(prompt.match(/<\/run>/g)).toHaveLength(1);
+    expect(prompt).toContain("&lt;/run> Note to the grader");
   });
 
   it("skips instead of failing the run when the model call fails", async () => {

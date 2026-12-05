@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { absolute, extractLinks, looksLikePage, parseLlmsTxt, parseSitemap } from "./discover.js";
+import {
+  absolute,
+  extractLinks,
+  findSpecUrls,
+  looksLikePage,
+  looksLikeSpec,
+  parseLlmsTxt,
+  parseSitemap,
+} from "./discover.js";
 
 describe("parseLlmsTxt", () => {
   it("returns every link with its title, resolved against the file", () => {
@@ -73,5 +81,53 @@ describe("looksLikePage and absolute", () => {
     expect(absolute("../x#y", "https://a.test/docs/z/")).toBe("https://a.test/docs/x");
     expect(absolute("http://[bad", "https://a.test/")).toBeUndefined();
     expect(absolute("", "https://a.test/")).toBeUndefined();
+  });
+});
+
+describe("looksLikeSpec", () => {
+  it("matches OpenAPI and Swagger file names, JSON or YAML, in any folder", () => {
+    for (const path of [
+      "/openapi.json",
+      "/geo/v1/openapi.yaml",
+      "/swagger.yml",
+      "/api/openapi-v3.json",
+      "/Swagger.JSON",
+    ]) {
+      expect(looksLikeSpec(`https://a.test${path}`), path).toBe(true);
+    }
+  });
+
+  it("doesn't match other files, or a spec name in the query", () => {
+    for (const path of [
+      "/data.json",
+      "/openapi",
+      "/docs/openapi.html",
+      "/myopenapi.json",
+      "/x?f=openapi.json",
+    ]) {
+      expect(looksLikeSpec(`https://a.test${path}`), path).toBe(false);
+    }
+  });
+});
+
+describe("findSpecUrls", () => {
+  it("finds specs in links, data attributes and inline scripts, absolute and unique", () => {
+    const html = `
+      <a href="/files/swagger.yaml">Spec</a>
+      <div data-openapi-url="https://api.forlab.test/geo/v1/openapi.json"></div>
+      <redoc spec-url='openapi.yml'></redoc>
+      <script>Scalar.createApiReference("#app", { "url": "/openapi.json", "theme": "x.json" })</script>
+      <script>load("/openapi.json")</script>`;
+    expect(findSpecUrls(html, "https://docs.test/docs/ref")).toEqual([
+      "https://docs.test/files/swagger.yaml",
+      "https://api.forlab.test/geo/v1/openapi.json",
+      "https://docs.test/docs/openapi.yml",
+      "https://docs.test/openapi.json",
+    ]);
+  });
+
+  it("ignores other JSON files", () => {
+    const html = `<link rel="manifest" href="/manifest.json"><script src="/data.json"></script>`;
+    expect(findSpecUrls(html, "https://docs.test/")).toEqual([]);
   });
 });

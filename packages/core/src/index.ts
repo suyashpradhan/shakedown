@@ -8,6 +8,47 @@ export {
   type SignalCleanupOptions,
 } from "@shakedown-dev/runner";
 export * from "@shakedown-dev/schemas";
+export {
+  ANALYSIS_CONCURRENCY,
+  ANALYSIS_FILE,
+  type AnalysisEvent,
+  type AnalyzeCheckOptions,
+  analyzeCheck,
+  type CheckAnalysisResult,
+  findCheck,
+  readCheck,
+} from "./analyze/analysis.js";
+export {
+  CLASSIFIER_LIMITS,
+  CLASSIFIER_SYSTEM,
+  type ClassifierWire,
+  ClassifierWireSchema,
+  type ClassifyInput,
+  classifierPrompt,
+  createClassifier,
+  DEFAULT_CLASSIFIER_MODEL,
+  interpretClassification,
+  pagesFor,
+  type RunClassifier,
+  type ShownPage,
+} from "./analyze/classifier.js";
+export {
+  type Clustered,
+  type ClusterOptions,
+  clusterFindings,
+  groupOf,
+} from "./analyze/findings.js";
+export { pageKey } from "./analyze/page-key.js";
+export { classifyByRules, type RuleId, type RuleInput, type RuleMatch } from "./analyze/rules.js";
+export { GUESSED_PASS_CREDIT, guessedFirst, shakedownScore } from "./analyze/score.js";
+export {
+  checkKind,
+  loadRunSummary,
+  requestSteps,
+  SUMMARY_LIMITS,
+  type SummarizeInput,
+  summarizeRun,
+} from "./analyze/summary.js";
 export { agreement, compareLabels, labelMismatches, type Pair } from "./calibration/agreement.js";
 export { assembleSet, buildCalibrationSet, type CollectedRun } from "./calibration/build.js";
 export { type CalibrateEvent, calibrate } from "./calibration/calibrate.js";
@@ -22,15 +63,18 @@ export {
   readCalibrationSet,
   readLabels,
 } from "./calibration/set.js";
-export { docsPagesRead } from "./check-session/docs-reads.js";
+export { docsPageOf, docsPagesRead } from "./check-session/docs-reads.js";
 export {
+  ANALYSIS_BUDGET_SHARE,
   CHECK_FILE,
+  CHECK_FIX_LIMIT,
   CHECKS_DIR,
   type CheckSessionEvent,
   type CheckSessionResult,
   DEFAULT_AGENT_MODEL,
   DEFAULT_CHECK_BUDGET_USD,
   DEFAULT_CHECK_REPEATS,
+  FIX_BUDGET_SHARE,
   JUDGE_BUDGET_SHARE,
   type RunCheckSessionOptions,
   runCheckSession,
@@ -69,6 +113,59 @@ export {
   MIN_NODE_VERSION,
   runDoctor,
 } from "./doctor.js";
+export { liftBetween, outcomeOf, wilson } from "./experiment/stats.js";
+export {
+  agentsMarker,
+  type CheckExperimentsResult,
+  EXPERIMENTS_FILE,
+  type ExperimentPlan,
+  experimentFor,
+  fixHash,
+  planExperiment,
+  readExperiments,
+  SERVED_CONTENT_TYPE,
+  selectFixes,
+  VERIFY_REPEATS,
+  type VerifyCheckOptions,
+  type VerifyEvent,
+  verifyCheck,
+} from "./experiment/verify.js";
+export { type AppliedEdits, addedText, applyEdits, docsDiff, sharedPhrase } from "./fix/edits.js";
+export {
+  checkDocsFix,
+  checkErrorFix,
+  createFixer,
+  DEFAULT_FIXER_MODEL,
+  type DocsFixWire,
+  DocsFixWireSchema,
+  docsFixerSystem,
+  ERROR_FIXER_SYSTEM,
+  type ErrorFixWire,
+  ErrorFixWireSchema,
+  FIXER_LIMITS,
+  type Fixer,
+  type FixInput,
+  type FixPlan,
+  type FixTaskContext,
+  fixerPrompt,
+  fixId,
+  fixPagesFor,
+  patchable,
+  planFix,
+  type ShownFixPage,
+} from "./fix/fixer.js";
+export {
+  type CheckFixesResult,
+  FIX_CONCURRENCY,
+  FIXES_FILE,
+  type FixCheckOptions,
+  type FixEvent,
+  fixCheck,
+  readAnalysis,
+  readFixes,
+  readSolution,
+  selectFindings,
+} from "./fix/fixes.js";
 export {
   GENERATED_DIR,
   GENERATION_FILE,
@@ -117,6 +214,15 @@ export {
 } from "./generate/review.js";
 export type { SolutionFile, ValidTask } from "./generate/validate.js";
 export {
+  aboutDuration,
+  HOST_PAUSE_GAP_MS,
+  HOST_PAUSE_SLACK_MS,
+  HOST_PAUSE_TICK_MS,
+  type HostPause,
+  HostPauseWatch,
+  type HostPauseWatchOptions,
+} from "./host-pause.js";
+export {
   buildEvidence,
   dropNoisyFiles,
   EVIDENCE_LIMITS,
@@ -148,13 +254,16 @@ export {
   type AgentRunner,
   DEFAULT_CONCURRENCY,
   type FinishedRun,
+  hostPausedReason,
   MAX_CONCURRENCY,
   type PlannedRun,
   planRuns,
   type RunAllOptions,
   type RunAllResult,
+  type RunArm,
   type RunEvent,
   runAll,
+  type ServedPage,
 } from "./orchestrator.js";
 export {
   newRunId,

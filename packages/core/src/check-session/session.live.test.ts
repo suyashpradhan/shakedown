@@ -47,6 +47,10 @@ describe.skipIf(!LIVE)("runCheckSession against Open-Meteo, OpenRouter and Docke
       models: loaded.config.models,
       repeats: 2,
       judge: false,
+      analyze: true,
+      fix: true,
+      // Experiments multiply the runs; `shakedown verify` tests them on a real check.
+      verify: false,
       count: 1,
       maxPages: 4,
       labels: { [`${DOCKER_LABEL_PREFIX}.test`]: "check-live" },

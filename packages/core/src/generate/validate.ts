@@ -231,9 +231,6 @@ export function toCheck(wire: WireCheck): CheckSpecInput | string {
         ...(wire.status !== null ? { status: wire.status } : {}),
       };
       return need("host") ?? parsed(check);
-    case "noHttpErrorsFrom":
-      check = { ...base, type: "noHttpErrorsFrom", host: (wire.host ?? "").toLowerCase() };
-      return need("host") ?? parsed(check);
   }
 }
 

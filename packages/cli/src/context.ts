@@ -1,20 +1,27 @@
 import {
+  analyzeCheck,
   calibrate,
   dockerVersion,
+  findCheck,
   findGeneration,
+  fixCheck,
   installSignalCleanup,
   labelRuns,
   loadConfig,
   loadConfigOrDefaults,
   loadTask,
   loadTasks,
+  readAnalysis,
+  readCheck,
   readEnvFile,
+  readFixes,
   resolveSecrets,
   reviewTasks,
   runAll,
   runCheckSession,
   runDoctor,
   runGeneration,
+  verifyCheck,
 } from "@shakedown-dev/core";
 import { ExitCode } from "./exit-codes.js";
 import { openTerminalPrompt, type Prompt } from "./prompt.js";
@@ -52,6 +59,13 @@ export interface CliDeps {
   calibrate: typeof calibrate;
   findGeneration: typeof findGeneration;
   reviewTasks: typeof reviewTasks;
+  findCheck: typeof findCheck;
+  readCheck: typeof readCheck;
+  analyzeCheck: typeof analyzeCheck;
+  readAnalysis: typeof readAnalysis;
+  fixCheck: typeof fixCheck;
+  readFixes: typeof readFixes;
+  verifyCheck: typeof verifyCheck;
   openPrompt: () => Prompt;
 }
 
@@ -72,6 +86,13 @@ export const defaultDeps: CliDeps = {
   calibrate,
   findGeneration,
   reviewTasks,
+  findCheck,
+  readCheck,
+  analyzeCheck,
+  readAnalysis,
+  fixCheck,
+  readFixes,
+  verifyCheck,
   openPrompt: openTerminalPrompt,
 };
 

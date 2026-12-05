@@ -42,6 +42,24 @@ export const ProxyConfigSchema = z
         hosts: z.array(HostnameSchema).min(1),
       }),
     ),
+    /**
+     * Pages the proxy answers itself instead of fetching them (ADR 0042): a
+     * GET to `host` + `path` (query ignored, trailing slash ignored) gets
+     * `body` with status 200. Experiments use it to serve a docs page as
+     * Shakedown read it, or with a fix applied. The exchange is recorded with
+     * `served.label`, so a run shows which version it saw.
+     */
+    serve: z
+      .array(
+        z.strictObject({
+          host: HostnameSchema,
+          path: z.string().regex(/^\//, "must start with /"),
+          contentType: z.string().min(1),
+          body: z.string(),
+          label: z.string().min(1).max(64),
+        }),
+      )
+      .default([]),
     bodyPreviewBytes: z
       .int()
       .min(1024)
@@ -69,6 +87,25 @@ export const ProxyConfigSchema = z
         }
       }
     });
+    const routes = new Set<string>();
+    config.serve.forEach((page, i) => {
+      if (!allowed.has(page.host)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["serve", i, "host"],
+          message: `${page.host} is not in allow, so the page could never be requested`,
+        });
+      }
+      const route = `${page.host}${servedPath(page.path)}`;
+      if (routes.has(route)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["serve", i, "path"],
+          message: `${route} is served twice`,
+        });
+      }
+      routes.add(route);
+    });
   });
 export type ProxyConfig = z.infer<typeof ProxyConfigSchema>;
 export type ProxyConfigInput = z.input<typeof ProxyConfigSchema>;
@@ -82,4 +119,26 @@ export type ProxyConfigInput = z.input<typeof ProxyConfigSchema>;
 export function makePlaceholder(value: string): string {
   const prefix = /^[A-Za-z]{1,8}[_-](?:[A-Za-z0-9]{1,8}[_-])?/.exec(value)?.[0] ?? "";
   return `${prefix}shakedownPlaceholder${randomBytes(12).toString("hex")}`;
+}
+
+/**
+ * The path as the proxy matches it: no query or fragment, percent-decoding
+ * undone, no trailing slash (except for `/`). `shakedown_proxy.py` does the
+ * same to each request's path; change them together.
+ */
+export function servedPath(path: string): string {
+  const bare = path.split(/[?#]/, 1)[0] ?? "";
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(bare);
+  } catch {
+    decoded = bare;
+  }
+  return decoded.replace(/\/+$/, "") || "/";
+}
+
+/** Where a page URL is served: its host, lower-case, and its path as the proxy matches it. */
+export function servedRoute(url: string): { host: string; path: string } {
+  const parsed = new URL(url);
+  return { host: parsed.hostname.toLowerCase(), path: servedPath(parsed.pathname) };
 }

@@ -41,5 +41,10 @@ export const HttpExchangeSchema = z.object({
    * `withheld`: the placeholder was sent as-is (the host is not, or the request was plain HTTP).
    */
   secrets: z.object({ swapped: z.array(z.string()), withheld: z.array(z.string()) }).optional(),
+  /**
+   * Set when the proxy answered the request itself with a page from its serve
+   * list (ADR 0042). `label` says which version: `baseline` or `fix` in experiments.
+   */
+  served: z.object({ label: z.string().min(1) }).optional(),
 });
 export type HttpExchange = z.infer<typeof HttpExchangeSchema>;

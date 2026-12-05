@@ -23,6 +23,7 @@ export {
 } from "./images.js";
 export { DOCKER_LABEL_PREFIX } from "./labels.js";
 export {
+  CUT_SHORT,
   DEFAULT_MAX_OUTPUT_TOKENS,
   OPENCODE_AGENT,
   OPENCODE_SESSION_TITLE,
@@ -50,6 +51,8 @@ export {
   type ProxyConfig,
   type ProxyConfigInput,
   ProxyConfigSchema,
+  servedPath,
+  servedRoute,
 } from "./proxy.js";
 export {
   closeAllRunEnvironments,
@@ -64,7 +67,9 @@ export {
   RUN_LABEL,
   RunEnvironment,
   type RunEnvironmentSpec,
+  type WorkspaceFile,
   withRunEnvironment,
+  workspaceEntries,
 } from "./run-environment.js";
 export {
   OPENCODE_VERSION,

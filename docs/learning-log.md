@@ -2716,3 +2716,1448 @@ Guards broken on purpose:
 **Q: Your judge's failures are sorted into "skip and keep going" and "a bug: stop everything". How did a full disk end up in the wrong group, and how did you fix it without hiding bugs?**
 
 **Model answer:** The rule sorted by error type: the model call failing or the budget running out meant skip, and anything else meant a bug. Caching the answer is a file write, and a failed file write is a plain Node error, so it fell into "bug". In the orchestrator that throw happened after the sandbox was gone and before the verdict was written, so it lost a finished run and stopped the batch, all over an environment problem. Catching everything would have fixed it and quietly turned every future bug into "not judged". So I sorted by where the error came from instead: an `Error` with a string `code` like `ENOSPC` comes from the operating system. The catch is that our own `ShakedownError` also has a string `code`, so I had to exclude it explicitly, or the secret guard (which must stop everything) would have been skipped. Each side of that line has a test. In general: when you widen an error handler, write the test for what must still throw, not just for what must now be caught.
+
+## Step 3.2: reading `llms.txt` and OpenAPI documents
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0036](decisions/0036-llms-txt-and-openapi-pages.md) (amends 0029 and 0034)
+**New dependencies:** none (`yaml` was already in core).
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/docs/openapi.ts` | `parseOpenApi` (JSON, then YAML with an alias cap) and `openApiToMarkdown`: servers, authentication, one `## METHOD /path` section per operation with parameters, their limits, request body and responses. `shape` writes schemas TypeScript-style |
+| `core/src/docs/discover.ts` | `looksLikeSpec` (`openapi*.json`, `swagger*.yaml`, …) and `findSpecUrls`: specs a page points at in links, data attributes or inline scripts |
+| `core/src/docs/reader.ts` | The `llms.txt` becomes the first page. Specs become `openapi` pages. `DocsScope.admits` lets a spec on the same origin in, wherever its path |
+| `schemas/src/docs.ts` | `DocsPage.format` gains `openapi` |
+| `core/src/check-session/docs-reads.ts` | A docs read must be a GET of a page (HTML, markdown, text), an `llms.txt` or a spec. API JSON no longer counts |
+| Tests | The converter (3.1, 2.0, YAML, refs, cycles, caps, an alias bomb), spec discovery, the reader against fake sites (Scalar-only page, spec outside the path, spec on another site, robots), docs reads (API on the docs host, case of headers, POSTs) |
+
+### Why it exists
+
+Step 3.1 looked for a real Phase 3 target: a keyless API that a cheap model is unlikely to know, so failures come from the docs and not from memory. Three good candidates came up, and our reader couldn't use two of them. EyeWall and ForLab publish an `llms.txt`, an `openapi.json`, and a reference page that Scalar draws in the browser with JavaScript. The reader skipped all three: the `llms.txt` was only a list of links, JSON wasn't a page, and the page had no text without JavaScript. API-first products often publish docs like this. If Shakedown can't read them, it can't test them.
+
+### How it works
+
+**The `llms.txt` is the model-facing overview,** so its text is now a page, first. On these sites it's where the base URL, authentication, rate limits and licence are written. Its links are still used to find pages, but only when some are in scope. ForLab's root `llms.txt` links only a spec outside `/docs` and the Scalar page, so before this step it found nothing.
+
+**A spec is plain data, so we write it out instead of rendering it.** Scalar, Redoc and Swagger UI all draw the same thing: the OpenAPI document. Reading the document directly gives everything those pages show, without a browser. `openApiToMarkdown` writes compact text, for example `{ id: string (uuid), wind?: number | null, track?: Point[] }`, with `$ref`s followed, cycles stopped by name, and caps on depth, enums, properties and length. Parameters show their limits (`integer (default 20, 1–100)`), because breaking one gets a 400. EyeWall's spec goes from 97,383 characters of JSON to 44,453 of markdown. That matters, because the generator shares 120,000 characters between the pages a task cites.
+
+**Finding the spec behind a JavaScript page.** `findSpecUrls` takes any quoted string in the HTML that ends in a spec-like file name. So `"url": "/openapi.json"` inside Scalar's config script counts as a link, and so do `data-openapi-url`, Redoc's `spec-url` and a plain `<a>`. The Scalar page itself is still skipped ("no text…"), but its links are followed first.
+
+**Scope gets one narrow exception.** Specs often live under the API's path (`/geo/v1/openapi.json`), not the docs' (`/docs`). `admits(url)` accepts a spec-like URL anywhere on the same origin. A spec on another origin is never fetched, for the same reason redirects to other origins aren't followed. A spec-named file that turns out not to be a spec is skipped as "outside the docs".
+
+**Docs reads stop counting API calls.** EyeWall's docs root is the whole host, and the API is on that host too. So every successful API call counted as reading a docs page, and "passed without reading docs" could never fire. Now, under the docs root, only responses served as a page count (HTML, markdown, plain text, XHTML, or no content type). The `llms.txt` and specs count anywhere on the host. Only GETs count. The proxy records headers in the server's casing (`Content-Type`), so the lookup ignores case.
+
+**What the real sites give now:**
+
+| Site | Before | After |
+|---|---|---|
+| esimadvice.com/developers | 1 page | 3: `llms.txt`, the HTML page, the spec (10,132 characters) |
+| api.eyewallanalytics.com | `DOCS_UNREADABLE` | 2: `llms.txt`, the spec (44,453 characters); `/docs` skipped |
+| api.forlab.io/docs | `DOCS_UNREADABLE` | 2: `llms.txt`, the spec (20,456 characters); `/docs/geo` skipped |
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 628 tests passing and 14 skipped in 71 files.
+
+Read a real site with the new reader (no key needed, a few requests to the site):
+
+```bash
+node --input-type=module -e 'const { readDocs } = await import("./packages/core/dist/index.js"); const m = await readDocs("https://api.eyewallanalytics.com/", { maxPages: 5 }); console.log(m.pages.map(p => `${p.format} ${p.url}`)); console.log(m.pages.find(p => p.format === "openapi").markdown.slice(0, 1500));'
+```
+
+Expect an `llms.txt` page and an `openapi` page, and the start of the reference: servers, then `## GET /v1/leagues`.
+
+Guards broken on purpose (all 6 caught):
+
+| Break | Caught by |
+|---|---|
+| `admits` drops the same-origin check (any spec-like URL) | "never reads a spec on another site" |
+| The `llms.txt` page ignores `robots.txt` | "leaves out an llms.txt that robots.txt disallows, with the reason" |
+| Docs reads count any content type under the root | "leaves out the API's JSON when the docs are at the root of the API's host" (and 1 more) |
+| The content-type lookup is case-sensitive | the same two tests |
+| YAML aliases unlimited | "refuses a YAML alias bomb instead of expanding it" |
+| Parameter limits not shown | "writes one ## section per operation, with merged parameters and shapes" |
+
+Two test expectations of mine were wrong at first and the code was right. A response schema nested 4 levels deep shows `Point[]` by name, as designed. A `$ref` that doesn't resolve shows its name, which says more than `unknown`. The tests did find a real bug: an array of objects was wrapped in parentheses, `({ … })[]`, whenever any field inside was nullable, because the check looked for ` | ` anywhere. `isUnion` now looks only at the top level.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Docs on `docs.x.com`, spec on `api.x.com` | The spec isn't read; pages that only render it are skipped | By design (no other origins). A `--spec <url>` flag the user gives is the likely follow-up |
+| A spec over 2 MB | Skipped as too large | Raise the page cap for specs, or write out only the operations tasks cite |
+| A huge spec (hundreds of operations) | The spec page takes most of a task's 120,000-character share | Split the spec page by tag; for now schemas are capped, operations aren't |
+| Detail left out of the written-out spec (property descriptions, examples) | Generated tasks miss a field's meaning | The agents read the real spec, so runs aren't affected; add descriptions if tasks show the gap |
+| A site whose `llms.txt` covers many products | One extra, partly unrelated page | It's one page; the planner picks the pages each task needs |
+| An API that answers JSON as `text/plain` on the docs host | API calls count as docs reads again | Rare; would show as high docs-read counts on API-heavy runs |
+
+### Interview question
+
+**Q: Your crawler can't run JavaScript, and a growing number of API docs render in the browser. How do you handle that without shipping a headless browser?**
+
+**Model answer:** First I'd ask what the JavaScript is rendering. For API references it's almost always an OpenAPI document: Scalar, Redoc and Swagger UI are viewers for it. The document is static JSON or YAML that the page loads from a URL. So I read the source instead of the rendering. I find the spec URL wherever the page names it: a link, a data attribute, or the config object in an inline script. Then I parse the spec and write it out as compact markdown for the model, one section per operation, with schemas as short TypeScript-like types. That's 2.2× shorter than the JSON on a real spec, and more useful in a prompt than a screenshot of the page. There are guardrails, because I'm now following URLs found in scripts: same origin only, a cap on YAML aliases, size caps, and the document must actually be OpenAPI. A headless browser stays the fallback for docs whose prose only exists in JavaScript, but I'd want evidence that's common before adding hundreds of megabytes of Chromium.
+
+## Fix: generated tasks failed agents for exploring
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0030](decisions/0030-task-generator.md), amended ("Changes after the first real check")
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/generate/wire.ts` | `noHttpErrorsFrom` removed from the check types the model may answer with |
+| `core/src/generate/prompts.ts` | The check removed from the system prompt, and a rule added: a wrong guess on the way isn't a failure |
+| `core/src/generate/validate.ts` | The now-impossible case removed |
+| Tests | The answer schema refuses the check; the prompt doesn't offer it and states the rule |
+
+### Why it exists
+
+The first real `check`, on esimadvice.com, reported a pass rate of 67% (8 of 12). Reading each failed run's `verdict.json` and `http.jsonl` showed that all four failures had actually done the task: files written, output correct, the right endpoint returned 200. Each failed only `noHttpErrorsFrom esimadvice.com`, because the agent hit a 404 while looking for the endpoint. All four generated tasks carried that check; the eight passing runs simply hadn't guessed wrong. In all three runs of the price-index task the agent tried `/api`, `/global-esim-data-price-index` and a guessed docs path, then found `/developers` and `/price-index.json`. The true outcome was 12 of 12. Phase 3's analyzer would have read four "failures" and blamed the docs for what was a broken test.
+
+### How it works
+
+The model answers in a JSON schema, and its check `type` is an enum. Removing `noHttpErrorsFrom` from the enum means the provider's structured output can't produce it. That's cheaper than letting the model write it and rejecting it, which would cost a repair call. The prompt says why, so the model understands the rule rather than only losing an option.
+
+The check itself is unchanged and still available in hand-written tasks. There, a person picks it on purpose.
+
+What the wrong guesses do tell us is real: an agent needed about four wrong requests to find the endpoint, because nothing it tried first pointed at `/developers` or `llms.txt` (`/api` answers `{"ok":false,"error":"Not found"}`). That is a measure for Phase 3's trajectory analysis (wrong requests before the first success), not a pass/fail check.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 630 tests passing and 14 skipped in 71 files.
+
+To re-run the esimadvice tasks fairly, delete the `noHttpErrorsFrom` check (id `no-http-errors` or `no-api-errors`) from each `task.yaml` under `.shakedown/checks/20261204-124207-esimadvice-com-54c1/tasks/`, copy them into a `tasks/` folder, and `shakedown run` them.
+
+Guards broken on purpose (all 3 caught):
+
+| Break | Caught by |
+|---|---|
+| The answer schema offers `noHttpErrorsFrom` again | "can't be given noHttpErrorsFrom: the model's schema doesn't offer it" |
+| The prompt lists it again | "doesn't offer a check that fails agents for exploring, and says why" |
+| The exploring rule dropped from the prompt | the same test |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Another check turns out strict in the same way (e.g. an `httpRequestMade` with a narrow path the docs don't name) | Runs fail with every outcome check passing | Phase 3's analysis should flag "failed only process checks" runs; read them before blaming the docs |
+| A task really needs "no failed requests" (each request costs money) | Generated tasks can't express it | Write that task by hand |
+| Old tasks still carry the check | Their runs keep failing for exploring | Delete the check from `task.yaml` |
+
+### Interview question
+
+**Q: Your benchmark reported a 67% pass rate, and every failure turned out to be correct work. How did that happen, and how do you stop it happening again?**
+
+**Model answer:** A model-generated test included a check that no request to the API host ever returned an error. It sounds like hygiene, but agents explore. They try a plausible URL, get a 404, read the docs and find the right one. So the check measured how few wrong guesses an agent made, not whether it did the work. I found it by reading the raw evidence of each failure instead of trusting the aggregate. Every outcome check had passed, and one process check had failed. The fix had two parts. First, I took the check out of the generator's vocabulary at the schema level, so the model can't produce it, and the prompt says why. Second, the signal behind it is real, so I kept it as a measure, wrong requests before success, for the analysis rather than a pass/fail. The general lesson: before you attribute failures, separate outcome checks from process checks, and look at a few failures by hand before trusting a rate.
+
+## Step 3.3: run summaries and the failure step
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0037](decisions/0037-run-summary-and-failure-step.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/analyze/summary.ts` | `summarizeRun` and `loadRunSummary`: a run in brief, and its failure step. `requestSteps` places each recorded request in the step that made it. `checkKind` splits outcome and process checks |
+| `core/src/checks.ts` | `matchesHttpCheck`, taken out of the `httpRequestMade` check so the summary uses the same rule |
+| `core/src/check-session/docs-reads.ts` | `docsPageOf`, the per-request half of `docsPagesRead` |
+| `core/src/judge/evidence.ts` | `stepLine` exported: failure context uses the judge's step format |
+| Tests | Request placement (parallel calls, the `/api` vs `/api-docs` boundary, clock skew), counts, docs, guesses before the first hit, the timeline and its cap, each failure rule and their order |
+
+### Why it exists
+
+Phase 3 explains failures, and that starts with two questions per run: what happened, and where it went wrong. A whole trajectory is too big to send to a model for every failed run, and a finding needs a step to point at. The first real check added a third need. All four failures there had done the work and failed only a check on how they did it, so a summary must show outcome and process failures apart, or every later step blames the docs.
+
+### How it works
+
+**Code, not a model.** Everything here is mechanical: which checks failed, which requests failed, where. Code does that for free, the same way every time, with tests. The classifier in 3.4 is where judgment is needed, and it will read this summary rather than the raw run.
+
+**Placing requests.** The proxy's records aren't in the trajectory, so each request is matched to the latest tool call or shell command that started before it (with 250 ms for clock skew). OpenCode runs calls in parallel. In the real run, `/api-docs` and `/docs` were fetched in the same second and reached the proxy in the opposite order. So when calls start together, the one whose input names the request's URL wins. The match must end at a path boundary: without that, `/api` "matches" a call for `/api-docs`. Requests from the agent's own program (`node index.js`) fall to the shell step that ran it.
+
+**What's in a summary:** counts; failed checks marked `outcome` (result) or `process` (how), with `onlyProcessFailed`; the product's traffic with `failedBeforeFirstHit` (wrong guesses before the first request an HTTP check accepts); docs read, including whether the agent opened `llms.txt` or a spec; and a timeline of up to 40 events. The timeline includes a `first_hit` event for each HTTP check: the moment the agent found the right call.
+
+**The failure step** is chosen by named rules, most specific first: `agent_error`, `ran_out`, `wrong_request`, `missing_request`, `bad_output`, `process_only`, `unlocated`. HTTP rules come before output rules because a wrong request is upstream of wrong output. Each step says which rule chose it and why, and carries `firstTrouble` (where trouble started, which may be earlier) and three evidence lines on each side.
+
+**On the real check** (12 runs from esimadvice.com), the summary reproduces what reading the runs by hand found:
+
+```
+FAIL esim-price-index-top3-per-gb r0 · 44 steps · http 10 (4 failed, before first hit: 4) · docs 1
+  failed: no-http-errors (process) · onlyProcess=true
+  failure: S3 process_only (first trouble S3): only no-http-errors failed: GET esimadvice.com/api → 404
+    S3 request_failed: GET esimadvice.com/api → 404
+    S5 request_failed: GET esimadvice.com/global-esim-data-price-index → 404
+    S10 request_failed: GET esimadvice.com/api-docs → 404
+    S12 request_failed: GET esimadvice.com/docs → 404
+    S30 docs_read: GET esimadvice.com/developers
+    S39 file_edit: create index.js
+```
+
+The 8 passing runs show 0 guesses. The 3 runs of the integration task each read 4 docs pages, including `llms.txt` and the spec. The 3 runs of the plans task read one docs page each.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 653 tests passing and 14 skipped in 72 files.
+
+To summarize a real check's runs, from the repo root, with the check's folder:
+
+```bash
+node --input-type=module -e 'import { readFileSync } from "node:fs"; import { join } from "node:path"; const c = await import("./packages/core/dist/index.js"); const dir = process.argv[1]; const check = JSON.parse(readFileSync(join(dir, "check.json"), "utf8")); const store = new c.RunStore(".shakedown"); for (const r of check.runs) { const s = c.loadRunSummary(store, r.runId, c.loadTask(join(dir, "tasks", r.taskId)).manifest); console.log(s.status, s.taskId, s.http.failedBeforeFirstHit, s.failure?.rule ?? "", s.failure?.why ?? ""); }' .shakedown/checks/<checkId>
+```
+
+Expect one line per run. Failed runs show a rule and why.
+
+Guards broken on purpose (all 9 caught):
+
+| Break | Caught by |
+|---|---|
+| Placement ignores the URL (the latest call always wins) | "places each request in the call that made it…" (and 2 more) |
+| URL match without the path boundary | "doesn't take /api for the start of /api-docs" |
+| No clock-skew allowance | "allows a little clock skew, and leaves out requests before any call" |
+| Model calls counted as product traffic | "counts the run, its traffic and the docs it read, leaving out model calls" (and 1 more) |
+| `httpRequestMade` counted as an outcome check | "calls HTTP checks process checks and the rest outcome checks" |
+| `onlyProcessFailed` true when nothing failed | "counts the run, its traffic…" |
+| Guesses counted including the hit itself | the same test (and 1 more) |
+| Agent errors not checked first | "agent_error comes first" |
+| Outcome checks ranked before HTTP checks | "puts a failed HTTP check before a failed outcome check: the request is upstream" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Clock skew over 250 ms between proxy and sandbox | Requests land one step early, or not at all | Both run on the same Docker host, so skew should be tiny; widen `skewMs` if summaries show unplaced requests |
+| Many identical calls in parallel (same URL) | Requests swap between those calls | Harmless: the calls are the same |
+| A program that fails for a reason unrelated to its last edit | `bad_output` points at the edit, not the cause | The rule and why are shown; the classifier reads the context and can disagree |
+| Another agent adapter that doesn't emit tool calls with their inputs | Placement falls back to time only | Each adapter must keep tool inputs; the summary still works, less precisely |
+| A very long run | Middle events dropped | `omittedEvents` says how many; the failure step and its context are kept separately |
+
+### Interview question
+
+**Q: You need to explain thousands of failed agent runs with an LLM. How do you keep it affordable and trustworthy?**
+
+**Model answer:** Split the work by what needs judgment. Most of what a failure analysis needs is mechanical: which checks failed, which requests failed and where, whether the agent read the docs, how many wrong guesses it made before the right call. I compute all of that in code from the run's records. It's free, the same every time, and unit-tested. The model only gets the judgment calls, such as "is this a docs gap or the agent ignoring the docs?", and it reads a small typed summary with citable step labels instead of a 25,000-token trajectory. Two details made the summary trustworthy. First, I split checks into outcome checks and process checks, because on our first real run every "failure" had correct output and failed only a process check. Second, I placed HTTP requests into the trajectory by time *and* by the URL in the tool call, because agents make parallel calls and their requests arrive out of order. I validated it against real runs I had diagnosed by hand: it reproduced my conclusions exactly.
+
+## Step 3.4: classifying failures, rules first
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0038](decisions/0038-failure-classifier.md) (note added to [0032](decisions/0032-judge.md))
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/analysis.ts` | `FindingCategorySchema` (nine categories), `ClassificationConfidenceSchema`, and `RunClassificationSchema`: either `classified` (category, confidence, source `rule` or `model`, root cause, explanation, evidence, docs page, failure step, cost) or `skipped` with a reason |
+| `core/src/analyze/rules.ts` | `classifyByRules`: `sandbox_error` and `host_unreachable` (both `environment`), and `strict_process_check` (`task_defect`) |
+| `core/src/analyze/classifier.ts` | `createClassifier`: rules first, then the model. `pagesFor` picks the docs pages to show, `classifierPrompt` builds the labelled prompt, and `interpretClassification` checks the answer |
+| `core/src/fence.ts` | `fenceSafe`: defuses `<task>`, `<run>`, `<docs>` and `<page>` tags inside untrusted text |
+| `core/src/judge/judge.ts` | Now uses `fenceSafe` too, and exports `isSystemError` for the classifier |
+| `core/src/analyze/fixtures.test-helpers.ts` | The run fixtures from 3.3, moved out of `summary.test.ts` so the classifier tests share them |
+| Tests | `rules.test.ts`, `classifier.test.ts` (against the fake OpenRouter), `fence.test.ts`, a stronger judge fence test, and `classifier.live.test.ts` (off by default) |
+
+### Why it exists
+
+Phase 3 turns failures into findings, and a finding needs a cause: did the docs fail the agent, or did the agent fail the docs? Only the first leads to a docs fix. The spec asks for "rules first, LLM second", and the first real check showed why both halves matter. All four esimadvice failures were the test's fault, which a rule can tell for certain and for free. But "the docs don't say it" versus "the agent didn't read it" needs something that reads the docs.
+
+### How it works
+
+**Nine categories.** The spec's eight, plus `task_defect`: the task itself is wrong, for example a check stricter than the prompt. You chose to add it. It deviates from the spec, so ADR 0038 records why: none of the eight fits "the work was right and the test was wrong". It's reported apart and never counts against the docs.
+
+**Rules first.** Three rules, checked in order, each narrow on purpose:
+- `sandbox_error`: an error step from Shakedown's runner or proxy, not from the agent;
+- `host_unreachable`: every request to a task host got no response at all, not even an error status;
+- `strict_process_check`: only process checks failed, and all of them were `noHttpErrorsFrom`.
+
+A rule's label is high confidence and costs nothing. A failed `httpRequestMade` with passing output is *not* a rule: the agent may have hard-coded the answer, and telling that apart needs judgment.
+
+**Then the model, with the docs.** It reads the task prompt, the run summary from 3.3 (steps labelled `S12`), and docs pages labelled `P1`, `P2`…:
+- first the pages the task was written from, then the pages the agent read;
+- matched by URL (so `/pricing/` finds `pricing.md`);
+- at most 6 pages and 30,000 characters, shared equally;
+- each page says whether the task came from it and whether the agent read it.
+
+The page that had the answer and went unread is the case that separates `agent_limitation` from `docs_gap`, so task pages come first.
+
+**Code checks the answer,** as with the judge:
+- made-up citations are dropped and recorded in `unknownCitations`;
+- an answer citing nothing real becomes low confidence, with a note;
+- the docs page must be a `P` label that was shown, and is stored as its URL.
+
+A failed call, a spent budget or a file error gives `skipped`, never a crash.
+
+**A prompt-injection gap, found and fixed.** I wrote a test that agent text containing `</run>` stays inside the fence. It passed, but only because the real `</run>` still came last; nothing defused the fake one. Breaking things on purpose showed the test couldn't fail. The judge from Phase 2 had the same gap and the same weak test. `fenceSafe` now turns the prompts' own tag names into `&lt;run` and similar inside untrusted text. Both prompts use it, and both tests check that exactly one real closing tag exists.
+
+**On the real esimadvice check,** all four failures come out like this, at no cost:
+
+```
+esim-price-index-top3-per-gb r0: task_defect by strict_process_check [S3]
+  The work passed every outcome check; only no-http-errors failed, after a failed request while the agent explored.
+```
+
+The model path has not met a real failure yet, because the rules claimed every one.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 679 tests passing and 15 skipped in 76 files.
+
+To classify a real check's failed runs with the rules, and print the prompt the model would get for the first one (this makes no model call):
+
+```bash
+PROMPT=1 node --input-type=module -e 'import { readFileSync } from "node:fs"; import { join } from "node:path"; const c = await import("./packages/core/dist/index.js"); const dir = process.argv[1]; const check = JSON.parse(readFileSync(join(dir, "check.json"), "utf8")); const pageMap = JSON.parse(readFileSync(join(".shakedown/generated", check.generationId, "pages.json"), "utf8")); const store = new c.RunStore(".shakedown"); let shown = false; for (const r of check.runs) { const task = c.loadTask(join(dir, "tasks", r.taskId)); const summary = c.loadRunSummary(store, r.runId, task.manifest); if (summary.status !== "fail" && summary.status !== "incomplete") continue; const input = { summary, manifest: task.manifest, prompt: task.prompt, steps: store.readTrajectory(r.runId), http: store.readHttp(r.runId), pageMap }; const rule = c.classifyByRules(input); console.log(r.taskId, rule ? `${rule.category} by ${rule.rule}` : "-> model"); if (!shown && process.env.PROMPT) { shown = true; console.log(c.classifierPrompt(input, c.pagesFor(input)).prompt); } }' .shakedown/checks/<checkId>
+```
+
+To run the model path for real on two made-up failures (one docs gap, one agent that never opened clear docs). It costs money, is capped at $0.50, and prints what it spent:
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/analyze/classifier.live.test.ts)
+```
+
+Expect `docs_gap` naming the developers page for the first, and `agent_limitation` for the second. The cost it prints is the first real figure for the classifier; ADR 0038's $0.02–0.05 per run is an estimate until then.
+
+Guards broken on purpose (all 14 caught):
+
+| Break | Caught by |
+|---|---|
+| `sandbox_error` also catches the agent's own errors | "doesn't treat the agent's own error as the sandbox's" |
+| `host_unreachable` fires when some request got a response | "doesn't call a host unreachable if any request got an answer, even an error" (and 8 more) |
+| Blocked requests counted as attempts to reach the host | "doesn't count blocked requests or model calls as attempts…" |
+| Strict rule without `onlyProcessFailed` | "doesn't blame the task for a run that stopped with no check failed" (this test was added after the break first went uncaught) |
+| Strict rule claims any process check, including `httpRequestMade` | "leaves a failed httpRequestMade to the model…" (and 5 more) |
+| Strict rule checked before the sandbox | "checks the sandbox first: its error explains whatever else went wrong" |
+| Unknown citations kept as evidence | "keeps real citations and resolves the docs page to its URL" (and 1 more) |
+| A groundless answer keeps its confidence | "marks an answer that cites nothing real as low confidence, and says so" |
+| No cap on pages shown | "shows no docs without a page map, and shares the budget equally among at most 6 pages" |
+| Budget not shared among pages | the same test |
+| Docs text not passed through `fenceSafe` | "keeps the agent's and the docs' text inside their fences" |
+| Run text not passed through `fenceSafe` | the same test |
+| `fenceSafe` does nothing | the `fenceSafe` test, the judge's fence test and the classifier's |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A rule fires on a run it shouldn't | A confident wrong label hides a docs problem | Every rule label names its rule and evidence; narrow the rule |
+| The page that had the answer wasn't a task page and wasn't read | The model sees no such page and may call it `docs_gap` | Low or medium confidence should follow; the fixer (later) re-runs to prove a fix, which catches a wrong gap |
+| Pages are cut at 5,000 characters each when 6 are shown | The needed part is cut off | The page says "cut to fit"; raise `docsChars` or rank sections later |
+| No page map (old checks, or runs outside `check`) | The model can't tell `docs_gap` from `agent_limitation` | The prompt says so and the model is told to use low confidence |
+| The model's labels drift from a person's | Wrong categories with medium or high confidence | Unmeasured until a calibration set exists for the classifier, as the judge has |
+| Real cost differs from the estimate | Budgets run out early or are oversized | The live test and the first real classified check measure it |
+
+### Interview question
+
+**Q: Your system uses an LLM to decide why an agent failed. How do you keep its labels trustworthy?**
+
+**Model answer:** Three layers. First, code decides wherever it can be certain. A check that failed only because the agent explored, or a host no request ever reached, gets a label from a named rule, for free, and the model never sees it. I keep those rules narrow, because a wrong rule produces a confident wrong label. Second, the model gets the evidence it needs to decide, not just to sound sure. The hard call is "the docs didn't say it" versus "the agent didn't read it", so I show it the docs pages the task came from and the pages the agent read, each marked with whether it was read. Third, code checks the answer: every citation must point at a step or page it was actually shown, and an answer that cites nothing real is downgraded to low confidence. One more lesson came from breaking my own tests. My prompt-injection test passed even though nothing stopped an agent from writing a closing `</run>` tag. Fencing untrusted text with tags only works if the text can't contain those tags, so now it can't. What I haven't done yet is measure the labels against human ones. The judge has a calibration set; the classifier needs one before its labels drive anything automatically.
+
+## Fix: a finished call took credit for a later request
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0037](decisions/0037-run-summary-and-failure-step.md) (amended), [0038](decisions/0038-failure-classifier.md) (cost measured)
+**New dependencies:** none.
+
+### What we built
+
+`requestSteps` in `core/src/analyze/summary.ts` now skips tool calls that had already finished when a request was sent. There are two new tests in `summary.test.ts`. The live classifier test now also checks the failure step.
+
+### Why it exists
+
+You ran the classifier's live test. Both labels were right (`docs_gap`, `agent_limitation`, high confidence) and it cost $0.0134 for two calls. But `failureStep` came out as 5 and 4, when the failing request had come from `node index.js` (steps 8 and 7). The agent had fetched `/api/v1/prices` itself, got a 404, then wrote a program that requested the same URL. The 3.3 rule "among calls started in the last 5 seconds, the one naming the URL wins" gave the program's request to the old fetch.
+
+### How it works
+
+A tool call's result step is written at the tool's end time (`state.time.end` in the OpenCode adapter), so it marks when the call finished. A call whose result came back before the request, with the same 250 ms of skew, can't have made it, so it's left out. Shell steps are recorded only at their start, so they always stay in. If every call had finished, the latest one is still the best guess.
+
+On the real esimadvice check, none of the 225 requests moved. The fix only changes the case the live test found.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 681 tests passing and 15 skipped in 76 files. To re-run the live test (about $0.02):
+
+```bash
+(set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/analyze/classifier.live.test.ts)
+```
+
+Guards broken on purpose (both caught):
+
+| Break | Caught by |
+|---|---|
+| Finished calls still considered | "doesn't credit a finished call with its URL: the program re-requesting it made the request" |
+| No fallback when every call had finished | "puts a request after every call finished on the latest call" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| An adapter writes result steps at the call's start time | Every call looks finished at once; placement falls back to the latest call | Adapters must time results at the end; OpenCode does |
+| A tool keeps making requests after its result (a background job) | Those requests go to a later step | Rare for agent tools; shell is the usual way to start background work, and shell steps stay in |
+
+### Interview question
+
+**Q: Your unit tests passed and a live test passed. How did you still find a bug?**
+
+**Model answer:** I read the whole output, not just the green tick. The live test asserted the categories, and both were right, but the output also showed a failure step that didn't match the run I had built. I'd written the step numbers into the scenario myself, so I could see they were off. Reproducing it in isolation took one script: a URL fetched by a tool and then requested again by the agent's program got credited to the tool. The rule I'd written only asked "did this call start recently and name the URL?". The fix was to ask a question the data could already answer: had the call finished? Before shipping it, I compared all 225 real requests from an earlier check under the old and new rules, and none moved. That tells me the fix is narrow. Then I added the step numbers to the live test's assertions, so the same mistake fails loudly next time.
+
+## Step 3.5: findings, grouped by where the fix goes
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0039](decisions/0039-findings-by-fix-target.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/analysis.ts` | `FixTargetSchema` (`docs_page`, `unlocated`, `task`, `setup`), `FindingRunSchema` and `FindingSchema` |
+| `core/src/analyze/findings.ts` | `clusterFindings`: classified runs become findings, ranked. `groupOf` gives one run's grouping key and target |
+| `core/src/analyze/page-key.ts` | `pageKey`, the page normalisation the classifier already used, now shared so a finding matches pages the same way |
+| Tests | `findings.test.ts`: grouping per category, page matching, unlocated causes, skipped runs, titles and root causes, task counts, run links, ranking, order independence, stable ids |
+
+### Why it exists
+
+The steps after this one work per finding. `shakedown fix [findingId]` writes a fix, an experiment re-runs the finding's tasks, and the summary shows the top three. So the grouping decides how many fixes get written and tested. Two problems in one finding means one fix must solve both. One problem split across two findings gets fixed twice.
+
+### How it works
+
+**A finding is one place a fix goes.** You chose to group by fix location, in code:
+- a docs category with a page groups by category + page, matched however the URL was written (`/developers/` and `/developers.md` are the same page);
+- with no page, it groups by category + task, marked `unlocated`;
+- a `task_defect` groups by task, because the fix is to the task;
+- `environment` groups by the rule that found it, because the fix is to Shakedown's setup.
+
+Different categories on one page stay apart, because they need different fixes. One page breaking three tasks is one finding, because one docs fix should help all three.
+
+**Root-cause text isn't the key.** The model words the same cause differently each time, so exact text never matches. Each distinct sentence is kept with its runs, and the most common one becomes the title.
+
+**Stable and repeatable.** The id is the category plus a hash of the grouping key (`docs-gap-3f2a1c9e`), so the same problem has the same id in next week's check. Sorting (runs, then tasks, then category, then id) and alphabetical tie-breaks make the output the same whatever order runs arrive in.
+
+**On the real esimadvice check:**
+
+```
+task-defect-30fa9021 · task_defect · {"kind":"task","taskId":"esim-price-index-top3-per-gb"} · 3 runs
+  The work passed every outcome check; only no-http-errors failed, after a failed request while the agent explored.
+  esim-price-index-top3-per-gb: 3 of 3 runs
+task-defect-b936a09a · task_defect · {"kind":"task","taskId":"esim-dataset-headline-stats"} · 1 runs
+  esim-dataset-headline-stats: 1 of 3 runs
+```
+
+Two findings, each pointing at the task to fix. That's the fix a person reading the runs would make.
+
+### How to test it manually
+
+```bash
+pnpm build && pnpm test
+```
+
+Expect 693 tests passing and 15 skipped in 77 files.
+
+To group a real check's failures. This uses the rules only, makes no model call, and lists any run that would need the model:
+
+```bash
+node --input-type=module -e 'import { readFileSync } from "node:fs"; import { join } from "node:path"; const c = await import("./packages/core/dist/index.js"); const dir = process.argv[1]; const check = JSON.parse(readFileSync(join(dir, "check.json"), "utf8")); const store = new c.RunStore(".shakedown"); const out = []; const runsPerTask = {}; for (const r of check.runs) { runsPerTask[r.taskId] = (runsPerTask[r.taskId] ?? 0) + 1; const task = c.loadTask(join(dir, "tasks", r.taskId)); const s = c.loadRunSummary(store, r.runId, task.manifest); if (s.status !== "fail" && s.status !== "incomplete") continue; const m = c.classifyByRules({ summary: s, manifest: task.manifest, steps: store.readTrajectory(r.runId), http: store.readHttp(r.runId) }); if (!m) { console.log("needs the model:", r.runId); continue; } out.push({ status: "classified", runId: r.runId, taskId: r.taskId, category: m.category, confidence: "high", source: "rule", rule: m.rule, rootCause: m.rootCause, explanation: m.explanation, evidence: m.evidence, unknownCitations: [], costUsd: 0, cached: false }); } for (const f of c.clusterFindings(out, { runsPerTask }).findings) console.log(f.id, f.category, JSON.stringify(f.target), f.tasks.map((t) => `${t.taskId} ${t.failedRuns}/${t.totalRuns}`).join(", "));' .shakedown/checks/<checkId>
+```
+
+Guards broken on purpose (all 13 caught):
+
+| Break | Caught by |
+|---|---|
+| Pages matched by raw URL | "groups runs by category and docs page, matching a page however it was written" |
+| Category left out of the page key | "keeps different categories on one page apart: they need different fixes" |
+| Task defects grouped by page | "groups task defects by task, whatever page they mention, and environment by rule" |
+| Environment ignores the rule | the same test |
+| No-page causes grouped across tasks | "keeps a cause with no docs page to its task, marked unlocated" |
+| Skipped runs dropped | "lists runs it couldn't classify apart, never as a finding" |
+| Root-cause ties follow input order | "titles a finding with its most common root cause…" |
+| `totalRuns` taken from failed runs | "counts failed runs per task, out of all its runs when known…" |
+| Ranking ignores task count | "ranks by runs, then tasks, then category" (rewritten after this break first went uncaught: in the old test, category order gave the same answer) |
+| Ranking ignores run count | the same test |
+| Id made from a run, not the group | "gives the same findings and ids whatever order…" and "gives a finding the same id in another check…" |
+| Target URL is the first named, not the most common | "groups runs by category and docs page…" |
+| Runs kept in input order | "gives the same findings and ids whatever order the runs come in" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The classifier names different pages for the same gap | One problem split into two findings, fixed twice | Compare their root causes in the report; a model merge step (ADR 0039, alternatives) if real checks show it often |
+| Two different gaps on one page, same category | One finding with two root causes | Both are listed with their runs; the fixer must address both |
+| The classifier names no page | `unlocated` findings, one per task, even when tasks share a cause | The fixer has to find the page; better page naming in the classifier prompt |
+| A page moves or is renamed between checks | The same problem gets a new finding id | Expected: the target changed |
+
+### Interview question
+
+**Q: How would you cluster LLM-generated root-cause descriptions of failures?**
+
+**Model answer:** I'd start from what the clusters are for, not from the text. Here each cluster drives one fix and one experiment, so a cluster should be "one place a fix goes": the category plus the docs page the classifier named, the task for a broken task, the rule for a sandbox problem. That key is structured data the classifier already returns. Grouping by it is free, deterministic and explainable: I can say exactly why two runs are in one finding. Clustering the free-text root causes, with a model or embeddings, sounds smarter, but the same cause is worded differently each call, similar wording doesn't mean the same fix, and a wrong merge sends one fix to solve two problems. I kept every distinct root-cause sentence inside the finding, so nothing is lost, and gave each finding a stable id from its key so the same problem can be tracked across checks. If real data shows the same problem split under two pages, a model merge step can be added on top. That's a decision for evidence, not for the first version.
+
+## Step 3.6: `shakedown analyze`, and analysis at the end of `check`
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0040](decisions/0040-analyze-command.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/analysis.ts` | The run summary types (`RunSummarySchema` and its parts) moved here from `core/src/analyze/summary.ts` as zod schemas, so they can be saved and read back; `CheckAnalysisSchema` for `analysis.json` |
+| `schemas/src/check-session.ts` | `costUsd.analysis` in `check.json` |
+| `core/src/analyze/analysis.ts` | `analyzeCheck`: every run of a check summarised, failed runs classified four at a time, findings grouped, `analysis.json` saved. `findCheck` (newest or named) and `readCheck` |
+| `core/src/analyze/classifier.ts` | `createClassifier` accepts no gateway: then only the rules run |
+| `core/src/check-session/session.ts` | `check` analyses at its end: a tenth of the budget left after writing tasks, only if some agent ran; `check.json` rewritten with the analysis cost |
+| `cli/src/commands/analyze.ts` | `shakedown analyze [checkId]` with `--model` and `--budget`; `formatAnalysis`, shared with `check` |
+| `cli/src/commands/check.ts` | `--no-analyze`, `--classifier-model`; prints progress, the analysis cost and the top 3 findings |
+| Tests | `analysis.test.ts` (5), new cases in `session.test.ts`, `analyze.test.ts` (cli, 7), a new case in `check.test.ts` |
+
+### Why it exists
+
+Steps 3.3 to 3.5 built the parts: a summary per run, a classifier per failure, findings per fix target. Nothing ran them on a real check or kept the result. The fixer, next, works from a saved finding (`shakedown fix [findingId]`), and the report shows them. This step is the pipe that joins them, and the first time a person sees "why did my runs fail?" from the CLI.
+
+### How it works
+
+**A check, not a run.** You chose `analyze [checkId]` over the spec's `[runId]`. A finding counts failed runs out of a task's runs and groups tasks that point at one page, so it needs a set of runs. The classifier needs the task's prompt and the docs it was written from. The check has all three in one place: `check.json` lists the runs, `tasks/` holds the tasks, and its generation holds `pages.json` and each task's `whyDocsNeeded`.
+
+**The flow** in `analyzeCheck`:
+1. read the generation's page map and record (a missing page map means the classifier works without docs, and `docsShown: false` says so);
+2. for each run: load the task, read its files, summarise it. A run that can't be read goes into `unreadable` with the reason; only a Shakedown bug stops the analysis;
+3. classify failed and incomplete runs, four at a time, each with the prompt, the docs reason and the page map. Rules first, model only if no rule applies;
+4. group into findings, with each task's run count from the summaries, so "3/3 runs" means three of all three;
+5. save `analysis.json` atomically, after parsing it with `CheckAnalysisSchema`.
+
+**No key, still useful.** Without `OPENROUTER_API_KEY`, `analyze` runs the rules, says so, and lists the rest as not classified. `classifierModel` is `null`, so the file doesn't claim a model that never ran.
+
+**Inside `check`** (you chose "yes, at the end"):
+- the classifier's share is a tenth of what's left after writing tasks, taken from the agents' share, as the judge's quarter is;
+- it runs only if some agent ran. While writing the session test for "nothing left to spend, only rules run", the test passed without exercising anything: agents only run when money is left, so the share is never empty when analysis starts. The branch was dead code, so I removed it and rewrote the test as "skips analysis when no run happened";
+- `check.json` is written before the analysis, then again with `costUsd.analysis`, so a failed analysis never loses the check's record;
+- the summary ends with the top 3 findings.
+
+**Why the summary types moved to schemas.** They were TypeScript interfaces. Saving them to disk means a later step (the fixer, the dashboard) reads them back, and a file read from disk is untrusted input until it's parsed. As zod schemas they're checked on write and on read, and a compile-time check keeps `CheckTypeSchema` equal to the task's check types.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm build && pnpm test
+```
+
+Expect 711 tests passing and 15 skipped in 79 files.
+
+On the real esimadvice check (no model call is made: every failure is explained by a rule):
+
+```bash
+node packages/cli/dist/bin.js analyze 20261204-124207-esimadvice-com-54c1
+```
+
+```
+Analyzing .shakedown/checks/20261204-124207-esimadvice-com-54c1 · 12 runs · anthropic/claude-sonnet-5.5 up to $1.00
+  [1/4] 20261204-124326-esim-dataset-headline-stats-r0-d2b9: task_defect (rule strict_process_check)
+  [2/4] 20261204-124538-esim-price-index-top3-per-gb-r0-56af: task_defect (rule strict_process_check)
+  [3/4] 20261204-124550-esim-price-index-top3-per-gb-r1-e8a5: task_defect (rule strict_process_check)
+  [4/4] 20261204-124620-esim-price-index-top3-per-gb-r2-4c86: task_defect (rule strict_process_check)
+
+12 runs · 4 failed: 4 by rule, 0 by model · $0.0000
+Findings, most runs first:
+  1. task_defect · task esim-price-index-top3-per-gb
+     The work passed every outcome check; only no-http-errors failed, after a failed request while the agent explored.
+     3/3 runs of esim-price-index-top3-per-gb · task-defect-30fa9021
+  2. task_defect · task esim-dataset-headline-stats
+     The work passed every outcome check; only no-http-errors failed, after a failed request while the agent explored.
+     1/3 runs of esim-dataset-headline-stats · task-defect-b936a09a
+task_defect means the test was wrong, not the docs: fix or drop the task.
+Record: .shakedown/checks/20261204-124207-esimadvice-com-54c1/analysis.json
+```
+
+Then try: no argument (the newest check), a made-up id (exit 2 with a hint), and `--budget 0` (exit 2 before anything is read).
+
+Guards broken on purpose (all 11 caught):
+
+| Break | Caught by |
+|---|---|
+| Any error reading a run stops the analysis | "lists a run it can't read instead of stopping, and analyses the rest" (the first version of this break didn't compile; re-run as `if (error instanceof Error) throw error`) |
+| Page map not passed to the classifier | "summarizes every run, classifies the failed ones with the docs, and saves analysis.json" |
+| Task's docs reason not passed | the same test |
+| `totalRuns` counts only failed runs | the same test, and "analyses the runs at the end with its share, and adds the cost to check.json" |
+| Newest check is the oldest | "finds the newest check, or the one named, and says how to make one when there's none" |
+| Analysis cost left out of the total | "analyses the runs at the end with its share, and adds the cost to check.json" |
+| `check.json` not rewritten with the analysis cost | the same test |
+| Classifier's share not taken from the agents | "gives the classifier a tenth of what's left when analysis is on" |
+| Analyses even when no run happened | "skips analysis when no run happened" |
+| Rules-only still reports a classifier model | "runs only the rules when the model key isn't set" |
+| `--no-analyze` ignored | "analyses by default, prints the top findings, and can be told not to" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The model path on a real failure | Untested so far: the real check's failures were all explained by rules | Run a check on a target whose failures the rules don't explain (EyeWall is next) and read the classifications |
+| Full-size prompts cost more than the measured $0.0067 | The tenth runs out; later failures show as "not classified: the spend limit was reached" | Raise `--budget`, or run `shakedown analyze` again with a bigger one: cached answers are free |
+| Concurrency of four hits a rate limit | Classifications fail after the gateway's two retries and are listed as not classified | Lower `ANALYSIS_CONCURRENCY` |
+| A run's files are deleted or broken | Listed under "Couldn't read", left out of counts | Expected; re-run the task if it matters |
+| The generation folder is gone | `docsShown: false`; the model classifies without the docs, with less to go on | Keep `generated/` with the check |
+| Runs from `shakedown run` | Can't be analysed | A later step can wrap them in a check-like record if the fixer needs it |
+
+### Interview question
+
+**Q: You add an expensive analysis step to the end of a pipeline that has one user-facing budget. How do you fit it in?**
+
+**Model answer:** First I decide whether it belongs in the pipeline at all. Here it's the point of the tool: a check that ends without saying why runs failed leaves the user to read trajectories. So it's on by default, with `--no-analyze` to turn it off, and a standalone command to redo it. For the money, I keep one budget, because two budgets are twice as hard to reason about. The analysis gets a fixed share, a tenth of what's left after the first stage, reserved up front and taken from the agents, so a run of expensive agents can't leave nothing to explain their failures. I size the share from a measured cost per call, not a guess, and say where that measurement is weak. The analysis only runs if there's something to analyse. And I write the main record before the analysis and again after it, so a failure in the new step can't lose what the old steps produced. Finally, a step that's cheap to repeat (cached model answers) can be generous about being re-run, so the standalone command is the escape hatch when the share wasn't enough.
+
+## Step 3.7: the fixer, `shakedown fix`, and fixes at the end of `check`
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0041](decisions/0041-fixer.md)
+**New dependencies:** `diff` 9.0.0 (jsdiff), BSD-3-Clause, no dependencies of its own, in `core`. You approved it for before/after diffs.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/fix.ts` | `DocsEditSchema`, `FixChangeSchema` (docs patch, agents file, error message), `FixRecordSchema` (proposed, rejected, skipped, not fixable) and `CheckFixesSchema` for `fixes.json` |
+| `core/src/fix/edits.ts` | `applyEdits` (anchored edits, each quote found exactly once), `sharedPhrase` (8 words in a row copied from the task's prompt), `docsDiff` |
+| `core/src/fix/fixer.ts` | `planFix` (which fix a finding gets), the prompts, `checkDocsFix` and `checkErrorFix` (code's rules), `createFixer` (model call, one repair) |
+| `core/src/fix/fixes.ts` | `fixCheck`: loads each finding's runs, tasks, reference solution and the docs, writes fixes, merges them into `fixes.json`. `selectFindings`, `readAnalysis`, `readFixes`, `readSolution` |
+| `core/src/fence.ts` | Two more fence tags (`finding`, `solution`) and `unfence`, so a quote copied with the escaping still matches the page |
+| `core/src/check-session/session.ts` | `check` writes fixes for the top 3 fixable findings with a tenth of the budget left after writing tasks; `costUsd.fixes` |
+| `cli/src/commands/fix.ts` | `shakedown fix [findingId]` with `--check`, `--model`, `--budget`; `formatFixes` prints diffs; `fixLine` for `check` |
+| `cli/src/commands/check.ts`, `analyze.ts` | `--no-fix`, `--fixer-model`; each top finding shows its fix in one line |
+| Tests | `edits.test.ts` (7), `fixer.test.ts` (17), `fixes.test.ts` (6), `fix.test.ts` (cli, 7), new cases in `session.test.ts`, `check.test.ts` and `fence.test.ts`; `fixer.live.test.ts` (off by default) |
+
+### Why it exists
+
+Findings say why runs failed. The point of Shakedown is the next sentence: what to change, proven. The fixer writes the change; the experiment (next step) proves it. So a fix must be small enough for a maintainer to review, exact enough for code to apply to the page the proxy will serve, and built only from evidence, or the experiment would measure an API the model made up.
+
+### How it works
+
+**One fix per finding, chosen in code.** You chose "one, matched to target":
+- a docs gap or stale example on a page Shakedown read → a patch to that page;
+- no page named → the model picks a page shown in full, or writes an `AGENTS.md`;
+- a misleading error → a proposed error message, marked not verifiable;
+- task defects, environment, agent limitations, SDK bugs, missing capabilities and unknowns → no fix, with the reason, and no model call.
+
+**Anchored edits** (your choice). The model doesn't rewrite the page or write a diff. It returns edits like "insert after `` - `/api/countries`: every country. `` this text". Code finds each quote, insists it occurs exactly once, checks edits don't overlap, and builds the patched page. A unified diff for people comes from the `diff` package. This is the same idea as code-editing agents' search-and-replace tools: models copy text reliably and count lines badly.
+
+**What the model sees.** The tasks' prompts, the finding's root causes, up to 3 of its runs with steps labelled `R1.S12`, the page (or the candidate pages), and the task's reference solution as `REF`.
+
+The solution is my call, recorded in the ADR. It's the only evidence known to work against the live API. Without it, the fixer would have to invent the very fact the docs are missing.
+
+**Rules code checks** on every answer:
+- at least one step of a failed run is cited (grounding);
+- quotes are found once;
+- at most 6 edits and 3,000 added characters (or 4,000 for an `AGENTS.md`);
+- no 8 words in a row copied from a task's prompt, because a fix that restates the task would raise the pass rate without helping anyone else.
+
+A broken answer goes back once with its problems, as the generator does. A second broken answer is `rejected`.
+
+**Saved and merged.** `fixes.json` holds one record per finding. Fixing one finding again replaces only its record. A fix's id is the finding's plus its kind (`docs-gap-3f2a1c9e-patch`), so `verify [fixId]` can name it.
+
+**In `check`** (your choice, "yes, for the top 3"): the fixer gets a tenth of the budget left after writing tasks, taken from the agents. It runs only when the analysis found something, and prints one line under each top finding.
+
+**OpenAPI pages can't be patched.** The fixer sees them as markdown written out from the JSON, so an edit to that text couldn't be served as the spec. A gap there gets a patch to another page or an `AGENTS.md`.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm build && pnpm test
+```
+
+Expect 753 tests passing and 16 skipped in 84 files.
+
+On the real esimadvice check. Both findings are broken tasks, so no model is called and it costs $0:
+
+```bash
+node packages/cli/dist/bin.js fix --check 20261204-124207-esimadvice-com-54c1
+```
+
+```
+Fixing .shakedown/checks/20261204-124207-esimadvice-com-54c1 · anthropic/claude-sonnet-5.5 up to $1.00
+  2 findings, 0 with a fix to write
+  [1/2] task-defect-30fa9021: no fix: the task is at fault, not the docs: fix or drop the task
+  [2/2] task-defect-b936a09a: no fix: the task is at fault, not the docs: fix or drop the task
+
+2 findings · 0 fixes proposed · $0.0000
+  1. task-defect-30fa9021 · no fix: the task is at fault, not the docs: fix or drop the task
+  2. task-defect-b936a09a · no fix: the task is at fault, not the docs: fix or drop the task
+Record: .shakedown/checks/20261204-124207-esimadvice-com-54c1/fixes.json
+```
+
+To see the model write real fixes (paid, capped at $0.50; prints the cost and both fixes):
+
+```bash
+cd /Users/suyashpradhan/Learnings/shakedown && (set -a; . ./.env; set +a; SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/fix/fixer.live.test.ts)
+```
+
+Then try `shakedown fix docs-gap-00000000` (exit 2, listing the check's finding ids).
+
+Guards broken on purpose (all 19 caught):
+
+| Break | Caught by |
+|---|---|
+| A quote found twice is accepted | "refuses a quote that isn't on the page, or is there twice, and says what to do" |
+| Overlapping edits are accepted | "refuses edits that overlap, change nothing, or insert nothing" (the first version of this break didn't compile; re-run as a check that is never true) |
+| A fenced quote isn't matched | "finds a quote the model copied with the prompt's fence escaping" |
+| Copying the prompt allowed up to 20 words | "refuses a fix that copies the task's prompt" |
+| `agent_limitation` gets a docs fix | "gives no fix where the fix isn't in the docs, with the reason" and "calls no model for a finding with no fix" |
+| An OpenAPI page can be patched | "lets the model choose a page or an AGENTS.md…" and "refuses an unknown page, an OpenAPI page, …" |
+| Any label counts as grounding | "requires a cited step of a run…", "rejects the fix when the second answer is broken too", "skips, with the reason, …" |
+| No repair attempt | "sends a broken answer back once…", "rejects the fix…", "skips…" |
+| A named page's finding may get an AGENTS.md | "writes an AGENTS.md when the model picks no page, only where choosing is allowed" |
+| The first attempt's cost is lost | "sends a broken answer back once…" and "rejects the fix…" |
+| Page text not fenced | "labels each run's steps, the tasks, the page and the solution, and fences the data" |
+| A second fix drops the other findings' fixes | "replaces the records it rewrites, keeps the rest, and drops findings the analysis lost" |
+| The limit counts findings with no fix | "takes the first fixable ones up to the limit, with the unfixable ranked above them" |
+| The oldest attempt's solution is used | "gives the fixer the finding's runs, its tasks with their solution, …" and "reads the solution from the latest attempt…" |
+| The fixer's share isn't taken from the agents | "gives the fixer another tenth when fixes are on, and none without an analysis" |
+| Fixes written with no finding | "writes no fixes when nothing was found, or when asked not to" |
+| Fix cost left out of the total | "writes fixes for the top findings with its share, and adds the cost to check.json" |
+| `--no-fix` ignored | "proposes fixes for the top findings, shows each under its finding, and can be told not to" |
+| The finding id isn't passed | "takes a finding, a check, a model and a budget" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The model path on a real finding is untested | The only real check has no docs findings | `fixer.live.test.ts` passed on 2026-12-04 ($0.0128 for two fixes, both accepted first time; ADR 0041). A real finding still needs a check on EyeWall, then reading the diffs |
+| Quotes copied with small differences (whitespace, smart quotes) | Fixes `rejected` with "the quote isn't on the page" | Count how often in real runs; normalise whitespace in matching if it's common |
+| A fix states a fact the evidence doesn't show | Looks plausible in review; the experiment shows no lift, or agents now fail differently | Experiments are the check; a reviewer reads the rationale's sources |
+| Lift measured on the tasks the fixer saw | Optimistic numbers | Held-out tasks in experiments (3.8 decision) |
+| Patched HTML page served as markdown | A format change, not the fix, causes the lift | Serve the baseline the same way (3.8 decision) |
+| The tenth runs out on big pages | Later fixes `skipped: … reached the limit` | `shakedown fix` with a bigger budget; earlier answers are cached |
+
+### Interview question
+
+**Q: You have an LLM propose edits to a document that code must apply exactly. How do you design the interface?**
+
+**Model answer:** I'd ask for anchored edits: each edit quotes text from the document and says replace it or insert after it. Then code finds the quote, requires exactly one match, rejects overlaps and no-ops, and builds the result. Models copy text well and count lines badly, so a unified diff with line numbers often doesn't apply, and a whole-document rewrite costs tokens in proportion to the page and can silently change unrelated text. Requiring a unique match turns ambiguity into an explicit error, and that error goes back to the model once with what to fix ("quote more so it occurs once"), which repairs most mistakes cheaply. The edits are the stored artifact; the diff for humans is computed from them. Then I check content, not just form: every fix must cite a step of a failed run, facts must come from evidence I show (including a reference solution proven against the live API), and a deterministic overlap check stops it from pasting the task's own wording into the docs. Finally I'd say plainly what this doesn't prove: a well-formed, grounded patch can still not help. Only re-running the agents with it applied measures that.
+
+## Step 3.8: experiments, `shakedown verify`, and measured lift at the end of `check`
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0042](decisions/0042-experiments.md)
+**New dependencies:** none. The statistics are about 40 lines of code.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/src/proxy.ts`, `images/proxy/shakedown_proxy.py` | A `serve` list in the proxy's config: a GET to a listed host and path is answered by the proxy with the given page and never sent on. The exchange is recorded with `served.label`. `servedPath` / `_route` match paths the same way on both sides |
+| `runner/src/run-environment.ts` | `files`: plain-named files added at the top of the workspace, replacing a task file of the same name (`workspaceEntries`) |
+| `core/src/orchestrator.ts` | `RunArm`, and arms in `planRuns` and `runAll`: each repeat runs once per arm, arms innermost, so the two sides alternate. A run's arm decides what the proxy serves, which files it gets, its `meta.json` `experiment` tag and its id |
+| `schemas/src/experiment.ts` | `ArmTally`, `Lift`, `ExperimentRecord` (measured, not verifiable, skipped) and `CheckExperimentsSchema` for `experiments.json`. `RunMeta.experiment`, `HttpExchange.served` and `costUsd.verify` |
+| `core/src/experiment/stats.ts` | `wilson`, `liftBetween` (Newcombe's interval), `outcomeOf` |
+| `core/src/experiment/verify.ts` | `planExperiment` (a fix → two arms, or why not), `verifyCheck` (runs, tallies, saves, merges), `selectFixes`, `agentsMarker`, `readExperiments` |
+| `core/src/check-session/session.ts` | Step 6 of `check`: experiments on the top 3 proposed fixes with a quarter of the budget left after writing tasks |
+| `cli/src/commands/verify.ts` | `shakedown verify [fixId]` with `--check`, `--repeats`, `--budget`, `-j`; `liftLine` for `check` and `analyze` |
+| `cli/src/commands/check.ts`, `analyze.ts` | `--no-verify`; each fix's lift under it; how many fixes held up; `experiments` in the cost line |
+| Tests | `stats.test.ts` (7, against Newcombe's published values), `verify.test.ts` (9), `verify.docker.test.ts` (1, real Docker), `workspace-entries.test.ts` (8), `verify.test.ts` in the CLI (8), new cases in `proxy.test.ts`, `proxy-image.test.ts`, `test_shakedown_proxy.py`, `orchestrator.test.ts`, `session.test.ts` and `check.test.ts` |
+
+### Why it exists
+
+A fix is a guess until it's tested. The point of Shakedown is the claim "this change makes agents succeed more", and that claim needs a measurement that can't be argued with:
+- the same tasks and model, with and without the change;
+- enough repeats to tell an effect from noise;
+- a rule for "it worked" that code applies, not an LLM.
+
+Without this step, every fix in the report is a proposal.
+
+### How it works
+
+**Two arms, alternating.** `planRuns` puts the arm innermost: repeat 0 baseline, repeat 0 fix, repeat 1 baseline, and so on, in one `runAll` call. So the arms share the budget, the concurrency and the time window. If the API slows down for two minutes, both arms feel it.
+
+**A docs patch is served by the proxy, in both arms** (your choice). The fixer's edits apply to the page's markdown in `pages.json`, so code builds two versions:
+- the baseline gets the markdown as read;
+- the fix arm gets it patched.
+
+Each run's proxy config lists that page under `serve`, and the proxy answers a GET for it itself. Serving the baseline the same way is the important part. If the baseline got the live HTML instead, a lift could come from markdown being easier to read, not from the fix. Before running, code checks the page's hash against the fix and that the edits still apply.
+
+**An `AGENTS.md` goes into the fix arm's workspace**, through the same tar that carries the task's fixtures. The baseline runs the task as it is.
+
+**The lift is computed in code.**
+- Each arm's pass rate leaves out infrastructure errors.
+- Lift = fix rate − baseline rate, with a 95% interval: Newcombe's method, built from each arm's Wilson interval.
+- `improved` only when the whole interval is above 0 (your choice). With 5 runs a side, 0/5 → 3/5 counts and 1/5 → 3/5 doesn't.
+- The tests pin the code to the paper's published values, including both edge cases (0 against 0, and 10/10 against 0/20).
+
+**"Reached".** Each arm counts the runs that met its version of the fix:
+- for a docs patch, the proxy's `served` label in the run's HTTP record;
+- for an `AGENTS.md`, its longest line, JSON-escaped, found in a model request's body.
+
+It's reported, never used to filter. Keeping only the runs that read the docs would compare careful agents with careless ones. That's the same reason trials analyse by intention to treat.
+
+**The tasks are the finding's own** (your choice). Every report says so, because the fixer saw them and the lift is optimistic for other tasks.
+
+**Budget.** `verify` gives each experiment an equal share of what's left (default $1 in all). `check` sets aside a quarter of what's left after writing tasks, taken from the agents. On the esimadvice check a Haiku run cost about $0.0055, so an experiment on one task (10 runs) costs about $0.06.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm build && pnpm test
+```
+
+Expect 795 tests passing and 16 skipped in 89 files.
+
+The whole chain offline, in real Docker, no model calls (about 30 seconds). A scripted agent writes `index.js` only if the page the proxy served it names the price index, so only the fix arm can pass:
+
+```bash
+pnpm vitest run packages/core/src/experiment/verify.docker.test.ts
+```
+
+On the real esimadvice check, free (no fix was proposed, so nothing runs):
+
+```bash
+node packages/cli/dist/bin.js verify --check 20261204-124207-esimadvice-com-54c1
+```
+
+```
+Verifying .shakedown/checks/20261204-124207-esimadvice-com-54c1 · anthropic/claude-haiku-5.5 · 5 runs per task and arm · up to $1.00
+  0 fixes to verify
+
+0 fixes · 0 measured · $0.0000
+No proposed fixes to verify.
+Record: .shakedown/checks/20261204-124207-esimadvice-com-54c1/experiments.json
+```
+
+A real lift needs a check with a docs finding. That's paid, so you run it. Something like the following, on a docs site where agents fail for docs reasons (the EyeWall docs were the plan). It prints each fix's lift under it:
+
+```bash
+cd /Users/suyashpradhan/Learnings/shakedown && (set -a; . ./.env; set +a; node packages/cli/dist/bin.js check <docs-url> -n 3 --budget 3)
+```
+
+Guards broken on purpose (22 of 22 caught; one first attempt didn't compile, so it was redone as a change that did):
+
+| Break | Caught by |
+|---|---|
+| `stats.ts`: the interval uses the wrong side of the baseline's Wilson interval | the four Newcombe rows, and "writes a lift in percentage points with its interval" |
+| `stats.ts`: a positive lift counts as improved, whatever its interval | "calls 5 repeats reliable only when the whole interval is on one side of 0", "calls a lift inconclusive unless it holds across repeats" |
+| `orchestrator.ts`: arms are ignored when planning | the session's verify test and three `verify.test.ts` cases |
+| `orchestrator.ts`: served pages don't reach the proxy | the real-Docker verify test, and "gives each arm its own version of the page and its own files…" |
+| `orchestrator.ts`: the fix arm's files don't reach the workspace | "gives each arm its own version of the page and its own files…" (real Docker) |
+| Proxy addon: serves a page for any method, not just GET | the addon's own unit tests, run inside the image |
+| Proxy addon: a served exchange isn't labelled | the addon's unit tests, and "records every exchange in the shared schema…" |
+| Proxy addon: the path match keeps trailing slashes | the addon's unit tests, "answers a page on its serve list itself, over HTTPS…", the records test |
+| `proxy.ts`: the path match keeps trailing slashes | "refuses the same page twice, however its path is written", "matches the way the proxy does…" |
+| `proxy.ts`: a page on a host the proxy doesn't allow is accepted | "serves nothing by default, and refuses a page on a host it doesn't allow" |
+| `run-environment.ts`: an injected file doesn't replace the task's own | "adds a file at the top of the workspace, replacing one of the same name" |
+| `verify.ts`: the baseline is served the patched page | "serves the page as read to the baseline and patched to the fix…" |
+| `verify.ts`: a patch for a changed page is run anyway | "runs nothing for an error message, or a patch whose page changed or no longer applies" |
+| `verify.ts`: infrastructure errors count as failures | "leaves infrastructure errors out of the rates…" |
+| `verify.ts`: the first experiment may spend the whole budget | "gives each experiment an equal share of what's left, and skips once nothing is" |
+| `verify.ts`: verifying one fix drops the others' records | "replaces only the records of the fixes it verified, in fix order" |
+| `verify.ts`: the `AGENTS.md` marker isn't JSON-escaped | "is the longest line, as it appears inside a JSON request body" |
+| `session.ts`: the experiments' share isn't taken from the agents | the session's verify test, "gives the experiments a quarter when verifying is on…" |
+| `session.ts`: experiments run when verifying is off | "runs no experiment when asked not to" |
+| `session.ts`: the experiments' cost is left out of the total | the session's verify test |
+| `check.ts`: `--no-verify` is ignored | "proposes fixes for the top findings, shows each under its finding, and can be told not to" |
+| `verify.ts` (CLI): the fix id isn't passed | "takes a fix, a check, repeats, a budget and a concurrency" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| OpenCode doesn't read `AGENTS.md` from `/workspace`, or the text lands past the 64 KB preview | An `AGENTS.md` fix shows 0 of 5 reached and no lift | Look at one fix-arm run's `http.jsonl`; raise the preview size for model requests or match a hash of the file |
+| Agents find the page at another URL (a `.md` variant, `llms-full.txt`) | Fix arm reached count below its runs; lift lower than it should be | Serve the variants too, once real runs show which ones agents use |
+| The finding came from the judge, not the checks | Both arms pass on checks, lift ≈ 0 | Run the judge in experiments for such findings (costs more) |
+| Same-task optimism | Lift that doesn't hold on new tasks | Held-out tasks (deferred, labelled in every report) |
+| 5 repeats miss a real but modest effect | `inconclusive` for a fix that helps a little | `verify --repeats 10`, if it's worth the cost |
+| The first experiment overspends its share between runs | Later fixes `skipped: no budget left` | The limit is checked between runs, as in `run`; raise `--budget` |
+
+### Interview question
+
+**Q: You changed a prompt (or a doc) and your agent's success rate went from 40% to 60% over 5 runs each. Did your change work?**
+
+**Model answer:** I can't tell from that. 2 of 5 against 3 of 5 is well within what chance alone produces. A 95% interval on the difference (Newcombe's method, from Wilson intervals, which behave at small n) runs from about −0.3 to +0.6. So I'd design the measurement before claiming anything:
+- **Same conditions:** same tasks, same model, same everything except the change. The two variants run interleaved, so drift over time hits both.
+- **Only one difference:** if the change also alters the format or the delivery path, I serve the baseline through the same path, so the comparison isolates the content.
+- **A rule fixed in advance, in code:** "improved" only when the whole interval is above zero. I report the interval, not just the point estimate.
+- **Every run counts.** I don't drop runs that "didn't use" the change, because that selects on behaviour. I report how many did as a separate number.
+- **Honest about bias:** if the change was written while looking at those exact tasks, the lift is optimistic, and I say so. The real test is held-out tasks.
+
+The general lesson: with agents, the noise between identical runs is often as big as the effect you're hoping for. So repeats, intervals and a pre-registered rule aren't academic; they decide whether you ship a fix that does nothing.
+
+## Fix: runs cut short by a sleeping computer or a lost connection
+
+**Date:** 2026-12-04 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0043](decisions/0043-runs-cut-short.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/src/opencode.ts` | Reads each model call's finish reason. `CUT_SHORT`: a clean exit whose last call ended with `tool-calls` is `infra_error`, with the reason in the trajectory and the verdict |
+| `core/src/host-pause.ts` | `HostPauseWatch`: a one-second heartbeat that records any gap over 30 seconds as a pause; `pausedMs(from, to)`; `aboutDuration` |
+| `core/src/orchestrator.ts` | `runAll` runs a watch for the call. Each run measures from the agent's start to its checks' end, and a pause in there makes it `infra_error` with `hostPausedReason` |
+| Tests | `host-pause.test.ts` (5), two new cases in `opencode.test.ts`, two in `orchestrator.test.ts` (real Docker) |
+
+### Why it exists
+
+The 8-task EyeWall check had one failure, and the classifier blamed the agent for it, with high confidence. In fact your Mac slept with the lid closed for 7 minutes in the middle of the run. The agent's next model call died with the connection, OpenCode exited 0 without an error, and the time limit ran out while everything was frozen. Shakedown recorded `completed`, and the checks failed it.
+
+A wrong finding in a check is bad. In an experiment it's worse: the sleep lands on whichever runs happen to be going, which can fake a lift or hide one.
+
+### How it works
+
+**A turn cut short.** OpenCode prints `step_finish` at the end of every model call, with a reason:
+- `stop`: the agent's answer;
+- `tool-calls`: the model asked for tools, and another call comes after they run.
+
+An agent that finishes ends on `stop`. If the last call ended with `tool-calls` and OpenCode still exited 0, the call that was due never finished. That's `infra_error`, whatever the checks then find. It needs nothing but the events we already save.
+
+**A computer that slept.** The first plan was to compare Node's monotonic clock with the wall clock. Checking libuv's source killed it: on macOS libuv reads `mach_continuous_time`, which keeps counting through sleep, so the two clocks agree. Instead:
+- A timer ticks every second. While the host sleeps, timers don't fire, so the first tick after waking sees a wall-clock gap of minutes. Any gap over 30 seconds is a pause.
+- Each run asks how much pause overlaps the stretch from its agent's start to its checks' end. More than 2 seconds makes the run `infra_error`, with "the computer slept or paused for about 7 minutes during the run".
+- The 2 seconds are slack: a recorded pause runs from the last tick before it to the first tick after, so it can reach up to a tick past the real one at each end.
+- Asking ticks first, so a pause that just ended counts even if the timer hasn't fired since waking.
+
+Both are `error` verdicts, which pass rates, the classifier and experiments already leave out.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm build && pnpm test
+```
+
+Expect 804 tests passing and 16 skipped in 90 files.
+
+The two real records behind it, free to read:
+
+```bash
+pmset -g log | grep -E "^2026-12-04 23:1[0-9].*(Clamshell Sleep|Wake from)"
+tail -2 .shakedown/runs/20261204-174257-nhl-scorecard-summary-r1-1b60/agent-raw.jsonl | grep -o '"reason":"[a-z-]*"'
+```
+
+The first shows the Mac sleeping at 23:13:10 IST and waking at 23:20:03. The second shows the run's last call ended with `tool-calls`. That run is saved as it was: records are written once. A new check would mark such a run as an infrastructure error and give the cause.
+
+Guards broken on purpose (13 of 13 caught):
+
+| Break | Caught by |
+|---|---|
+| `opencode.ts`: a clean exit mid-turn counts as completed | "calls a clean exit in the middle of the agent's turn an infrastructure failure" |
+| `opencode.ts`: why a call ended isn't read | that test, and "calls a run that ends on the agent's answer completed, and reads why each call ended" |
+| `opencode.ts`: the cut-short reason isn't given | "calls a clean exit in the middle of the agent's turn…" |
+| `host-pause.ts`: a long gap isn't a pause | all four watch tests |
+| `host-pause.ts`: a clock set back counts as a pause | "records a gap between ticks longer than 30 seconds as a pause, and nothing else" |
+| `host-pause.ts`: asking doesn't tick first | "counts a pause that has just ended, before the timer has had a chance to tick" |
+| `host-pause.ts`: a pause touching a run's edge counts | "counts a pause inside a run, and leaves out one that only touches its edges" |
+| `host-pause.ts`: the timer doesn't tick | "ticks on its own once started, and stops when told" |
+| `orchestrator.ts`: a slept run keeps its checks' verdict | "calls a run the computer slept through an infrastructure error, whatever its checks saw" (real Docker) |
+| `orchestrator.ts`: the pause is measured from the run's end | the same test |
+| `orchestrator.ts`: a slept run doesn't say why | the same test |
+| `orchestrator.ts`: `runAll`'s own watch never ticks | "runs a watch of its own for the call, ticking, and stops it after" |
+| `orchestrator.ts`: `runAll`'s own watch is never stopped | the same test |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A later OpenCode names finish reasons differently | Cut-short runs counted as `completed` again, as before this fix | The adapter's fixture tests are from 1.19.6; re-capture on upgrade |
+| The clock is set forward by NTP mid-run | One run marked "the computer slept" when it didn't | Rare, and it only leaves a run out; the reason says so |
+| The laptop sleeps during sandbox setup | Not counted: the agent hadn't started, and that run is valid | Nothing needed |
+| Long checks on battery with the lid closed | Many runs end as infrastructure errors | Keep the lid open, or `caffeinate -s` on AC power |
+
+### Interview question
+
+**Q: Your eval harness reports a failure, and an LLM explains it convincingly. How do you know the failure is real?**
+
+**Model answer:** I don't trust the explanation until the raw record supports it. Here, the classifier said "the agent read the API spec, then gave up", with high confidence. The raw events said something else: the agent's last model call ended asking for tools, so another call was due, and it never came. The machine's power log had the laptop asleep for exactly that gap. The lesson is in layers:
+- **Infrastructure failures must be detected by code, before any model judges the run.** An LLM sees only what you show it. If the record says "completed", it will rationalize a failure from that.
+- **Exit codes lie.** A tool that exits 0 after losing its connection is common. Check the protocol state instead: did the conversation end where an ending is allowed?
+- **Know your clocks.** "Monotonic" doesn't mean "excludes sleep" on every platform. On macOS, Node's monotonic clock counts sleep. A heartbeat that misses ticks is a portable way to notice the process was frozen.
+- **Exclude rather than guess.** A run that infrastructure cut short is left out with its cause. It's never counted as a failure or a pass, because either would bias the comparison.
+
+## Fix: an `AGENTS.md` for agents that never read the docs, and classification in turn
+
+**Date:** 2026-12-05 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0044](decisions/0044-agents-file-for-unread-docs.md) (amends 0041)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/fix/fixer.ts` | New plan `agents_file`. `noRunReadDocs(finding, summaries)`. `planFix` takes the runs' summaries: an `agent_limitation` finding where no run read a docs page, llms.txt or the OpenAPI document gets an `AGENTS.md`. The system prompt says why; `checkDocsFix` refuses a page patch for it |
+| `core/src/fix/fixes.ts` | `fixCheck` and `selectFindings` pass the analysis's summaries, so these findings count as fixable |
+| `core/src/analyze/analysis.ts` | `inTurn(items, groupOf)`: failed runs are classified one task and model at a time in turn; results are saved in run order |
+| Tests | 4 new in `fixer.test.ts`, 1 in `fixes.test.ts`, 2 in `analysis.test.ts` |
+
+### Why it exists
+
+The Entur check with `gpt-4.1-nano` and `mistral-small-3.2-24b` failed all 36 runs. Shakedown's answer was four `agent_limitation` findings and no fix, so there was nothing to verify. The records show what happened:
+- The agents searched Google (blocked) 54 times and github.com 9 times.
+- nano fetched Entur's landing page but never the journey planner docs.
+- mistral often used no tools at all.
+
+No run read the docs. A docs patch can't help an agent that never opens the docs, but OpenCode reads an `AGENTS.md` in the workspace before it starts. ADR 0041 had said to revisit this "once real checks show how common it is"; this check is that case.
+
+The same analysis had a second problem. The classifier's budget ran out after 14 of 36 runs, all from the first two tasks, so four tasks had no run classified at all.
+
+### How it works
+
+**Which findings get an `AGENTS.md`.** All of these must hold:
+- the finding is `agent_limitation`;
+- every one of its runs has a summary;
+- no run read a docs page, llms.txt or the OpenAPI document.
+
+If even one run read something, the docs reached the agents, and the finding keeps ADR 0041's "no fix". A run with no summary isn't assumed unread.
+
+**What the fixer is told.** None of the runs read the docs, so a patch can't reach them. It's asked for an `AGENTS.md` that says where the docs and API reference are (the URLs of the pages shown), how to call the API, and to read the docs first. Facts must come from the pages shown, the runs or the reference solution. If it answers with a page patch, code sends that back once with the reason.
+
+**Experiments** needed nothing new. An `AGENTS.md` fix already goes into the fix arm's workspace, and not into the baseline's (ADR 0042).
+
+**Classification in turn.** Failed runs are grouped by task and model, and the groups keep the order they first appear in. The model gets the first run of each group, then the second of each, and so on. For runs `a1 a2 a3 b1 c1 b2` the order is `a1 b1 c1 a2 b2 a3`. If the budget runs out partway, every group has something classified. The results are put back in run order, so `analysis.json` looks as before.
+
+**The overshoot.** That analysis spent $0.40 against a $0.30 limit. This is known and left as it is. The gateway checks the limit before each call, and 4 calls run at once, so up to 4 calls can finish past the limit (about $0.10 here).
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm build && pnpm test
+```
+
+Expect 810 tests passing and 16 skipped in 90 files.
+
+The check behind it, free to read:
+
+```bash
+python3 -c "
+import json
+a = json.load(open('.shakedown/checks/20261204-182216-developer-entur-org-64a5/analysis.json'))
+for f in a['findings']:
+    ids = {r['runId'] for r in f['runs']}
+    print(f['id'], [s['docs']['pagesRead'] for s in a['summaries'] if s['runId'] in ids])
+"
+```
+
+All 4 findings show only zeros: each would now get an `AGENTS.md`. To see the fixer write one (paid, about $0.01 a finding with Sonnet 5.5):
+
+```bash
+cd /Users/suyashpradhan/Learnings/shakedown && (set -a; . ./.env; set +a; node packages/cli/dist/bin.js fix --check 20261204-182216-developer-entur-org-64a5 --budget 0.5)
+```
+
+Guards broken on purpose (12 of 12 caught):
+
+| Break | Caught by |
+|---|---|
+| `fixer.ts`: any agent limitation gets an `AGENTS.md` | "writes an AGENTS.md for an agent that missed the docs only when no run read them", "calls no model for a finding with no fix" |
+| `fixer.ts`: a run with no summary counts as unread | "writes an AGENTS.md for an agent that missed the docs only when no run read them" |
+| `fixer.ts`: llms.txt alone isn't reading the docs | the same test |
+| `fixer.ts`: the OpenAPI document isn't reading the docs | the same test |
+| `fixer.ts`: the fixer ignores the runs' summaries | "writes an AGENTS.md for agents that never read the docs, showing them the docs' pages" |
+| `fixer.ts`: a page patch is accepted for an `AGENTS.md` plan | "refuses a page patch when the plan is an AGENTS.md" |
+| `fixer.ts`: an `AGENTS.md` plan refuses `page: null` | "writes an AGENTS.md for agents that never read the docs…" |
+| `fixer.ts`: the model isn't told the agents never read the docs | the same test |
+| `fixes.ts`: selection ignores the runs' summaries | "counts an agent limitation as fixable when its runs never read the docs" |
+| `analysis.ts`: failed runs are classified in run order | "classifies one run of each task and model in turn, so a spent budget leaves none out" |
+| `analysis.ts`: results are saved in classification order | the same test |
+| `analysis.ts`: groups by task only, not task and model | the same test |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The docs counter misses a real docs read (a docs host it doesn't know) | An `AGENTS.md` for agents that did read the docs | The finding's runs show the reads; widen what counts as docs (ADR 0036) |
+| The `AGENTS.md` states a fact the evidence doesn't show | A wrong pointer in the fix arm | The rationale must name each fact's source; the experiment shows no lift, or a drop |
+| A small model ignores `AGENTS.md` | No lift | That's a real result: the fix can't reach an agent that doesn't read |
+| A partial analysis skips different runs than before | Findings shift between reruns with the same budget | Raise `--budget`; a complete analysis is unchanged |
+
+### Interview question
+
+**Q: Your tool's fixer says "the agent's fault, no fix". When should you override that?**
+
+**Model answer:** When the evidence shows the fix can be delivered somewhere other than where the rule assumed. The rule said: for `agent_limitation`, the docs had the answer and the agent missed it, so there's nothing to change in the docs. That's true, but a docs patch isn't the only channel. If no run opened the docs at all, the problem is discovery, and an `AGENTS.md` in the workspace reaches the agent before it starts. Three things make the override defensible:
+- **A crisp condition, checked by code.** Every run has a summary, and none read a page, llms.txt or the spec. One read and the override doesn't apply. That's easy to explain in a report.
+- **It's still measured.** The fix goes through the same experiment: baseline against fix arm, with a confidence interval. If small models ignore the file, the report says no lift. It doesn't claim a fix worked.
+- **Honest labelling.** The finding stays `agent_limitation`. A lift from an `AGENTS.md` shows that agents needed a pointer, not that the docs were wrong.
+
+The classification change is the same lesson at a smaller scale. When a budget can run out, the order you spend it in decides what you see. Spread it across groups, so a cutoff loses depth, not whole tasks.
+
+## Fix: a fix may not use the task's own values
+
+**Date:** 2026-12-05 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0045](decisions/0045-fixes-without-task-values.md) (amends 0041)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/fix/edits.ts` | `taskValues(prompt)`: the prompt's identifiers (`NSR:StopPlace:59872`, `59.911`) and file names (`trip.mjs`), not URLs, words or small numbers. `sharedTaskValues(text, prompt)`: those a fix contains, matched whole |
+| `core/src/fix/fixer.ts` | The copy check also refuses a task's values, for every fix kind. Two new prompt rules: no task values, nothing about the sandbox |
+| Tests | 2 new in `edits.test.ts` (real Entur prompts), 1 in `fixer.test.ts`, prompt assertions in another |
+
+### Why it exists
+
+You ran `fix` on the Entur check: 4 `AGENTS.md` fixes for $0.21. Every API fact was right. But three of them carried their tasks' answers. The trip fix was most of `trip.mjs`: the task's two stop ids in a ready `trip` query, with the header and the `fetch` call. `verify` re-runs those same tasks, so its lift would have measured handed-over answers.
+
+Nothing in code stopped it. The only check looked for 8 words in a row from the prompt, and ids inside a query never trip it. Two fixes also told agents that Google and GitHub are blocked, which is true of our sandbox, not of Entur.
+
+### How it works
+
+- **What counts as a task value:** a token from the prompt that has a digit together with `:`, `.` or `_`, or is 5+ digits, or is a lowercase file name with a code or data extension.
+- **What's skipped:** URLs (pointing at the docs is the fix's job), small numbers like `500` or `24-hour`, and words.
+- **Matching:** a fix is refused if it contains one, matched whole, so `…:548` doesn't match `…:5480`. The model gets the values named and one more try.
+- **The docs don't excuse a value.** The first plan was to allow values the docs also have. Decoding the Entur page showed its own example links use `NSR:StopPlace:59872` and `548`. The generator picked the tasks' ids from the docs, so that plan would have let all three fitted fixes through.
+
+On the real fixes: three refused, each for the stop ids. The departures fix passes. It lists the docs' own example fields with a placeholder id, which is what a pointer to the docs should look like.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm build && pnpm test
+```
+
+Expect 813 tests passing and 16 skipped in 90 files.
+
+Then write the Entur fixes again (paid, about $0.20 to $0.30). This replaces the old records:
+
+```bash
+cd /Users/suyashpradhan/Learnings/shakedown && (set -a; . ./.env; set +a; node packages/cli/dist/bin.js fix --check 20261204-182216-developer-entur-org-64a5 --budget 0.5)
+```
+
+Expect no stop ids or file names from the tasks in any fix. Some may need a second try, or be rejected.
+
+Guards broken on purpose (9 of 9 caught):
+
+| Break | Caught by |
+|---|---|
+| `edits.ts`: ids aren't task values | "takes the prompt's ids, coordinates and file names…", "finds a task's values in a fix only whole" |
+| `edits.ts`: any token with a digit is a task value | both tests |
+| `edits.ts`: file names aren't task values | both tests |
+| `edits.ts`: URLs count as task values | "takes the prompt's ids…" |
+| `edits.ts`: trailing punctuation is kept | the same test |
+| `edits.ts`: a value matches inside a longer one | "finds a task's values in a fix only whole" |
+| `fixer.ts`: the fixer doesn't check task values | "refuses a fix that uses the task's own values, in a patch, an AGENTS.md or an error message" |
+| `fixer.ts`: the model isn't told to avoid task values | "writes an AGENTS.md for agents that never read the docs…" |
+| `fixer.ts`: the model isn't told about the sandbox | the same test |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A fix fits its task with a count, format or field list | A lift that won't hold on other tasks | Labelled optimistic already; held-out tasks are the real test |
+| A prompt names an id users truly need | The fixer can't state it and gets rejected | The `problems` name the value; describe it, or point to where the docs list it |
+| The model keeps reaching for the task's ids | More second tries and rejections, higher cost | The repair names the values; watch `attempts` in `fixes.json` |
+| Sandbox remarks slip through (prompt-only rule) | An `AGENTS.md` mentions blocked hosts | Review fixes; add a code check if it recurs |
+
+### Interview question
+
+**Q: You measure a fix by re-running the tasks that exposed the problem. How do you stop the fix from just carrying the answer?**
+
+**Model answer:** Same-task evaluation is a train-test leak waiting to happen, so I treat it as one.
+- **First, a deterministic guard.** The fix may not contain the task's distinctive values: its ids, coordinates and file names. I don't exempt values the docs also contain. Here the task generator had taken its ids from the docs' own examples, so "it's in the docs" would have let every fitted fix through. A placeholder or a different docs example loses nothing for a real user.
+- **Second, honesty about what the guard can't see.** Counts, output formats or a field list fitted to one task can still slip in. So same-task lift is labelled optimistic.
+- **The real fix is held-out evaluation:** fresh tasks the fixer never saw.
+
+The general lesson: when the thing being optimized can see the test, check what it carries over, and check it in code, not just in the prompt.
+
+## Result: the first real lift (Entur, an `AGENTS.md`)
+
+**Date:** 2026-12-05 · recorded in [ADR 0044](decisions/0044-agents-file-for-unread-docs.md#result-2026-12-05). No code changed.
+
+You ran `fix` again after ADR 0045. All 4 fixes were free of task values, but the prompt-only rules held in just one. Two still mentioned the sandbox, and three were fitted to their tasks: a count, the output maths, and a field list taken from the reference solution. We verified only the clean one, the departures fix.
+
+**Result:** 0/10 → 4/10, a lift of +40 points with a 95% interval of [+4, +69], which holds across repeats. gpt-4.1-nano went 0/5 → 3/5 and mistral 0/5 → 1/5, for $0.91.
+
+**What the records say, beyond the pass rate:**
+- **The file didn't send agents to the docs.** 1 of the 10 fix-arm runs fetched a docs page, and 1 of the 10 baseline runs did.
+- **It got the call right.** In the baseline, 1 run got a 200 from the v3 endpoint, without the required header. In the fix arm, 6 runs got a 200, all with `ET-Client-Name`.
+- **So the facts did the work, not the pointer.** That's worth saying plainly in the report.
+- **Two mistral runs looped** until the time limit (163 and 68 repeated commands, with contexts of about 45k tokens). They cost $0.79, 86% of the experiment. Nothing limits the cost of a single run.
+
+**To see it yourself (free):**
+
+```bash
+python3 -c "
+import json
+e = json.load(open('.shakedown/checks/20261204-182216-developer-entur-org-64a5/experiments.json'))
+x = e['experiments'][-1]
+print(x['status'], [(t['taskId'], t['baseline']['passed'], t['fix']['passed']) for t in x['tasks']])
+"
+```
+
+**Interview question.** *Your fix raised the pass rate. How do you know why?*
+
+I check the records, not just the score. The fix was meant to send agents to the docs, but the docs fetches didn't change. What changed was the right request with the right header: in 6 runs against 1. So the lift belongs to the facts in the file, not to the pointer. That changes what I'd tell the product team: put these facts where agents land, not "link your docs harder". The result is also on the task the fixer saw, so it's an upper bound until it's checked on new tasks.
+
+## Fix: each run's step limit and spend limit, enforced while the agent runs
+
+**Date:** 2026-12-05 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0046](decisions/0046-step-and-spend-limits-per-run.md) (completes two items ADR 0024 deferred)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/src/docker.ts` | `runDocker` takes `onStdout`, so output can be read as it arrives |
+| `runner/src/run-environment.ts` | `exec` takes `onStdout` and `signal`. A stop sends SIGTERM to each in-container `timeout`, which passes it to the command's process group and sends SIGKILL after 5 s. Reports `stopped`, never `timedOut` |
+| `runner/src/opencode.ts` | `watchRunLimits`: counts `step_finish` events (model calls) and their cost as they stream, then stops the run as `max_steps` or `aborted`, with the reason in the trajectory and in `stopReason` |
+| `core/src/orchestrator.ts` | Gives the agent the task's `maxSteps` and the run's `maxUsdPerRun`. The verdict's first reason names the limit |
+| Tests | 5 new in `opencode.test.ts`, 2 in `run-environment.test.ts` (real Docker), 1 in `orchestrator.test.ts`, and the old time-limit test fixed |
+
+### Why it exists
+
+The first real experiment cost $0.91, and two looping mistral runs took $0.79 of it. Both limits that should have stopped them were in the config and the task, but neither was enforced. Shakedown read OpenCode's output only after it exited, so it couldn't stop a run partway (ADR 0024 deferred both for that reason).
+
+The cost cap alone wouldn't have helped: `verify` capped a run at $1, and the loops cost $0.45 and $0.34. The task's 60-step limit would have stopped both.
+
+### How it works
+
+**Counting.** OpenCode prints a `step_finish` event, with its cost, at the end of every model call. Output arrives in chunks that can split a line anywhere, so the watcher keeps the unfinished tail and reads only whole lines. It stops once:
+- the cost reaches `maxUsd`, which ends the run as `aborted`; or
+- the count reaches `maxSteps`, which ends it as `max_steps`.
+
+Both become `incomplete` verdicts, like a timeout. A loop is the agent's failure, so the run counts.
+
+**What a step is.** One model call. In the 119 saved runs, no passing run used more than 12 and no failed run more than 36. Only the loops went past 40 (139 and 165). The generator's limits of 40, 60 and 80 are wide margins.
+
+**Stopping.** Killing the `docker exec` client on the host wouldn't stop anything in the container. Every command already runs under `timeout --kill-after=5s` inside it. Sending that `timeout` SIGTERM makes it do what it does when time is up: signal the whole process group, then SIGKILL after 5 seconds. The image has no `pkill`, so the stop script finds `timeout` processes through `/proc/*/comm`.
+
+**The mistake a test caught.** The first version ran `kill -TERM -1` as the sandbox user. The kernel spares PID 1 (`docker-init`), but not its child, the `sleep infinity` that keeps the container alive. The container stopped, and the next command failed with "container is not running".
+
+**A test that never tested anything.** The old time-limit test checked "nothing left running" with `pgrep`. The image doesn't have `pgrep`, so `pgrep … || echo none` always printed `none`. Both tests now count processes from `/proc`.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm build && pnpm test
+```
+
+Expect 821 tests passing and 16 skipped in 90 files.
+
+The two runs that motivated it, free to read:
+
+```bash
+for r in 20261205-112715-entur-oslo-s-next-departures-r1-fix-cd9d 20261205-112859-entur-oslo-s-next-departures-r3-fix-2351; do grep -c '"step_finish"' .shakedown/runs/$r/agent-raw.jsonl; done
+```
+
+Expect 165 and 139 model calls. That task's `maxSteps` is 60.
+
+Guards broken on purpose (13 of 13 caught; the 13th needed a new test):
+
+| Break | Caught by |
+|---|---|
+| `opencode.ts`: model calls aren't counted | 3 watcher tests, "stops an agent at the task's step limit…" |
+| `opencode.ts`: cost isn't added up | "stops at the spend limit…", "stops an agent at the run's spend limit" |
+| `opencode.ts`: a half line is parsed as it comes | "counts model calls across chunks split anywhere…" |
+| `opencode.ts`: the step limit is one call late | that test, and "stops an agent at the task's step limit…" |
+| `opencode.ts`: the watcher never stops the run | both "stops an agent at…" tests |
+| `opencode.ts`: a stopped run is blamed on OpenCode | both "stops an agent at…" tests |
+| `opencode.ts`: the stop isn't recorded in the trajectory | "stops an agent at the task's step limit…" |
+| `run-environment.ts`: the stop signal is ignored | "stops a command early when told…" (real Docker) |
+| `run-environment.ts`: stopping kills the sandbox's keepalive too | the same test |
+| `run-environment.ts`: a stopped command counts as timed out | "kills a stopped command that ignores SIGTERM, and still calls it stopped" (added after this break went uncaught) |
+| `docker.ts`: stdout isn't streamed | "stops a command early when told…" |
+| `orchestrator.ts`: the agent isn't given the step limit | "gives the agent the task's step limit and the run's spend limit…" |
+| `orchestrator.ts`: the verdict doesn't say which limit stopped it | the same test |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A later OpenCode renames `step_finish` | Limits stop firing; only the timeout bounds a run, as before | The adapter's fixtures are from 1.19.6; re-capture on upgrade |
+| A hand-written task sets `maxSteps` too low | Good runs end `max_steps` | Leave a wide margin (passing runs used ≤ 12) |
+| An agent starts a process outside `timeout`'s process group | It survives the stop until the sandbox is removed | Cleanup removes the container at the end of the run anyway |
+| The stop script fails | The run continues until its time limit | Failures are ignored on purpose; the timeout still holds |
+
+### Interview question
+
+**Q: Your harness runs untrusted agents that can loop forever. How do you bound one run's cost, and how do you stop it cleanly inside a container?**
+
+**Model answer:** Use two bounds the task already declares, enforced while the agent runs, not afterwards:
+- **Count the unit that costs money.** Here that's model calls, read from the agent's event stream as it arrives. Stop at the step limit, or when the summed cost passes the run's spend limit.
+- **Ground the numbers in data.** Passing runs used at most 12 calls and the loops used 139+, so limits of 40 to 80 cut loops without touching good runs.
+- **Count it against the agent.** A stopped run is incomplete, like a timeout, because a loop is the agent's own failure.
+
+Stopping cleanly is the subtle part:
+- Killing the `docker exec` client on the host leaves the process running in the container.
+- `kill -1` inside it also killed the container's keepalive, and with it the container.
+- What works is signalling the in-container `timeout` wrapper. It already forwards the signal to the whole process group and escalates to SIGKILL.
+
+Check your tests' assumptions too. A "nothing left running" check built on a `pgrep` the image doesn't have passed every time, whatever was left running.
+
+## Feature: the Shakedown Score
+
+**Date:** 2026-12-05 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0047](decisions/0047-shakedown-score.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/analyze/score.ts` | `shakedownScore(summaries, classifications)`: the score, what it left out, and per-task and per-model values. `guessedFirst(summary)`: did a passing run make a wrong request first? |
+| `schemas/src/analysis.ts` | `ShakedownScoreSchema`, and an optional `score` on `CheckAnalysisSchema` so earlier analyses still parse |
+| `core/src/analyze/analysis.ts` | `analyzeCheck` saves the score in `analysis.json` |
+| `cli/src/commands/analyze.ts` | `scoreLines`: the score first, then what was left out, unclassified failures and each model's score. Used by `analyze` and by `check`'s summary |
+| Tests | 8 in `score.test.ts`, 2 in `schemas/src/analysis.test.ts`, 2 in the CLI's `analyze.test.ts`, and the `analyzeCheck` test now checks the saved score |
+
+### Why it exists
+
+The spec's headline number: 0 to 100, from pass rates and efficiency, explainable in one sentence. Until now `check` showed a plain pass rate per run, which:
+- weighs a task by how many of its runs survived;
+- says nothing about how hard the agent had to fight the docs;
+- counts failures that were the test's fault, not the docs'.
+
+### How it works
+
+**The sentence:** the average, across tasks, of how often agents passed, with a pass that needed wrong requests to the product first counting three quarters.
+
+**Step by step:**
+1. Drop runs with an infrastructure error, and failed runs classified `task_defect` or `environment`. Count how many of each.
+2. Give every remaining run a credit: 1 for a pass, 0.75 for a pass that guessed first, 0 otherwise.
+3. Average the credits per task, then average the tasks. Multiply by 100 and round.
+
+**What "guessed first" means.** If the task has an `httpRequestMade` check, it's any failed request before the first one the check accepts (`failedBeforeFirstHit`, ADR 0037). Otherwise it's any failed request the sandbox didn't block. A blocked request (say, to Google) is Shakedown's network rule, not the product saying no.
+
+**Why per task.** In the real esimadvice check, one task had 3 runs and others had more. Averaging over runs would let whichever task ran most drive the number. A docs team reads tasks.
+
+**Why leave blamed runs out, and say so.** All four esimadvice failures were the `strict_process_check` rule: the work was right, and only the "no HTTP errors" check failed. Counting them scores that docs site 67. Leaving them out scores it 100, and the next line says "Left out: 4 blamed on the task". The number is about the docs, and nothing is hidden.
+
+**Real values, from the five saved checks:**
+
+| Check | Plain pass rate | Score |
+|---|---|---|
+| esimadvice | 67 | 100 (4 left out) |
+| EyeWall, 3 tasks | 100 | 97 (1 of 9 passes guessed) |
+| EyeWall, 8 tasks | 96 | 94 |
+| Entur, Haiku | 100 | 100 |
+
+These are the values after the branch review's fix (below). The first version counted blocked requests as guesses and gave 89, 89 and 97.
+| Entur, small models | 0 | 0 (22 failures unclassified) |
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect 833 tests passing and 16 skipped in 92 files.
+
+The score of a saved check, free, without rewriting its `analysis.json`:
+
+```bash
+node -e 'const {shakedownScore}=require("./packages/core/dist/index.js");const a=require("./.shakedown/checks/20261204-124207-esimadvice-com-54c1/analysis.json");console.log(shakedownScore(a.summaries,a.classifications))'
+```
+
+Expect `value: 100`, `counted: 8` and `leftOut.taskDefect: 4`.
+
+Guards broken on purpose (13 of 13 caught; one needed a new test):
+
+| Break | Caught by |
+|---|---|
+| `score.ts`: a guessed pass counts in full | "counts a pass that needed wrong requests first as three quarters" |
+| `score.ts`: blocked requests count as guesses | "otherwise uses failed requests that the sandbox didn't block" |
+| `score.ts`: the request check is ignored | "uses failed requests before the first accepted one…", and the ¾ test |
+| `score.ts`: every run weighs the same (per run, not per task) | "averages each task's pass rate…", "scores each model on its own runs" |
+| `score.ts`: errors are counted as failures | "leaves out errors and failures blamed on…", "is null when no run can be counted" |
+| `score.ts`: blamed runs are counted | the same two tests |
+| `score.ts`: `environment` isn't left out | "leaves out errors and failures blamed on…" |
+| `score.ts`: skipped classifications count as classified | "counts a failed run nothing classified, and says so" |
+| `score.ts`: no counted runs gives 0, not null | "is null when no run can be counted" |
+| `analysis.ts`: the score isn't saved | "summarizes every run, … and saves analysis.json" |
+| `analyze.ts`: the score isn't printed | "shows the Shakedown Score first, with what it left out and why" |
+| `analyze.ts`: what was left out isn't said | the same test |
+| schema: `score` required | Only the compiler caught it at first. "reads analyses saved before the Shakedown Score existed" now catches it at run time, which is where an old `analysis.json` is read |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The classifier calls a docs failure `task_defect` | The score rises, and the "Left out" line grows | Read the finding; `review` the task before trusting the score |
+| No classifier key, or the budget runs out | Every unclassified failure counts; a yellow line says how many | Run `shakedown analyze` again with a key or a bigger budget |
+| `check --no-analyze` | No score, only the pass rate | `shakedown analyze` adds it |
+| Comparing checks run with different models | Scores differ for reasons that aren't the docs | Compare the per-model line, or run the same models |
+
+### Interview question
+
+**Q: You have to boil "how well do agents do with these docs?" into one number. How do you keep it honest?**
+
+**Model answer:** Make it explainable in one sentence, and make it measure what the docs control:
+- **The unit is the task.** Average pass rate per task, then across tasks, so a task with more runs doesn't count for more.
+- **Efficiency is what the docs control.** Steps and cost mostly track the model. Wrong requests to the product before the right one track the docs, so a pass that needed them counts ¾. It's one named constant, and it was checked against real checks. Count only requests the product answered: an early version also counted blocked searches and tries at the product's website, which mostly measured the agent's habits.
+- **Exclude only what's provably not the docs, and say so.** Infrastructure errors, and failures classified as the test's or the sandbox's fault, are left out. The line under the score says how many. Unclassified failures count against the score, which is the conservative default.
+- **Validate on real data before choosing.** Running the candidates on five saved checks showed the difference between "the docs are bad" and "the test was too strict" (esimadvice: 67 against 100).
+
+## Review: the Phase 3 branch, before the PR
+
+**Date:** 2026-12-05 · **Branch:** `feat/phase-3-findings-fixes`
+**ADRs:** [0042](decisions/0042-experiments.md) (amended), [0047](decisions/0047-shakedown-score.md) (corrected), [0037](decisions/0037-run-summary-and-failure-step.md) (one field added)
+**New dependencies:** none.
+
+### What we checked
+
+About 5,800 lines of non-test code over 29 commits, riskiest first:
+- **The proxy's served pages.** A served page is answered before any key is swapped in, and it's recorded once. Its host is added to the allowlist. Sound.
+- **Experiments.** Arms alternate. Budget shares redistribute what a skipped experiment didn't spend. Lift intervals are Newcombe's. Sound, apart from the first finding below.
+- **Applying edits.** Comparing only neighbouring edits is enough to find any overlap: if two edits overlap, some neighbouring pair does too.
+- **The fixer's checks** and how `check` splits its budget. Sound.
+
+### What we found and fixed
+
+| Finding | Effect | Fix |
+|---|---|---|
+| A fix written again keeps its id (finding id and kind) | `analyze` and `check` showed the earlier version's measured lift under the new text | Experiments record `fixHash`. A lift is shown, and kept, only for the same change |
+| The score counted blocked requests as guesses when a task checks a request | Most "guessed" passes were only searches or tries at the product's website. EyeWall scored 89 instead of 97 | Summaries record `blockedBeforeFirstHit`. Only requests the product answered with an error, or that got no answer, count. The user chose this |
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect 836 tests passing and 16 skipped in 92 files.
+
+Guards broken on purpose (9 of 9 caught; one needed a stronger test):
+
+| Break | Caught by |
+|---|---|
+| Experiments match on id alone | "drops an experiment once its fix is written again…", "shows an experiment under its fix only if it ran that version…" |
+| Records without a hash are dropped | "drops an experiment once its fix is written again…" |
+| The saved file keeps stale records | the same test |
+| Measured records carry no hash | the same test (it first caught this for real: `measured()` builds its record field by field) |
+| The hash ignores the change | the same test |
+| The CLI matches on id alone | "shows an experiment under its fix only if it ran that version…" |
+| Blocked guesses count again | "doesn't count requests the sandbox blocked before the first accepted one" |
+| Blocked requests before the hit aren't counted | "counts blocked and failed requests…" |
+| Every blocked request is counted, not only those before the hit | the same test, after it gained a blocked request after the first right call |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| An analysis saved before `blockedBeforeFirstHit` | Its score counts blocked requests, as before | `shakedown analyze` again; classifications are cached |
+| An experiments record saved before `fixHash` | It still shows under a fix with the same id, even a rewritten one | `shakedown verify` that fix again |
+
+### Interview question
+
+**Q: You reviewed your own branch before merging. What did you look at first, and why?**
+
+**Model answer:** Where a bug would cost most, and where state outlives a command:
+- **The security boundary first.** The proxy now answers some requests itself. Check that nothing there touches a key and nothing is recorded twice.
+- **Identity across files.** Fix records and experiment records live in different files and are joined by id. When an id is derived (finding + kind), ask what happens when the thing behind it changes. Here a rewritten fix inherited an old lift. Joining on the content's hash fixes that.
+- **The headline number against real data.** Re-reading the score's inputs run by run showed most "guesses" were blocked searches. That's a definition bug that tests written from the definition can't find. Only looking at real runs does.

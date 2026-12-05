@@ -15,7 +15,7 @@ import {
   ProxyConfigSchema,
 } from "./proxy.js";
 import { SANDBOX_CA_CERT_PATH, SANDBOX_USER, SANDBOX_WORKDIR } from "./sandbox.js";
-import { createTar, tarEntriesFromDirectory } from "./tar.js";
+import { createTar, type TarEntry, tarEntriesFromDirectory } from "./tar.js";
 
 // Labels on every resource a run creates. `run` finds a run's resources;
 // `host` and `pid` say which Shakedown process owns them, so a sweep can tell
@@ -43,12 +43,57 @@ export interface RunEnvironmentSpec {
   env?: Readonly<Record<string, string>>;
   /** A host folder whose contents become the sandbox's workspace, owned by the agent's user. */
   workspace?: string;
+  /**
+   * Files added at the top of the workspace, replacing a workspace file of the
+   * same name. Experiments put a fix's `AGENTS.md` here (ADR 0042).
+   */
+  files?: readonly WorkspaceFile[];
   limits?: Partial<ResourceLimits>;
   /** How long the proxy may take to become ready. Default: 30 seconds. */
   readyTimeoutMs?: number;
   /** Extra labels on every resource, e.g. to find a test's resources. */
   labels?: Readonly<Record<string, string>>;
   docker?: DockerCliOptions;
+}
+
+/** A file for the top of the workspace: a plain name like `AGENTS.md`, no folders. */
+export interface WorkspaceFile {
+  name: string;
+  content: string;
+}
+
+/**
+ * What goes into the sandbox's workspace: the folder's contents, then
+ * `files`, each replacing an entry of the same name. Everything is owned by `owner`.
+ *
+ * @throws ShakedownError `INTERNAL` for a file name with a folder or `..` in it;
+ *   `INVALID_TASK` for a folder with something other than files and folders
+ */
+export function workspaceEntries(
+  dir: string | undefined,
+  files: readonly WorkspaceFile[],
+  owner: { uid: number; gid: number },
+): TarEntry[] {
+  const added = new Set<string>();
+  for (const file of files) {
+    if (!/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(file.name) || file.name.includes("..")) {
+      throw new ShakedownError("INTERNAL", `not a plain file name for the workspace: ${file.name}`);
+    }
+    added.add(file.name);
+  }
+  const fromDir = dir === undefined ? [] : tarEntriesFromDirectory(dir, owner);
+  return [
+    ...fromDir.filter((entry) => !added.has(entry.path)),
+    ...files.map(
+      (file): TarEntry => ({
+        path: file.name,
+        type: "file",
+        mode: 0o644,
+        content: file.content,
+        ...owner,
+      }),
+    ),
+  ];
 }
 
 export interface ExecOptions {
@@ -59,6 +104,13 @@ export interface ExecOptions {
   cwd?: string;
   /** Written to the command's stdin. Without it, stdin is empty. */
   input?: string;
+  /** Called with stdout as it arrives. */
+  onStdout?: (chunk: string) => void;
+  /**
+   * Stops the command early, as its time limit would: SIGTERM to the command
+   * and everything it started, then SIGKILL 5 seconds later.
+   */
+  signal?: AbortSignal;
 }
 
 export interface ExecResult {
@@ -66,6 +118,8 @@ export interface ExecResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** `signal` stopped it. */
+  stopped?: boolean;
 }
 
 /** Environments not yet closed, so a signal handler can remove them. */
@@ -128,10 +182,7 @@ export class RunEnvironment {
     const env = spec.env ?? {};
     refuseRealKeys(env, proxyConfig);
     const limits = { ...DEFAULT_LIMITS, ...spec.limits };
-    const workspace =
-      spec.workspace === undefined
-        ? undefined
-        : tarEntriesFromDirectory(spec.workspace, SANDBOX_USER);
+    const workspace = workspaceEntries(spec.workspace, spec.files ?? [], SANDBOX_USER);
     const docker = spec.docker ?? {};
 
     const [proxyImage, sandboxImage] = await Promise.all([
@@ -158,7 +209,7 @@ export class RunEnvironment {
     proxyConfig: ProxyConfig,
     env: Readonly<Record<string, string>>,
     limits: ResourceLimits,
-    workspace: ReturnType<typeof tarEntriesFromDirectory> | undefined,
+    workspace: readonly TarEntry[],
     spec: RunEnvironmentSpec,
   ): Promise<void> {
     const { proxy, sandbox, internal, egress } = this.names;
@@ -241,7 +292,7 @@ export class RunEnvironment {
         },
       ]),
     });
-    if (workspace !== undefined && workspace.length > 0) {
+    if (workspace.length > 0) {
       // --archive keeps the owner from the archive (the agent's user); without it, root.
       await this.#must(["cp", "--archive", "-", `${sandbox}:${SANDBOX_WORKDIR}`], {
         input: createTar(workspace),
@@ -285,7 +336,51 @@ export class RunEnvironment {
   async exec(command: readonly string[], options: ExecOptions): Promise<ExecResult> {
     const seconds = Math.max(1, Math.ceil(options.timeoutMs / 1000));
     const started = Date.now();
-    const result = await this.#run(
+    let stopped = false;
+    const stop = () => {
+      stopped = true;
+      void this.#stopCommands();
+    };
+    options.signal?.addEventListener("abort", stop, { once: true });
+    if (options.signal?.aborted) stop();
+    let result: DockerResult;
+    try {
+      result = await this.#exec(command, options, seconds);
+    } finally {
+      options.signal?.removeEventListener("abort", stop);
+    }
+    if (result.exitCode !== 0 && /^Error response from daemon:/m.test(result.stderr)) {
+      throw new ShakedownError(
+        "SANDBOX_FAILED",
+        `the sandbox is gone: ${firstLine(result.stderr)}`,
+      );
+    }
+    // 124: timeout stopped it. 137: it ignored SIGTERM and was killed.
+    const timedOut =
+      !stopped &&
+      (result.exitCode === 124 ||
+        (result.exitCode === 137 && Date.now() - started >= seconds * 1000));
+    return { ...result, timedOut, ...(stopped ? { stopped } : {}) };
+  }
+
+  /**
+   * Sends SIGTERM to the `timeout` wrapping each running command. It passes
+   * the signal to the command's whole process group and sends SIGKILL after
+   * `--kill-after`, just as when its time is up. The container's own
+   * processes (docker-init and its `sleep infinity`) aren't touched, so the
+   * sandbox stays up for checks. The image has no pkill, hence /proc.
+   * Failures are ignored: the command's time limit still applies.
+   */
+  async #stopCommands(): Promise<void> {
+    const script =
+      'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = timeout ] && kill -TERM "$(basename "$p")" 2>/dev/null; done; true';
+    await this.#run(["exec", this.names.sandbox, "sh", "-c", script], {
+      timeoutMs: 15_000,
+    }).catch(() => {});
+  }
+
+  #exec(command: readonly string[], options: ExecOptions, seconds: number): Promise<DockerResult> {
+    return this.#run(
       [
         "exec",
         ...(options.input === undefined ? [] : ["--interactive"]),
@@ -307,19 +402,9 @@ export class RunEnvironment {
         // A backstop in case the engine itself hangs.
         timeoutMs: seconds * 1000 + 15_000,
         ...(options.input === undefined ? {} : { input: Buffer.from(options.input, "utf8") }),
+        ...(options.onStdout === undefined ? {} : { onStdout: options.onStdout }),
       },
     );
-    if (result.exitCode !== 0 && /^Error response from daemon:/m.test(result.stderr)) {
-      throw new ShakedownError(
-        "SANDBOX_FAILED",
-        `the sandbox is gone: ${firstLine(result.stderr)}`,
-      );
-    }
-    // 124: timeout stopped it. 137: it ignored SIGTERM and was killed.
-    const timedOut =
-      result.exitCode === 124 ||
-      (result.exitCode === 137 && Date.now() - started >= seconds * 1000);
-    return { ...result, timedOut };
   }
 
   /** Copies the proxy's recording (`http.jsonl`) to a host path. It holds no real keys. */

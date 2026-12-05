@@ -84,3 +84,7 @@ The judge runs after the sandbox is removed: it needs the run's record, not its 
 ## Changes after the Phase 2 review
 
 A file error while caching the judge's answer (a full disk, a cache folder that can't be written) used to count as "any other error". The judge runs after the sandbox is gone and before `verdict.json` is written, so that throw lost the run's verdict, and the pool then stopped every other run. It was an environment problem, not a bug. Now `createJudge` turns an operating-system error (a Node error with a code such as `ENOSPC`) into `skipped`, with `the judge failed: …`. The call is still counted against the judge's limit. Bugs and the secret guard (`INTERNAL`, when an answer holds a key's value) still throw.
+
+## Changes in Phase 3: defusing the fence
+
+Fencing alone didn't hold. If the agent printed `</run>`, the prompt appeared to close the fence early, so the text after it looked like it came from Shakedown. The test only checked that the real closing tag came last, which was still true with the injected tag in place. The judge now passes its task prompt and run text through `fenceSafe` (`core/src/fence.ts`), which turns the prompts' own tag names into `&lt;run` and similar inside untrusted text. The test now checks that exactly one `</run>` exists. The classifier uses the same helper ([ADR 0038](0038-failure-classifier.md)).

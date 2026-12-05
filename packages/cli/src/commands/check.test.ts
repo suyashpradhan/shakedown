@@ -2,6 +2,7 @@ import { join } from "node:path";
 import {
   type CheckSession,
   type LoadedConfig,
+  liftBetween,
   type RunCheckSessionOptions,
   SCHEMA_VERSION,
   Secret,
@@ -243,7 +244,11 @@ describe("shakedown check", () => {
       models: [HAIKU],
       repeats: 3,
       judge: false,
+      analyze: true,
+      fix: true,
       generatorModel: "anthropic/claude-sonnet-5.5",
+      classifierModel: "anthropic/claude-sonnet-5.5",
+      fixerModel: "anthropic/claude-sonnet-5.5",
       count: 6,
       maxPages: 50,
       concurrency: 2,
@@ -327,6 +332,209 @@ describe("shakedown check", () => {
     expect(await check(noKey)).toBe(ExitCode.EnvironmentError);
     expect(noKey.order).toEqual([]);
     expect(noKey.err()).toContain("not set: OPENROUTER_API_KEY");
+  });
+
+  it("analyses by default, prints the top findings, and can be told not to", async () => {
+    const withFindings = harness({}, false, {
+      runCheckSession: async (options) => {
+        options.onEvent?.({ type: "analyzing", analysisUsd: 0.44 });
+        return {
+          check: session(),
+          dir: DIR,
+          analysis: {
+            path: join(DIR, "analysis.json"),
+            analysis: {
+              schemaVersion: SCHEMA_VERSION,
+              checkId: session().checkId,
+              analyzedAt: "2026-12-04T13:00:00.000Z",
+              classifierModel: "anthropic/claude-sonnet-5.5",
+              docsShown: true,
+              costUsd: 0,
+              summaries: [],
+              classifications: [],
+              findings: [],
+              unreadable: [],
+            },
+          },
+        };
+      },
+    });
+    await check(withFindings, "--classifier-model", "m/classifier");
+    expect(withFindings.err()).toContain("Analyzing failures · classifier up to $0.44");
+    expect(withFindings.out()).toContain("No run failed.");
+    expect(withFindings.out()).toContain("analysis.json");
+
+    const off = harness();
+    await check(off, "--no-analyze");
+    expect(off.calls.session[0]?.analyze).toBe(false);
+    expect(off.out()).not.toContain("analysis.json");
+  });
+
+  it("proposes fixes for the top findings, shows each under its finding, and can be told not to", async () => {
+    const gap = {
+      id: "docs-gap-3f2a1c9e",
+      category: "docs_gap" as const,
+      target: { kind: "docs_page" as const, url: "https://open-meteo.com/en/docs" },
+      title: "The docs never name the marine API.",
+      rootCauses: [{ text: "The docs never name the marine API.", runIds: ["r1"] }],
+      runs: [
+        {
+          runId: "r1",
+          taskId: "marine",
+          confidence: "high" as const,
+          source: "model" as const,
+          rootCause: "The docs never name the marine API.",
+          evidence: [],
+        },
+      ],
+      tasks: [{ taskId: "marine", failedRuns: 1, totalRuns: 3 }],
+      confidence: { high: 1, medium: 0, low: 0 },
+      costUsd: 0.01,
+    };
+    const seen: Array<{ fix: boolean; fixerModel?: string }> = [];
+    const fixed = harness({}, false, {
+      runCheckSession: async (options) => {
+        seen.push({
+          fix: options.fix,
+          ...(options.fixerModel === undefined ? {} : { fixerModel: options.fixerModel }),
+        });
+        options.onEvent?.({ type: "fixing", fixUsd: 0.44 });
+        options.onEvent?.({
+          type: "fix",
+          event: { type: "fixing", findings: 1, fixable: 1 },
+        });
+        return {
+          check: session(),
+          dir: DIR,
+          analysis: {
+            path: join(DIR, "analysis.json"),
+            analysis: {
+              schemaVersion: SCHEMA_VERSION,
+              checkId: session().checkId,
+              analyzedAt: "2026-12-04T13:00:00.000Z",
+              classifierModel: "anthropic/claude-sonnet-5.5",
+              docsShown: true,
+              costUsd: 0.01,
+              summaries: [],
+              classifications: [],
+              findings: [gap],
+              unreadable: [],
+            },
+          },
+          fixes: {
+            path: join(DIR, "fixes.json"),
+            fixes: {
+              schemaVersion: SCHEMA_VERSION,
+              checkId: session().checkId,
+              updatedAt: "2026-12-04T14:00:00.000Z",
+              fixes: [],
+            },
+            records: [
+              {
+                status: "proposed",
+                id: "docs-gap-3f2a1c9e-patch",
+                findingId: gap.id,
+                change: {
+                  kind: "docs_patch",
+                  pageUrl: "https://open-meteo.com/en/docs",
+                  pageHash: "c".repeat(64),
+                  edits: [{ op: "insert_after", quote: "x", text: "y" }],
+                  diff: "@@ -1 +1 @@\n-x\n+xy\n",
+                },
+                verifiable: true,
+                summary: "Link the marine API from the docs root",
+                rationale: "…",
+                evidence: ["R1.S2"],
+                unknownCitations: [],
+                model: "m/fixer",
+                costUsd: 0.03,
+                cached: false,
+                attempts: 1,
+              },
+            ],
+          },
+        };
+      },
+    });
+    await check(fixed, "--fixer-model", "m/fixer");
+    expect(seen).toEqual([{ fix: true, fixerModel: "m/fixer" }]);
+    expect(fixed.err()).toContain("Writing fixes for the top findings · fixer up to $0.44");
+    expect(fixed.err()).toContain("  1 finding, 1 with a fix to write");
+    expect(fixed.out()).toContain(
+      "     Fix (docs patch): Link the marine API from the docs root · docs-gap-3f2a1c9e-patch",
+    );
+    expect(fixed.out()).toContain("1 fix proposed, not verified.");
+    expect(fixed.out()).toContain("measure them with shakedown verify");
+    expect(fixed.out()).toContain(`Fixes: ${join(".shakedown", "checks")}`);
+
+    const off = harness();
+    await check(off, "--no-fix");
+    expect(off.calls.session[0]?.fix).toBe(false);
+    expect(off.out()).not.toContain("Fixes:");
+
+    // With experiments: each fix's lift under it, and how many held up.
+    const tally = (passed: number) => ({ passed, counted: 5, errors: 0, reached: 5, runIds: [] });
+    const verifyFlags: boolean[] = [];
+    const verified = harness({}, false, {
+      runCheckSession: async (options) => {
+        verifyFlags.push(options.verify);
+        const outcome = await fixed.deps.runCheckSession(options);
+        options.onEvent?.({ type: "verifying", verifyUsd: 1.1 });
+        const base = session();
+        return {
+          ...outcome,
+          check: { ...base, costUsd: { ...base.costUsd, verify: 0.055 } },
+          experiments: {
+            path: join(DIR, "experiments.json"),
+            costUsd: 0.055,
+            experiments: {
+              schemaVersion: SCHEMA_VERSION,
+              checkId: base.checkId,
+              updatedAt: "2026-12-04T15:00:00.000Z",
+              experiments: [],
+            },
+            records: [
+              {
+                status: "measured",
+                experimentId: "20261204-140000-docs-gap-3f2a1c9e-patch",
+                fixId: "docs-gap-3f2a1c9e-patch",
+                findingId: gap.id,
+                kind: "docs_patch",
+                models: [HAIKU],
+                repeats: 5,
+                sameTasks: true,
+                tasks: [{ taskId: "marine", baseline: tally(0), fix: tally(5) }],
+                baseline: tally(0),
+                fix: tally(5),
+                lift: liftBetween(tally(0), tally(5)),
+                outcome: "improved",
+                reliable: true,
+                costUsd: 0.055,
+                startedAt: "2026-12-04T14:00:00.000Z",
+                endedAt: "2026-12-04T14:10:00.000Z",
+              },
+            ],
+          },
+        };
+      },
+    });
+    await check(verified);
+    expect(verifyFlags).toEqual([true]);
+    expect(verified.err()).toContain(
+      "Measuring the fixes: their tasks with and without each · agents up to $1.10",
+    );
+    expect(verified.out()).toMatch(
+      /Fix \(docs patch\): Link the marine API from the docs root · docs-gap-3f2a1c9e-patch\n {5}Lift \+100 pts \[\+\d+, \+100\] · 0\/5 → 5\/5 pass · holds across repeats/,
+    );
+    expect(verified.out()).toContain(
+      "1 fix proposed · 1 measured · 1 with a lift that holds across repeats.",
+    );
+    expect(verified.out()).toContain("· experiments $0.0550");
+    expect(verified.out()).toContain(`Experiments: ${join(".shakedown", "checks")}`);
+
+    const noVerify = harness();
+    await check(noVerify, "--no-verify");
+    expect(noVerify.calls.session[0]?.verify).toBe(false);
   });
 
   it("exits 1 below --min-pass-rate", async () => {

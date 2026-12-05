@@ -14,7 +14,9 @@ import {
   SANDBOX_IMAGE,
   SANDBOX_WORKDIR,
   type Sandbox,
+  servedRoute,
   sweepStaleResources,
+  type WorkspaceFile,
 } from "@shakedown-dev/runner";
 import {
   type AgentName,
@@ -27,6 +29,7 @@ import {
 } from "@shakedown-dev/schemas";
 import { decideVerdict, parseHttpRecords, runChecks } from "./checks.js";
 import type { LoadedConfig } from "./config.js";
+import { aboutDuration, HostPauseWatch } from "./host-pause.js";
 import { applyJudge, type JudgeInput, type RunJudge } from "./judge/judge.js";
 import { newRunId, RunStore } from "./run-store.js";
 import { MODEL_PROVIDERS, type ResolvedSecret } from "./secrets.js";
@@ -50,21 +53,51 @@ const BASELINE_GIT_DIR = "/home/node/.shakedown/baseline.git";
 /** The diff kept with a run is cut at this size. */
 const MAX_DIFF_BYTES = 1024 * 1024;
 
+/** A docs page the proxy answers itself, in place of the live one (ADR 0042). */
+export interface ServedPage {
+  url: string;
+  body: string;
+  contentType: string;
+}
+
+/**
+ * One side of an experiment (ADR 0042): what its runs see that the other
+ * side's don't. Recorded in each run's `meta.json`.
+ */
+export interface RunArm {
+  experiment: { id: string; fixId: string; arm: "baseline" | "fix" };
+  /** Pages the proxy serves instead of fetching them, recorded with the arm's name. */
+  serve?: readonly ServedPage[];
+  /** Files added at the top of the workspace. */
+  files?: readonly WorkspaceFile[];
+}
+
 export interface PlannedRun {
   task: Task;
   agent: AgentName;
   model: Model;
   repeatIndex: number;
+  /** Set for an experiment's runs. */
+  arm?: RunArm;
 }
 
-/** Every task × agent × model × repeat, in that order of nesting. */
-export function planRuns(tasks: readonly Task[], config: LoadedConfig["config"]): PlannedRun[] {
+/**
+ * Every task × agent × model × repeat, in that order of nesting. With arms,
+ * each repeat runs once per arm, arms innermost: an experiment's two sides
+ * alternate, so a change over time (the API, the model provider) affects both alike.
+ */
+export function planRuns(
+  tasks: readonly Task[],
+  config: LoadedConfig["config"],
+  arms: readonly RunArm[] = [],
+): PlannedRun[] {
   const plan: PlannedRun[] = [];
   for (const task of tasks) {
     for (const agent of config.agents) {
       for (const model of config.models) {
         for (let repeatIndex = 0; repeatIndex < config.repeats; repeatIndex++) {
-          plan.push({ task, agent, model, repeatIndex });
+          if (arms.length === 0) plan.push({ task, agent, model, repeatIndex });
+          for (const arm of arms) plan.push({ task, agent, model, repeatIndex, arm });
         }
       }
     }
@@ -75,9 +108,19 @@ export function planRuns(tasks: readonly Task[], config: LoadedConfig["config"])
 /** What the orchestrator needs from an agent adapter. `runOpenCode` is one. */
 export type AgentRunner = (
   sandbox: Sandbox,
-  spec: { model: Model; prompt: string; timeoutMs: number; taskId: string },
+  spec: {
+    model: Model;
+    prompt: string;
+    timeoutMs: number;
+    taskId: string;
+    maxSteps?: number;
+    maxUsd?: number;
+  },
 ) => Promise<
-  Pick<OpenCodeRunResult, "agent" | "exitReason" | "steps" | "usage" | "errors" | "rawEvents">
+  Pick<
+    OpenCodeRunResult,
+    "agent" | "exitReason" | "steps" | "usage" | "errors" | "rawEvents" | "stopReason"
+  >
 >;
 
 export interface FinishedRun {
@@ -116,6 +159,10 @@ export interface RunAllOptions {
   /** Extra Docker labels on every resource. */
   labels?: Readonly<Record<string, string>>;
   docker?: DockerCliOptions;
+  /** An experiment's sides: each planned run runs once per arm (ADR 0042). */
+  arms?: readonly RunArm[];
+  /** Notices the computer sleeping (ADR 0043). Default: one started for this call. Tests pass their own. */
+  hostPause?: HostPauseWatch;
 }
 
 export interface RunAllResult {
@@ -142,7 +189,6 @@ export interface RunAllResult {
  *   finish and clean up first.
  */
 export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
-  const { loaded, tasks, onEvent = () => {} } = options;
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > MAX_CONCURRENCY) {
     throw new ShakedownError("INVALID_ARGUMENT", `concurrency must be 1 to ${MAX_CONCURRENCY}`);
@@ -154,8 +200,22 @@ export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
   await ensureImage(PROXY_IMAGE, options.docker);
   await ensureImage(SANDBOX_IMAGE, options.docker);
 
+  const hostPause = options.hostPause ?? new HostPauseWatch().start();
+  try {
+    return await runPlan(options, concurrency, hostPause);
+  } finally {
+    if (options.hostPause === undefined) hostPause.stop();
+  }
+}
+
+async function runPlan(
+  options: RunAllOptions,
+  concurrency: number,
+  hostPause: HostPauseWatch,
+): Promise<RunAllResult> {
+  const { loaded, tasks, onEvent = () => {} } = options;
   const store = new RunStore(loaded.paths.outDir);
-  const plan = planRuns(tasks, loaded.config);
+  const plan = planRuns(tasks, loaded.config, options.arms);
   const runs: FinishedRun[] = [];
   let next = 0;
   let totalCostUsd = 0;
@@ -179,7 +239,14 @@ export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
       if (run === undefined) return;
       let finished: FinishedRun;
       try {
-        finished = await runOne(run, { ...options, store, position, total: plan.length, onEvent });
+        finished = await runOne(run, {
+          ...options,
+          store,
+          position,
+          total: plan.length,
+          onEvent,
+          hostPause,
+        });
       } catch (error) {
         fatal ??= { error };
         return;
@@ -222,7 +289,13 @@ function providerRefusal(run: FinishedRun): string | undefined {
   return run.verdict.reasons.find((r) => /\((401|402|403)\)/.test(r));
 }
 
+/** Why a run the computer slept through is an infrastructure error. */
+export function hostPausedReason(pausedMs: number): string {
+  return `Infrastructure error: the computer slept or paused for ${aboutDuration(pausedMs)} during the run, so the sandbox froze and the agent's connections and time ran out. The run says nothing about the docs.`;
+}
+
 interface RunOneContext extends RunAllOptions {
+  hostPause: HostPauseWatch;
   store: RunStore;
   position: number;
   total: number;
@@ -231,8 +304,8 @@ interface RunOneContext extends RunAllOptions {
 
 /** One run, from an empty sandbox to a saved verdict. Never throws for a run's own failure. */
 async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun> {
-  const { task, model, repeatIndex } = run;
-  const runId = newRunId(task.manifest.id, repeatIndex);
+  const { task, model, repeatIndex, arm } = run;
+  const runId = newRunId(task.manifest.id, repeatIndex, new Date(), arm?.experiment.arm);
   const started = Date.now();
   const startedAt = new Date(started).toISOString();
   const meta: RunMeta = {
@@ -247,6 +320,7 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
     configHash: ctx.loaded.hash,
     shakedownVersion: SHAKEDOWN_VERSION,
     startedAt,
+    ...(arm === undefined ? {} : { experiment: { ...arm.experiment } }),
   };
   const writer = ctx.store.create(
     meta,
@@ -260,23 +334,28 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
   let verdict: Verdict;
   let judgeInput: JudgeInput | undefined;
   try {
-    const { proxy, sandboxEnv } = networkPolicy(task, model, ctx);
+    const { proxy, sandboxEnv } = networkPolicy(task, model, ctx, arm);
     env = await RunEnvironment.start({
       runId,
       proxy,
       env: sandboxEnv,
       ...(task.fixturesDir === undefined ? {} : { workspace: task.fixturesDir }),
+      ...(arm?.files === undefined ? {} : { files: arm.files }),
       ...(ctx.labels === undefined ? {} : { labels: ctx.labels }),
       ...(ctx.docker === undefined ? {} : { docker: ctx.docker }),
     });
     await baseline(env);
 
     const agent = ctx.agent ?? runOpenCode;
+    const agentStarted = ctx.hostPause.now();
     const result = await agent(env, {
       model,
       prompt: task.prompt,
       timeoutMs: task.manifest.timeoutSec * 1000,
       taskId: task.manifest.id,
+      // Enforced while the agent runs (ADR 0046).
+      maxSteps: task.manifest.maxSteps,
+      maxUsd: ctx.loaded.config.budget.maxUsdPerRun,
     });
     exitReason = result.exitReason;
     costUsd = result.usage.costUsd;
@@ -291,7 +370,16 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
     const results = await runChecks(task.manifest.checks, { sandbox: env, http: records });
     const workspaceDiff = await diff(env);
     writer.writeDiff(workspaceDiff);
+    // From the agent's start to its checks' end: a pause in there froze the
+    // sandbox and cut the agent's connections, whatever the checks then saw.
+    const pausedMs = ctx.hostPause.pausedMs(agentStarted);
+    if (pausedMs > 0) exitReason = "infra_error";
     verdict = decideVerdict({ runId, exitReason, checks: task.manifest.checks, results });
+    if (pausedMs > 0) verdict = { ...verdict, reasons: [hostPausedReason(pausedMs)] };
+    // Say which limit stopped it, in place of the generic "stopped" line.
+    if (pausedMs === 0 && result.stopReason !== undefined && verdict.status === "incomplete") {
+      verdict = { ...verdict, reasons: [result.stopReason, ...verdict.reasons.slice(1)] };
+    }
     judgeInput = {
       manifest: task.manifest,
       prompt: task.prompt,
@@ -371,8 +459,9 @@ async function closeEnvironment(
  * - the task's docs site and API hosts (`target`);
  * - the config's `allowHosts` (`other`).
  * Each key's real value is sent only to its own hosts. The sandbox gets placeholders.
+ * An experiment's served pages are answered by the proxy, labelled with the arm.
  */
-function networkPolicy(task: Task, model: Model, ctx: RunOneContext) {
+function networkPolicy(task: Task, model: Model, ctx: RunOneContext, arm?: RunArm) {
   const allow = new Map<string, "llm" | "target" | "other">();
   const add = (host: string, category: "llm" | "target" | "other") => {
     if (!allow.has(host)) allow.set(host, category);
@@ -384,6 +473,17 @@ function networkPolicy(task: Task, model: Model, ctx: RunOneContext) {
   }
   for (const host of task.manifest.hosts) add(host, "target");
   for (const host of ctx.loaded.config.allowHosts) add(host, "other");
+  const serve = (arm?.serve ?? []).map((page) => {
+    const { host, path } = servedRoute(page.url);
+    add(host, "target");
+    return {
+      host,
+      path,
+      contentType: page.contentType,
+      body: page.body,
+      label: arm?.experiment.arm ?? "served",
+    };
+  });
 
   const sandboxEnv: Record<string, string> = {};
   const secrets: ProxyConfigInput["secrets"] = ctx.secrets.map(({ secret, hosts }) => {
@@ -394,6 +494,7 @@ function networkPolicy(task: Task, model: Model, ctx: RunOneContext) {
   const proxy: ProxyConfigInput = {
     allow: [...allow].map(([host, category]) => ({ host, category })),
     secrets,
+    serve,
   };
   return { proxy, sandboxEnv };
 }

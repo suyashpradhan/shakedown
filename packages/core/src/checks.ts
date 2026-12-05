@@ -204,13 +204,7 @@ function httpRequestMade(
   check: Extract<CheckSpec, { type: "httpRequestMade" }>,
 ): Outcome {
   const { sent, blocked } = toHost(http, check.host);
-  const path = check.pathPattern === undefined ? undefined : new RegExp(check.pathPattern);
-  const matching = sent.filter(
-    (r) =>
-      (check.method === undefined || r.request.method === check.method) &&
-      (path === undefined || path.test(pathOf(r))) &&
-      (check.status === undefined || r.response?.status === check.status),
-  );
+  const matching = sent.filter((r) => matchesHttpCheck(r, check));
   const [first] = matching;
   if (first) {
     const more = matching.length > 1 ? ` (and ${matching.length - 1} more)` : "";
@@ -224,6 +218,23 @@ function httpRequestMade(
     status: "fail",
     evidence: `None of ${sent.length} requests to ${check.host} matched: ${listed(sent)}.`,
   };
+}
+
+/**
+ * True when a request the proxy let through satisfies an `httpRequestMade`
+ * check: its host, and the method, path and status when the check gives them.
+ */
+export function matchesHttpCheck(
+  record: HttpExchange,
+  check: Extract<CheckSpec, { type: "httpRequestMade" }>,
+): boolean {
+  return (
+    record.blocked === undefined &&
+    record.request.host.toLowerCase() === check.host &&
+    (check.method === undefined || record.request.method === check.method) &&
+    (check.pathPattern === undefined || new RegExp(check.pathPattern).test(pathOf(record))) &&
+    (check.status === undefined || record.response?.status === check.status)
+  );
 }
 
 function noHttpErrorsFrom(

@@ -8,10 +8,18 @@ import {
   ShakedownConfigSchema,
   ShakedownError,
 } from "@shakedown-dev/schemas";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import type { LoadedConfig } from "./config.js";
+import { HostPauseWatch } from "./host-pause.js";
 import type { JudgeInput, RunJudge } from "./judge/judge.js";
-import { type AgentRunner, planRuns, type RunEvent, runAll } from "./orchestrator.js";
+import {
+  type AgentRunner,
+  hostPausedReason,
+  planRuns,
+  type RunArm,
+  type RunEvent,
+  runAll,
+} from "./orchestrator.js";
 import { RUN_FILES, RunStore } from "./run-store.js";
 import { Secret } from "./secrets.js";
 import { loadTasks } from "./tasks.js";
@@ -141,7 +149,26 @@ describe("planRuns", () => {
       "b m/two 1",
     ]);
   });
+
+  it("runs each repeat once per arm, arms innermost, so an experiment's sides alternate", () => {
+    const { loaded, tasks } = project(["a"], { repeats: 2 });
+    const plan = planRuns(tasks, loaded.config, [arm("baseline"), arm("fix")]);
+    expect(plan.map((r) => `${r.repeatIndex} ${r.arm?.experiment.arm}`)).toEqual([
+      "0 baseline",
+      "0 fix",
+      "1 baseline",
+      "1 fix",
+    ]);
+  });
 });
+
+function arm(side: "baseline" | "fix", page = "", agentsMd?: string): RunArm {
+  return {
+    experiment: { id: "20261204-120000-docs-gap-1", fixId: "docs-gap-1-patch", arm: side },
+    serve: [{ url: "https://docs.example.test/guide/", body: page, contentType: "text/markdown" }],
+    ...(agentsMd === undefined ? {} : { files: [{ name: "AGENTS.md", content: agentsMd }] }),
+  };
+}
 
 describe("runAll", () => {
   it("runs each task in its own sandbox and saves a complete run for each", async () => {
@@ -204,6 +231,54 @@ describe("runAll", () => {
     expect(leftovers()).toBe("");
   }, 300_000);
 
+  it("gives each arm its own version of the page and its own files, and tags its runs", async () => {
+    const { loaded, tasks } = project(["greet"]);
+    const seen = new Map<string, string>();
+    const outcome = await runAll({
+      loaded,
+      tasks,
+      secrets,
+      labels,
+      concurrency: 2,
+      arms: [
+        arm("baseline", "# Guide\nBASELINE PAGE\n"),
+        arm("fix", "# Guide\nFIXED PAGE\n", "Read the guide.\n"),
+      ],
+      agent: async (sandbox, spec) => {
+        // docs.example.test doesn't exist: only the proxy can answer.
+        const done = await sandbox.exec(
+          [
+            "sh",
+            "-c",
+            "curl -s https://docs.example.test/guide; cat AGENTS.md 2>/dev/null || echo NO-AGENTS",
+          ],
+          { timeoutMs: 30_000 },
+        );
+        seen.set(spec.taskId + (done.stdout.includes("FIXED") ? ":fix" : ":baseline"), done.stdout);
+        return goodAgent(sandbox, spec);
+      },
+    });
+
+    expect(outcome.runs.map((r) => r.run.arm?.experiment.arm)).toEqual(["baseline", "fix"]);
+    expect(seen.get("greet:baseline")).toBe("# Guide\nBASELINE PAGE\nNO-AGENTS\n");
+    expect(seen.get("greet:fix")).toBe("# Guide\nFIXED PAGE\nRead the guide.\n");
+    const store = new RunStore(loaded.paths.outDir);
+    for (const run of outcome.runs) {
+      const side = run.run.arm?.experiment.arm;
+      expect(run.runId).toContain(`-r0-${side}-`);
+      expect(store.read(run.runId).meta?.experiment).toEqual({
+        id: "20261204-120000-docs-gap-1",
+        fixId: "docs-gap-1-patch",
+        arm: side,
+      });
+      const served = store.readHttp(run.runId).filter((r) => r.served !== undefined);
+      expect(served.map((r) => [r.request.host, r.served?.label])).toEqual([
+        ["docs.example.test", side],
+      ]);
+    }
+    expect(leftovers()).toBe("");
+  }, 300_000);
+
   it("fails a run whose checks fail, keeping the reason", async () => {
     const { loaded, tasks } = project(["idle"]);
     const outcome = await runAll({ loaded, tasks, secrets, labels, agent: idleAgent });
@@ -213,6 +288,32 @@ describe("runAll", () => {
       /^Failed: hello\.txt says hello\. hello\.txt does not exist\./m,
     );
     expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("gives the agent the task's step limit and the run's spend limit, and says which stopped it", async () => {
+    const { loaded, tasks } = project(["idle"], { budget: { maxUsdPerRun: 0.25 } });
+    const limits: Array<{ maxSteps?: number; maxUsd?: number }> = [];
+    const reason =
+      "Shakedown stopped the run at its step limit: 20 model calls, the task's maxSteps.";
+    const outcome = await runAll({
+      loaded,
+      tasks,
+      secrets,
+      labels,
+      agent: async (_sandbox, spec) => {
+        limits.push({
+          ...(spec.maxSteps === undefined ? {} : { maxSteps: spec.maxSteps }),
+          ...(spec.maxUsd === undefined ? {} : { maxUsd: spec.maxUsd }),
+        });
+        return result({ exitReason: "max_steps", stopReason: reason });
+      },
+    });
+    expect(limits).toEqual([{ maxSteps: 20, maxUsd: 0.25 }]);
+    const [run] = outcome.runs;
+    expect(run?.exitReason).toBe("max_steps");
+    expect(run?.verdict.status).toBe("incomplete");
+    expect(run?.verdict.reasons[0]).toBe(reason);
+    expect(run?.verdict.reasons.join("\n")).toMatch(/^Failed: hello\.txt says hello\./m);
   }, 300_000);
 
   it("stops starting runs once the total budget is spent", async () => {
@@ -310,6 +411,61 @@ describe("runAll", () => {
     // The other worker finished the run it had going, and started no more.
     expect(started).toBeLessThanOrEqual(2);
     expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("calls a run the computer slept through an infrastructure error, whatever its checks saw", async () => {
+    const { loaded, tasks } = project(["slept", "awake"]);
+    // The watch's clock stands still except when the agent moves it: the
+    // first run's agent "closes the lid" for 7 minutes while it works.
+    let clock = Date.parse("2026-12-04T17:43:00Z");
+    const hostPause = new HostPauseWatch({ now: () => clock });
+    const outcome = await runAll({
+      loaded,
+      tasks,
+      secrets,
+      labels,
+      concurrency: 1,
+      hostPause,
+      agent: async (sandbox, spec) => {
+        const done = await goodAgent(sandbox, spec);
+        if (spec.prompt.startsWith("Task slept")) clock += 7 * 60_000;
+        clock += 1_000;
+        return done;
+      },
+    });
+
+    const byTask = (id: string) => outcome.runs.find((r) => r.run.task.manifest.id === id);
+    const slept = byTask("slept");
+    const awake = byTask("awake");
+    expect(slept?.exitReason).toBe("infra_error");
+    expect(slept?.verdict).toMatchObject({
+      status: "error",
+      reasons: [hostPausedReason(7 * 60_000 + 1_000)],
+    });
+    expect(slept?.verdict.reasons[0]).toContain("about 7 minutes");
+    // Its checks passed, and are kept, but they don't decide this run.
+    expect(slept?.verdict.checks.every((c) => c.status === "pass")).toBe(true);
+    const saved = new RunStore(loaded.paths.outDir).read(slept?.runId ?? "");
+    expect(saved.meta.exitReason).toBe("infra_error");
+    // Tasks run in name order, so "awake" ran first: the pause came after it.
+    expect(awake?.verdict.status).toBe("pass");
+    expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("runs a watch of its own for the call, ticking, and stops it after", async () => {
+    // Without ticks, the watch would take the time between two runs for a pause.
+    const start = vi.spyOn(HostPauseWatch.prototype, "start");
+    const stop = vi.spyOn(HostPauseWatch.prototype, "stop");
+    try {
+      const { loaded, tasks } = project(["idle"]);
+      const outcome = await runAll({ loaded, tasks, secrets, labels, agent: idleAgent });
+      expect(outcome.runs[0]?.verdict.status).toBe("fail");
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(stop).toHaveBeenCalledTimes(1);
+    } finally {
+      start.mockRestore();
+      stop.mockRestore();
+    }
   }, 300_000);
 
   it("judges only the runs that pass, and saves the judge's answer in the verdict", async () => {

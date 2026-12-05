@@ -108,16 +108,22 @@ function fakeGeneration(ids: string[], costUsd: number, calls: RunGenerationOpti
   };
 }
 
-type Script = (taskId: string, repeat: number) => { status: VerdictStatus; pages: string[] };
+type Script = (
+  taskId: string,
+  repeat: number,
+  arm?: "baseline" | "fix",
+) => { status: VerdictStatus; pages: string[] };
 
 /** Saves a run folder for every planned run, with the docs requests the script asks for. */
 function fakeRunAll(script: Script, calls: RunAllOptions[] = [], costUsd = 0.01) {
   return async (options: RunAllOptions): Promise<RunAllResult> => {
     calls.push(options);
     const store = new RunStore(options.loaded.paths.outDir);
-    const runs: FinishedRun[] = planRuns(options.tasks, options.loaded.config).map((run) => {
-      const { status, pages } = script(run.task.manifest.id, run.repeatIndex);
-      const runId = newRunId(run.task.manifest.id, run.repeatIndex);
+    const plan = planRuns(options.tasks, options.loaded.config, options.arms);
+    const runs: FinishedRun[] = plan.map((run) => {
+      const arm = run.arm?.experiment.arm;
+      const { status, pages } = script(run.task.manifest.id, run.repeatIndex, arm);
+      const runId = newRunId(run.task.manifest.id, run.repeatIndex, new Date(), arm);
       const writer = store.create({
         schemaVersion: SCHEMA_VERSION,
         runId,
@@ -130,6 +136,7 @@ function fakeRunAll(script: Script, calls: RunAllOptions[] = [], costUsd = 0.01)
         configHash: options.loaded.hash,
         shakedownVersion: "0.0.0",
         startedAt: "2026-12-04T12:10:00.000Z",
+        ...(run.arm === undefined ? {} : { experiment: run.arm.experiment }),
       });
       const http = pages.map(
         (url, i): HttpExchange => ({
@@ -141,6 +148,7 @@ function fakeRunAll(script: Script, calls: RunAllOptions[] = [], costUsd = 0.01)
           response: { status: 200, headers: {} },
         }),
       );
+      writer.writeTrajectory([]);
       writer.writeHttp(http.map((h) => `${JSON.stringify(h)}\n`).join(""));
       const verdict: Verdict = {
         schemaVersion: SCHEMA_VERSION,
@@ -183,9 +191,47 @@ function options(
     models: [{ provider: "openrouter", id: "m/agent" }],
     repeats: 2,
     judge: false,
+    analyze: false,
+    fix: false,
+    verify: false,
     ...extra,
   };
 }
+
+/** A fixer stand-in: an AGENTS.md for any finding, at $0.03. */
+const agentsFixer: RunCheckSessionOptions["createFixer"] = () => async (input) => ({
+  status: "proposed",
+  id: `${input.finding.id}-agents`,
+  findingId: input.finding.id,
+  change: { kind: "agents_file", path: "AGENTS.md", content: "Read the docs.\n" },
+  verifiable: true,
+  summary: "Say where the docs are",
+  rationale: "Stand-in.",
+  evidence: ["R1.S1"],
+  unknownCitations: [],
+  model: "m/fixer",
+  costUsd: 0.03,
+  cached: false,
+  attempts: 1,
+});
+
+/** A classifier stand-in: every failure is a docs gap on the docs root, at $0.02. */
+const gapClassifier: RunCheckSessionOptions["createClassifier"] = () => async (input) => ({
+  status: "classified",
+  runId: input.summary.runId,
+  taskId: input.summary.taskId,
+  category: "docs_gap",
+  confidence: "medium",
+  source: "model",
+  model: "m/classifier",
+  rootCause: "The docs don't say it.",
+  explanation: "Stand-in.",
+  evidence: [],
+  docsPage: "https://open-meteo.test/en/docs",
+  unknownCitations: [],
+  costUsd: 0.02,
+  cached: false,
+});
 
 describe("runCheckSession", () => {
   it("writes tasks into its own folder, runs agents on them, and sums up each task", async () => {
@@ -349,6 +395,259 @@ describe("runCheckSession", () => {
     expect(judges).toEqual([{ model: "anthropic/claude-sonnet-5.5", maxUsd: 1 }]);
   });
 
+  it("analyses the runs at the end with its share, and adds the cost to check.json", async () => {
+    const loaded = project();
+    const classifiers: Array<{ model: string | undefined; maxUsd: number | undefined }> = [];
+    const events: CheckSessionEvent[] = [];
+    const { check, dir, analysis } = await runCheckSession(
+      options(loaded, {
+        analyze: true,
+        classifierModel: "m/classifier",
+        runGeneration: fakeGeneration(["alpha"], 1),
+        runAll: fakeRunAll((_task, repeat) => ({
+          status: repeat === 0 ? "fail" : "pass",
+          pages: [],
+        })),
+        createClassifier: ({ llm, model }) => {
+          classifiers.push({ model, maxUsd: llm?.maxUsd });
+          return async (input) => ({
+            status: "classified",
+            runId: input.summary.runId,
+            taskId: input.summary.taskId,
+            category: "docs_gap",
+            confidence: "medium",
+            source: "model",
+            model: "m/classifier",
+            rootCause: "The docs don't say it.",
+            explanation: "Stand-in.",
+            evidence: [],
+            docsPage: "https://open-meteo.test/en/docs",
+            unknownCitations: [],
+            costUsd: 0.02,
+            cached: false,
+          });
+        },
+        onEvent: (e) => events.push(e),
+      }),
+    );
+    // $4 left after the tasks: a tenth for the classifier, the rest for the agents.
+    expect(classifiers).toEqual([{ model: "m/classifier", maxUsd: 0.4 }]);
+    expect(events).toContainEqual({ type: "analyzing", analysisUsd: 0.4 });
+    expect(analysis?.analysis).toMatchObject({
+      classifierModel: "m/classifier",
+      costUsd: 0.02,
+      summaries: [{ status: "fail" }, { status: "pass" }],
+      findings: [
+        { category: "docs_gap", tasks: [{ taskId: "alpha", failedRuns: 1, totalRuns: 2 }] },
+      ],
+    });
+    expect(analysis?.path).toBe(join(dir, "analysis.json"));
+    expect(check.costUsd).toMatchObject({ agents: 0.02, analysis: 0.02 });
+    expect(check.costUsd.total).toBeCloseTo(1.04);
+    const saved = CheckSessionSchema.parse(
+      JSON.parse(readFileSync(join(dir, "check.json"), "utf8")),
+    );
+    expect(saved.costUsd.analysis).toBe(0.02);
+  });
+
+  it("writes fixes for the top findings with its share, and adds the cost to check.json", async () => {
+    const loaded = project();
+    const fixers: Array<{ model: string | undefined; maxUsd: number }> = [];
+    const events: CheckSessionEvent[] = [];
+    const { check, dir, fixes } = await runCheckSession(
+      options(loaded, {
+        analyze: true,
+        fix: true,
+        fixerModel: "m/fixer",
+        runGeneration: fakeGeneration(["alpha"], 1),
+        runAll: fakeRunAll((_task, repeat) => ({
+          status: repeat === 0 ? "fail" : "pass",
+          pages: [],
+        })),
+        createClassifier: gapClassifier,
+        createFixer: ({ llm, model }) => {
+          fixers.push({ model, maxUsd: llm.maxUsd });
+          return async (input) => ({
+            status: "proposed",
+            id: `${input.finding.id}-agents`,
+            findingId: input.finding.id,
+            change: { kind: "agents_file", path: "AGENTS.md", content: "Read the docs.\n" },
+            verifiable: true,
+            summary: "Say where the docs are",
+            rationale: "Stand-in.",
+            evidence: ["R1.S1"],
+            unknownCitations: [],
+            model: "m/fixer",
+            costUsd: 0.03,
+            cached: false,
+            attempts: 1,
+          });
+        },
+        onEvent: (e) => events.push(e),
+      }),
+    );
+    // $4 left after the tasks: a tenth for the classifier, a tenth for the fixer.
+    expect(fixers).toEqual([{ model: "m/fixer", maxUsd: 0.4 }]);
+    expect(events).toContainEqual({ type: "fixing", fixUsd: 0.4 });
+    expect(fixes?.records).toMatchObject([
+      { status: "proposed", summary: "Say where the docs are" },
+    ]);
+    expect(fixes?.path).toBe(join(dir, "fixes.json"));
+    expect(existsSync(join(dir, "fixes.json"))).toBe(true);
+    expect(check.costUsd).toMatchObject({ agents: 0.02, analysis: 0.02, fixes: 0.03 });
+    expect(check.costUsd.total).toBeCloseTo(1.07);
+    const saved = CheckSessionSchema.parse(
+      JSON.parse(readFileSync(join(dir, "check.json"), "utf8")),
+    );
+    expect(saved.costUsd.fixes).toBe(0.03);
+  });
+
+  it("measures each proposed fix's lift with a quarter, after the fixes, and adds the cost to check.json", async () => {
+    const loaded = project();
+    const calls: RunAllOptions[] = [];
+    const events: CheckSessionEvent[] = [];
+    const { check, dir, experiments } = await runCheckSession(
+      options(loaded, {
+        analyze: true,
+        fix: true,
+        verify: true,
+        verifyRepeats: 2,
+        runGeneration: fakeGeneration(["alpha"], 1),
+        // The check's runs: one fails. The experiment: the fix arm passes, the baseline doesn't.
+        runAll: fakeRunAll(
+          (_task, repeat, arm) => ({
+            status:
+              arm === undefined
+                ? repeat === 0
+                  ? "fail"
+                  : "pass"
+                : arm === "fix"
+                  ? "pass"
+                  : "fail",
+            pages: [],
+          }),
+          calls,
+        ),
+        createClassifier: gapClassifier,
+        createFixer: agentsFixer,
+        onEvent: (e) => events.push(e),
+      }),
+    );
+    // $4 left after the tasks: the agents get $2.20, the experiments a quarter.
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.loaded.config.budget.maxUsdTotal).toBeCloseTo(2.2);
+    expect(calls[0]?.arms).toBeUndefined();
+    expect(calls[1]?.loaded.config.budget.maxUsdTotal).toBe(1);
+    expect(calls[1]?.arms?.map((a) => a.experiment.arm)).toEqual(["baseline", "fix"]);
+    expect(events).toContainEqual({ type: "verifying", verifyUsd: 1 });
+    expect(experiments?.records).toMatchObject([
+      {
+        status: "measured",
+        repeats: 2,
+        baseline: { passed: 0, counted: 2 },
+        fix: { passed: 2, counted: 2 },
+      },
+    ]);
+    expect(existsSync(join(dir, "experiments.json"))).toBe(true);
+    // 4 experiment runs at $0.01.
+    expect(check.costUsd.verify).toBeCloseTo(0.04);
+    expect(check.costUsd.total).toBeCloseTo(1.11);
+    const saved = CheckSessionSchema.parse(
+      JSON.parse(readFileSync(join(dir, "check.json"), "utf8")),
+    );
+    expect(saved.costUsd.verify).toBeCloseTo(0.04);
+  });
+
+  it("runs no experiment when asked not to", async () => {
+    const calls: RunAllOptions[] = [];
+    const { experiments, check, dir } = await runCheckSession(
+      options(project(), {
+        analyze: true,
+        fix: true,
+        verify: false,
+        runGeneration: fakeGeneration(["alpha"], 1),
+        runAll: fakeRunAll(() => ({ status: "fail", pages: [] }), calls),
+        createClassifier: gapClassifier,
+        createFixer: agentsFixer,
+      }),
+    );
+    expect(calls).toHaveLength(1);
+    expect(experiments).toBeUndefined();
+    expect(check.costUsd.verify).toBeUndefined();
+    expect(existsSync(join(dir, "experiments.json"))).toBe(false);
+  });
+
+  it("writes no fixes when nothing was found, or when asked not to", async () => {
+    const created: unknown[] = [];
+    const createFixer: RunCheckSessionOptions["createFixer"] = () => {
+      created.push(1);
+      return async () => {
+        throw new Error("not called");
+      };
+    };
+    const allPass = await runCheckSession(
+      options(project(), {
+        analyze: true,
+        fix: true,
+        runGeneration: fakeGeneration(["alpha"], 1),
+        runAll: fakeRunAll(() => ({ status: "pass", pages: [] })),
+        createClassifier: gapClassifier,
+        createFixer,
+      }),
+    );
+    expect(allPass.fixes).toBeUndefined();
+    const off = await runCheckSession(
+      options(project(), {
+        analyze: true,
+        fix: false,
+        runGeneration: fakeGeneration(["alpha"], 1),
+        runAll: fakeRunAll(() => ({ status: "fail", pages: [] })),
+        createClassifier: gapClassifier,
+        createFixer,
+      }),
+    );
+    expect(off.fixes).toBeUndefined();
+    expect(off.check.costUsd.fixes).toBeUndefined();
+    expect(existsSync(join(off.dir, "fixes.json"))).toBe(false);
+    expect(created).toEqual([]);
+  });
+
+  it("skips analysis when no run happened", async () => {
+    const loaded = project();
+    const llms: unknown[] = [];
+    const { analysis, dir } = await runCheckSession(
+      options(loaded, {
+        analyze: true,
+        budgetUsd: 1,
+        // The tasks spent the whole budget, so no agent ran.
+        runGeneration: fakeGeneration(["alpha"], 1),
+        runAll: fakeRunAll(() => ({ status: "fail", pages: [] })),
+        createClassifier: ({ llm }) => {
+          llms.push(llm);
+          return async () => {
+            throw new Error("not called");
+          };
+        },
+      }),
+    );
+    expect(llms).toEqual([]);
+    expect(analysis).toBeUndefined();
+    expect(existsSync(join(dir, "analysis.json"))).toBe(false);
+  });
+
+  it("doesn't analyse when asked not to", async () => {
+    const loaded = project();
+    const { dir, analysis, check } = await runCheckSession(
+      options(loaded, {
+        runGeneration: fakeGeneration(["alpha"], 1),
+        runAll: fakeRunAll(() => ({ status: "fail", pages: [] })),
+      }),
+    );
+    expect(analysis).toBeUndefined();
+    expect(existsSync(join(dir, "analysis.json"))).toBe(false);
+    expect(check.costUsd.analysis).toBeUndefined();
+  });
+
   it("runs nothing when no task survived", async () => {
     const loaded = project();
     const runCalls: RunAllOptions[] = [];
@@ -415,9 +714,68 @@ describe("runCheckSession", () => {
 
 describe("splitBudget", () => {
   it("gives the agents what's left, less the judge's quarter when it's on", () => {
-    const base = { totalUsd: 5, generationUsd: 1, agentsLimitUsd: 10 };
-    expect(splitBudget({ ...base, judge: false })).toEqual({ agentsUsd: 4, judgeUsd: 0 });
-    expect(splitBudget({ ...base, judge: true })).toEqual({ agentsUsd: 3, judgeUsd: 1 });
+    const base = { totalUsd: 5, generationUsd: 1, agentsLimitUsd: 10, fix: false, verify: false };
+    expect(splitBudget({ ...base, judge: false, analyze: false })).toEqual({
+      agentsUsd: 4,
+      judgeUsd: 0,
+      analysisUsd: 0,
+      fixUsd: 0,
+      verifyUsd: 0,
+    });
+    expect(splitBudget({ ...base, judge: true, analyze: false })).toEqual({
+      agentsUsd: 3,
+      judgeUsd: 1,
+      analysisUsd: 0,
+      fixUsd: 0,
+      verifyUsd: 0,
+    });
+  });
+
+  it("gives the classifier a tenth of what's left when analysis is on", () => {
+    const base = { totalUsd: 5, generationUsd: 1, agentsLimitUsd: 10, fix: false, verify: false };
+    expect(splitBudget({ ...base, judge: false, analyze: true })).toEqual({
+      agentsUsd: 3.6,
+      judgeUsd: 0,
+      analysisUsd: 0.4,
+      fixUsd: 0,
+      verifyUsd: 0,
+    });
+    expect(splitBudget({ ...base, judge: true, analyze: true })).toEqual({
+      agentsUsd: 2.6,
+      judgeUsd: 1,
+      analysisUsd: 0.4,
+      fixUsd: 0,
+      verifyUsd: 0,
+    });
+  });
+
+  it("gives the fixer another tenth when fixes are on, and none without an analysis", () => {
+    const base = {
+      totalUsd: 5,
+      generationUsd: 1,
+      agentsLimitUsd: 10,
+      judge: false,
+      verify: false,
+    };
+    const both = splitBudget({ ...base, analyze: true, fix: true });
+    expect(both).toMatchObject({ judgeUsd: 0, analysisUsd: 0.4, fixUsd: 0.4 });
+    expect(both.agentsUsd).toBeCloseTo(3.2);
+    expect(splitBudget({ ...base, analyze: false, fix: true })).toEqual({
+      agentsUsd: 4,
+      judgeUsd: 0,
+      analysisUsd: 0,
+      fixUsd: 0,
+      verifyUsd: 0,
+    });
+  });
+
+  it("gives the experiments a quarter when verifying is on, and none without fixes", () => {
+    const base = { totalUsd: 5, generationUsd: 1, agentsLimitUsd: 10, judge: false, analyze: true };
+    const all = splitBudget({ ...base, fix: true, verify: true });
+    expect(all).toMatchObject({ analysisUsd: 0.4, fixUsd: 0.4, verifyUsd: 1 });
+    expect(all.agentsUsd).toBeCloseTo(2.2);
+    expect(splitBudget({ ...base, fix: false, verify: true }).verifyUsd).toBe(0);
+    expect(splitBudget({ ...base, fix: true, verify: false }).verifyUsd).toBe(0);
   });
 
   it("keeps the config's limits, and never goes below nothing", () => {
@@ -426,13 +784,24 @@ describe("splitBudget", () => {
         totalUsd: 5,
         generationUsd: 1,
         judge: true,
+        analyze: false,
+        fix: false,
+        verify: true,
         agentsLimitUsd: 2,
         judgeLimitUsd: 0.2,
       }),
-    ).toEqual({ agentsUsd: 2, judgeUsd: 0.2 });
+    ).toEqual({ agentsUsd: 2, judgeUsd: 0.2, analysisUsd: 0, fixUsd: 0, verifyUsd: 0 });
     expect(
-      splitBudget({ totalUsd: 1, generationUsd: 1.5, judge: true, agentsLimitUsd: 10 }),
-    ).toEqual({ agentsUsd: 0, judgeUsd: 0 });
+      splitBudget({
+        totalUsd: 1,
+        generationUsd: 1.5,
+        judge: true,
+        analyze: true,
+        fix: true,
+        verify: true,
+        agentsLimitUsd: 10,
+      }),
+    ).toEqual({ agentsUsd: 0, judgeUsd: 0, analysisUsd: 0, fixUsd: 0, verifyUsd: 0 });
   });
 });
 

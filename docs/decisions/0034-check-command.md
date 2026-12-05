@@ -70,3 +70,7 @@ The agents' share is enforced the way `run` enforces any budget: between runs, s
 
 - `runCheckSession` checks the start URL first. `https://exa mple.com` passed the CLI's `https?://` test and then crashed in `new URL()`, exiting 70 ("a bug") for a typo. It now exits 2 with `not an http(s) URL`.
 - The check's folder is created only when `check.json` (or a task) is written, so a check whose docs can't be read leaves no empty `.shakedown/checks/<checkId>/` behind.
+
+## Changes after ADR 0036
+
+- A docs page read must be a GET, and under the docs root it must be served as a page (HTML, markdown, plain text, or no content type). When the docs sit at the root of the API's own host, API answers no longer count. An OpenAPI document anywhere on the docs host counts, like `llms.txt`.
