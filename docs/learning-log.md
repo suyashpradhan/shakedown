@@ -4161,3 +4161,113 @@ Guards broken on purpose (9 of 9 caught; one needed a stronger test):
 - **The security boundary first.** The proxy now answers some requests itself. Check that nothing there touches a key and nothing is recorded twice.
 - **Identity across files.** Fix records and experiment records live in different files and are joined by id. When an id is derived (finding + kind), ask what happens when the thing behind it changes. Here a rewritten fix inherited an old lift. Joining on the content's hash fixes that.
 - **The headline number against real data.** Re-reading the score's inputs run by run showed most "guesses" were blocked searches. That's a definition bug that tests written from the definition can't find. Only looking at real runs does.
+
+## Feature: `--json`, check's final summary, and a next step on every error
+
+**Date:** 2026-12-05 · **Branch:** `feat/phase-4`
+**ADR:** [0048](decisions/0048-json-output-and-final-summary.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `cli/src/json.ts` | `wantsJson(argv)`, `printJson`, and `jsonError`: a `ShakedownError` keeps its code, commander's errors become `USAGE`, anything else `INTERNAL` |
+| `cli/src/context.ts` | With `--json`, the human `stdout` is a no-op and the real one is kept as `jsonOut`; `startedAt` for `durationMs` |
+| `cli/src/program.ts` | Help still goes to the real stdout; any error is printed as JSON (unless it was `--help`) |
+| `cli/src/commands/*.ts` | `--json` on `doctor`, `run`, `generate`, `check`, `analyze`, `fix`, `verify` and `calibrate` |
+| `cli/src/commands/check.ts` | `formatCheckSummary` in the new order, with the time taken (`duration`) and a one-line `fixesLine` |
+| `core/src/json-file.ts` | `readJsonFile`, one copy instead of six, with a hint for a damaged record |
+| `core/src/error-hints.test.ts` | Reads every package's source and fails on a user-facing error with no next step |
+| Elsewhere | Hints on about 20 errors: config not found, bad run id, sandbox failures, a run with no verdict, a bad URL, and more |
+| Tests | 5 in `json.test.ts`, 1 in `json-file.test.ts`, 2 in `error-hints.test.ts`, 5 more in `check.test.ts`, 1 in `run.test.ts` |
+
+### Why it exists
+
+Phase 4's goal is that a stranger can run `check` and understand the result without help. Before this step:
+- **The score was buried.** `check`'s summary printed cost and paths, then the score in the middle of the analysis.
+- **Scripts had nothing to read** but human text.
+- **Errors often stopped at what went wrong.** "x is not valid JSON" doesn't say what to do.
+
+### How it works
+
+**`--json`, in one line:** the command runs as usual, but its human output goes nowhere, and at the end it prints what it saved.
+
+1. `program.ts` checks argv for `--json` (before `--`) and builds the context. In JSON mode, `ctx.io.stdout` is `() => {}` and `ctx.jsonOut` is the real stdout. Colour is off.
+2. Each command does its work and prints its human lines, which vanish.
+3. At the end it calls `printJson(ctx, "check", {path, check, analysis, …})`. That adds `schemaVersion`, `ok: true` and `durationMs`, and writes the document to `jsonOut`.
+4. If anything throws, the catch in `program.ts` maps the error to `{ok: false, error}` and prints that instead. The exit code is computed the same way as without `--json`.
+
+**Why a no-op stdout, not `if (!json)` in every command.** Twelve commands print text. An `if` in each one is twelve places to forget. With the no-op, a command can't break the JSON: there's nowhere for stray text to go.
+
+**Why the saved records.** They're already versioned and documented in `report-format.md`. A separate script-friendly shape would be a second schema to keep in step.
+
+**The summary order.** Score, tasks, findings with fix and lift, then cost and time, then every path. `formatAnalysis` gained `score: false` and `record: false` so the analysis block doesn't repeat what's already above or below it.
+
+**The hint test.** It finds every `new ShakedownError("CODE", …)` by text, follows the parentheses to the end of the call, and checks the argument text for `hint` or `must`. Internal errors are bugs, so they're skipped. Two exceptions are listed, each with a reason.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect 849 tests passing and 16 skipped in 95 files.
+
+Free, no key needed:
+
+```bash
+node packages/cli/dist/bin.js doctor --json
+```
+
+Expect one JSON document with `"command": "doctor"` and a `checks` list.
+
+```bash
+node packages/cli/dist/bin.js check ftp://x --json; echo "exit $?"
+```
+
+Expect `"ok": false`, `"code": "INVALID_ARGUMENT"`, a `hint`, and `exit 2`.
+
+```bash
+node packages/cli/dist/bin.js check --json --help | head -3
+```
+
+Expect the usual help text, not JSON.
+
+Guards broken on purpose (14 of 14 caught):
+
+| Break | Caught by |
+|---|---|
+| `context.ts`: human text still goes to stdout with `--json` | "with --json prints only the saved records on stdout…" (check) and "…and nothing else on stdout" (run) |
+| `json.ts`: `--json` after `--` is honoured | "is read from the command line before parsing, but not after --" |
+| `program.ts`: errors aren't printed as JSON | "turns a usage error into JSON on stdout…", "with --json prints a failure as JSON too" |
+| `program.ts`: `--help` is followed by a JSON error | "still prints help when it's asked for, with no JSON error after it" |
+| `program.ts`: help is muted with `--json` | the same test |
+| `json.ts`: the hint is dropped from JSON errors | "names every kind of error", "with --json prints a failure as JSON too" |
+| `check.ts`: the wrong `command` name | "with --json prints only the saved records on stdout…" |
+| `run.ts`: no `--json` option | "is offered by every command that isn't interactive", and two more |
+| `check.ts`: the score isn't at the top | "puts the score first and the paths last, with the findings and how long it took between" |
+| `check.ts`: the analysis repeats its score | the same test |
+| `check.ts`: the time taken isn't shown | the same test |
+| `check.ts`: the Fixes path is dropped | the same test, and "proposes fixes for the top findings…" |
+| `json-file.ts`: a damaged record has no hint | "reads JSON, and says what to do when a record is damaged", and the source scan |
+| `generate.ts`: an error loses its hint | "each say what to do next: a hint, or a message that says what's allowed" (the source scan) |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A command writes to `process.stdout` directly, not `ctx.io.stdout` | `--json` output isn't valid JSON | Write through the context; the `--json` tests parse stdout |
+| A record schema changes | `--json` output changes with it | Expected: both carry `schemaVersion`; note it in the changelog |
+| An error builds its hint in a helper the scan can't see | The hint test fails though the user sees a hint | Add an exception, with the reason, to `NO_HINT_NEEDED` |
+| A new interactive command | It has no `--json` | Fine: `review` and `label` don't either. Document it in cli.md |
+
+### Interview question
+
+**Q: You're adding `--json` to a CLI with a dozen commands that all print text. How do you make sure no command ever corrupts the JSON?**
+
+**Model answer:** Make it impossible rather than checked:
+- **Take the pen away.** In JSON mode, the context's stdout is a function that does nothing. The real stdout is reachable only through `printJson`. A command that prints a progress line can't break the document, because the line goes nowhere. An `if (!json)` in each command would be a dozen places to forget.
+- **One exit path for errors.** The top-level catch prints `{ok: false, error}` with the same code and exit status. A script handles one format and can still branch on the exit code.
+- **Decide early.** Read `--json` from argv before parsing, so even a parse error is JSON. Stop at `--`, so an argument meant for something else isn't taken as the flag.
+- **Test by parsing.** Each `--json` test does `JSON.parse(stdout)`. Any stray byte fails it.

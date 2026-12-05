@@ -10,6 +10,7 @@ Every command, flag and exit code. A command appears under **Available** only on
 |---|---|
 | `-h, --help` | Show help and exit 0 |
 | `-v, --version` | Print the Shakedown version and exit 0 |
+| `--json` | On every command except `review` and `label` (which ask questions): print the result as one JSON document on stdout. See [JSON output](#json-output) |
 
 Running `shakedown` with no arguments prints help and exits 0.
 
@@ -250,29 +251,34 @@ Running agents: 3 tasks, 9 runs · agents up to $4.39
 …
 
 Checked https://open-meteo.com/en/docs · 3 of 3 tasks written · anthropic/claude-haiku-5.5 · 3 repeats
+Shakedown Score 56/100 · 9 runs counted, 5 passed
   ✓ current-temperature-berlin  3/3 pass · 1.3 docs pages a run
   ~ air-quality-pm25            2/3 pass · 2.0 docs pages a run
   ✗ marine-wave-height          0/3 pass · 3.7 docs pages a run
 9 runs: 5 pass, 4 fail · pass rate 56% · 2.3 docs pages a run
 1 pass read no docs: the model may have known the API already, so it doesn't show the docs work.
-Cost $0.7570 of $5 · tasks $0.6100 · agents $0.0320 · analysis $0.0200 · fixes $0.0400 · experiments $0.0550
-Tasks: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/tasks (copy them into tasks/ to run them again with shakedown run)
-Record: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/check.json
-
-Shakedown Score 56/100 · 9 runs counted, 5 passed
 9 runs · 4 failed: 1 by rule, 3 by model · $0.0200
 Findings, most runs first:
   1. docs_gap · https://open-meteo.com/en/docs/marine-weather-api
      …
      Fix (docs patch): Link the marine API from the docs root · docs-gap-5b1d07aa-patch
      Lift +80 pts [+19, +96] · 0/5 → 4/5 pass · holds across repeats
-Record: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/analysis.json
 1 fix proposed · 1 measured · 1 with a lift that holds across repeats. See each fix in full with shakedown fix.
+
+Cost $0.7570 of $5 · tasks $0.6100 · agents $0.0320 · analysis $0.0200 · fixes $0.0400 · experiments $0.0550 · took 14m 32s
+Tasks: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/tasks (copy them into tasks/ to run them again with shakedown run)
+Record: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/check.json
+Analysis: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/analysis.json
 Fixes: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/fixes.json
 Experiments: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/experiments.json
 ```
 
-The output above is illustrative: tasks, pass rates, findings, fixes, lift and cost are made up. The analysis part has the same layout as `shakedown analyze`, below, cut to the top 3 findings, with each finding's fix and its measured lift in one line each.
+The output above is illustrative: tasks, pass rates, findings, fixes, lift, cost and time are made up. The summary is ordered most important first ([ADR 0048](decisions/0048-json-output-and-final-summary.md)):
+- the Shakedown Score;
+- each task's passes;
+- the top 3 findings, each with its fix and measured lift, in the same layout as `shakedown analyze` below;
+- cost and how long the whole check took;
+- every file it saved.
 
 `✓` means every run of the task passed, `✗` none, `~` some. Runs that hit an infrastructure error are left out of pass rates and averages, and listed as errors.
 
@@ -579,15 +585,50 @@ Scripts and CI can rely on these. Adding a code is allowed; changing what an exi
 ## Output conventions
 
 - Results go to stdout; errors and diagnostics go to stderr, so `shakedown … | other-tool` only pipes results.
-- No colors when output isn't a terminal or when `NO_COLOR` is set (from Phase 1, when colors are introduced).
-- `--json` will print machine-readable output for every command that produces results (Phase 4).
+- No colors when output isn't a terminal, or when `NO_COLOR` is set.
+- Every error says what happened and what to do next: in the message (`--repeats must be a whole number from 1 to 20`) or in a `hint:` line. A test reads the source and fails if a new one doesn't.
+
+## JSON output
+
+With `--json`, stdout holds exactly one JSON document and nothing else ([ADR 0048](decisions/0048-json-output-and-final-summary.md)). Progress still goes to stderr, and the exit code is the same as without it.
+
+Every document has `schemaVersion`, `ok` and `durationMs`. On success it also has `command`, and the records the command saved, in the shapes [report-format.md](report-format.md) describes:
+
+| Command | Fields |
+|---|---|
+| `doctor` | `checks`: each with `status`, `summary`, and `hint` and `category` when it failed |
+| `run` | `runs`: each with `runId`, `path`, `taskId`, `agent`, `model`, `repeatIndex`, `exitReason`, `verdict`, `costUsd`, `judgeCostUsd`, `durationMs`. Also `skipped`, `stopReason` and `costUsd` (`agents`, `judge`) |
+| `generate` | `path`, `generation` (`generation.json`) |
+| `check` | `path`, `check` (`check.json`), and when they ran `analysis`, `fixes` and `experiments` (the records written by this check) |
+| `analyze` | `path`, `analysis` (`analysis.json`) |
+| `fix` | `path`, `fixes` (the records written this time) |
+| `verify` | `path`, `experiments` (the records written this time), `costUsd` |
+| `calibrate` | `report` |
+
+On failure, `ok` is `false` and `error` has `code`, `category`, `message` and, usually, `hint`. `code` is one of the codes under [Errors](#errors), `USAGE` for a bad command line, or `INTERNAL` for a bug:
+
+```
+$ shakedown check ftp://x --json
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "durationMs": 2,
+  "error": {
+    "code": "INVALID_ARGUMENT",
+    "category": "usage",
+    "message": "expected an http(s) URL, not \"ftp://x\"",
+    "hint": "Pass the docs site's address, starting with https://, e.g. https://resend.com/docs"
+  }
+}
+```
+
+That's real output, on stdout; the usual `error [INVALID_ARGUMENT]: …` and `hint:` lines still go to stderr. `--help` and `--version` print text, as they would without `--json`. Anything after `--` isn't read as an option.
 
 ## Planned
 
 | Command | Purpose | Phase |
 |---|---|---|
 | `shakedown runs` | List and inspect past runs | 1 |
-| `shakedown check <url>`: `--json` | Machine-readable output | 4 |
 | `shakedown init` | Interactive setup; writes `shakedown.config.ts` | 2 |
 | `shakedown view` | Open the local dashboard | 4 |
 | `shakedown share [reportId]` | Redact, preview, confirm, upload, print link | 5 |

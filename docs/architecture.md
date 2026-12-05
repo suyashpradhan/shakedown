@@ -65,6 +65,7 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Config | core | Load and validate `shakedown.config.ts` with Node's type stripping ([ADR 0015](decisions/0015-config-loading-with-node-type-stripping.md)); see [configuration.md](configuration.md) | 1 ✓ |
 | Secrets | core | Read keys from the environment and `.env`, scope each to hosts, refuse live keys, keep values out of logs ([ADR 0016](decisions/0016-handling-secrets.md)) | 1 ✓ |
 | Docker access | runner | Run the `docker` CLI without a shell, parse its JSON ([ADR 0017](decisions/0017-docker-through-the-cli.md)) | 1 ✓ |
+| Machine output | cli | `--json` on every non-interactive command: one document on stdout with the records the command saved, or `{ok: false, error}`, with the same exit code ([ADR 0048](decisions/0048-json-output-and-final-summary.md)) | 4 ✓ |
 | Doctor | core + cli | Check Node, Docker, images, config and keys; one line per check with a fix | 1 ✓ |
 | Sandbox image | runner | Node 22 + OpenCode 1.19.6, non-root, trusts only the run's proxy CA, proxy variables preset ([ADR 0019](decisions/0019-sandbox-image.md)); a Node preload sends agents that libraries create through the proxy too ([ADR 0025](decisions/0025-proxying-library-agents.md)) | 1 ✓ |
 | Run environment | runner | Per-run networks, hardened proxy and sandbox, tar-on-stdin copies, `exec` with in-container timeouts, streamed stdout and an early stop ([ADR 0046](decisions/0046-step-and-spend-limits-per-run.md)), three-layer cleanup ([ADR 0020](decisions/0020-run-environment.md)) | 1 ✓ |
