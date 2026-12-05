@@ -119,7 +119,7 @@ export function summarizeRun(input: SummarizeInput): RunSummary {
       requests: target.length,
       failed: target.filter(failedRequest).length,
       blocked: target.filter((h) => h.blocked !== undefined).length,
-      failedBeforeFirstHit: failedBeforeFirstHit(target, manifest.checks),
+      ...beforeFirstHit(target, manifest.checks),
     },
     docs: { pagesRead: docsPages.size, llmsTxt, openApi },
     events: kept.events,
@@ -224,16 +224,22 @@ function failedCommand(s: TrajectoryStep): boolean {
   return s.kind === "shell" && s.exitCode !== undefined && s.exitCode !== 0;
 }
 
-function failedBeforeFirstHit(
+/** Failed requests before the first one an `httpRequestMade` check accepts, and how many of them were blocked. */
+function beforeFirstHit(
   requests: readonly HttpExchange[],
   checks: readonly CheckSpec[],
-): number | null {
+): { failedBeforeFirstHit: number | null; blockedBeforeFirstHit: number | null } {
   const http = checks.filter(
     (c): c is Extract<CheckSpec, { type: "httpRequestMade" }> => c.type === "httpRequestMade",
   );
-  if (http.length === 0) return null;
-  const hit = requests.findIndex((r) => http.some((c) => matchesHttpCheck(r, c)));
-  return hit === -1 ? null : requests.slice(0, hit).filter(failedRequest).length;
+  const hit =
+    http.length === 0 ? -1 : requests.findIndex((r) => http.some((c) => matchesHttpCheck(r, c)));
+  if (hit === -1) return { failedBeforeFirstHit: null, blockedBeforeFirstHit: null };
+  const before = requests.slice(0, hit).filter(failedRequest);
+  return {
+    failedBeforeFirstHit: before.length,
+    blockedBeforeFirstHit: before.filter((h) => h.blocked !== undefined).length,
+  };
 }
 
 // --- Timeline -------------------------------------------------------------------------

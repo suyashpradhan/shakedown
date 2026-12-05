@@ -60,6 +60,15 @@ describe("guessedFirst", () => {
     expect(guessedFirst(run("t", "pass", { failedBeforeFirstHit: 0, failed: 3 }))).toBe(false);
   });
 
+  it("doesn't count requests the sandbox blocked before the first accepted one", () => {
+    // Googling and trying the product's website: blocked, so not the product's answer.
+    const googled = { failedBeforeFirstHit: 3, blockedBeforeFirstHit: 3, failed: 3, blocked: 3 };
+    expect(guessedFirst(run("t", "pass", googled))).toBe(false);
+    expect(guessedFirst(run("t", "pass", { ...googled, failedBeforeFirstHit: 4, failed: 4 }))).toBe(
+      true,
+    );
+  });
+
   it("otherwise uses failed requests that the sandbox didn't block", () => {
     expect(
       guessedFirst(run("t", "pass", { failedBeforeFirstHit: null, failed: 2, blocked: 2 })),

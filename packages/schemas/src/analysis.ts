@@ -249,6 +249,13 @@ export const RunSummarySchema = z.object({
      * when the task has no such check or no request satisfied one.
      */
     failedBeforeFirstHit: Count.nullable(),
+    /**
+     * How many of those the sandbox blocked: guesses at other hosts (a search
+     * engine, the product's website) rather than wrong requests the product
+     * answered (ADR 0047). Null when `failedBeforeFirstHit` is; absent from
+     * summaries saved before it existed.
+     */
+    blockedBeforeFirstHit: Count.nullable().optional(),
   }),
   docs: z.object({ pagesRead: Count, llmsTxt: z.boolean(), openApi: z.boolean() }),
   events: z.array(SummaryEventSchema),

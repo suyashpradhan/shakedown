@@ -130,7 +130,13 @@ describe("summarizeRun", () => {
         fileEdits: 1,
       },
       checks: { total: 3, failed: [], onlyProcessFailed: false },
-      http: { requests: 5, failed: 3, blocked: 0, failedBeforeFirstHit: 3 },
+      http: {
+        requests: 5,
+        failed: 3,
+        blocked: 0,
+        failedBeforeFirstHit: 3,
+        blockedBeforeFirstHit: 0,
+      },
       docs: { pagesRead: 1, llmsTxt: false, openApi: false },
       omittedEvents: 0,
     });
@@ -192,9 +198,20 @@ describe("summarizeRun", () => {
     );
     run.http.push(
       request("x", 2.2, "https://esim.test/reset", null, { error: "connection reset" }),
+      // After the first right call: blocked, but not a guess before it.
+      request("late", 99, "https://www.google.com/search", null, {
+        category: "other",
+        blocked: { rule: "allowlist", reason: "not allowed" },
+      }),
     );
     const s = summarizeRun(run);
-    expect(s.http).toMatchObject({ requests: 7, failed: 5, blocked: 1, failedBeforeFirstHit: 5 });
+    expect(s.http).toMatchObject({
+      requests: 8,
+      failed: 6,
+      blocked: 2,
+      failedBeforeFirstHit: 5,
+      blockedBeforeFirstHit: 1,
+    });
     expect(s.events.map((e) => e.kind)).toContain("request_blocked");
   });
 

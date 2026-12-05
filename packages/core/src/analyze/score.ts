@@ -9,14 +9,16 @@ export const GUESSED_PASS_CREDIT = 0.75;
 
 /**
  * True when a passing run made a wrong request to the product before it
- * succeeded. With an `httpRequestMade` check, that's a failed request before
- * the first one the check accepts. Without one, any failed request that wasn't
- * blocked by the sandbox (a blocked request is Shakedown's rule, not the
- * product's answer).
+ * succeeded: one the product answered with an error, or that got no answer.
+ * With an `httpRequestMade` check, only those before the first request the
+ * check accepts count. Requests the sandbox blocked never count: they went to
+ * other hosts (a search engine, the product's website), and whether they're
+ * blocked is Shakedown's allowlist, not the product's answer.
  */
 export function guessedFirst(summary: RunSummary): boolean {
-  const { failedBeforeFirstHit, failed, blocked } = summary.http;
-  return failedBeforeFirstHit === null ? failed - blocked > 0 : failedBeforeFirstHit > 0;
+  const { failedBeforeFirstHit, blockedBeforeFirstHit, failed, blocked } = summary.http;
+  if (failedBeforeFirstHit === null) return failed - blocked > 0;
+  return failedBeforeFirstHit - (blockedBeforeFirstHit ?? 0) > 0;
 }
 
 /**
