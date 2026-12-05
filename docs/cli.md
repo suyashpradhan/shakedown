@@ -357,6 +357,7 @@ It needs `OPENROUTER_API_KEY` and an analysed check (`shakedown analyze`).
 **How a fix is checked.** A patch is a few edits, each quoting text from the page. Code applies them and refuses an answer when:
 - a quote isn't on the page, or appears twice;
 - the edits are too big, or copy the task's prompt;
+- any fix (a patch, an `AGENTS.md` or an error message) uses the task's own ids or file names, even ones the docs also use, because the experiment re-runs that task ([ADR 0045](decisions/0045-fixes-without-task-values.md));
 - it cites no step of a failed run.
 
 Such an answer is sent back once with the problems; a second bad one is listed as rejected. The model sees the failed runs, the docs and the task's reference solution, so facts in a fix come from evidence, not guesses.

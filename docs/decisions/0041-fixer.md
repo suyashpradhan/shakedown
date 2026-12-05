@@ -46,6 +46,7 @@ Everything from outside is fenced and defused, as in the judge and classifier.
 **Rules code checks on every answer:**
 - **Grounded:** at least one step of a run must be cited, and cited labels must have been shown. Unknown labels are kept apart.
 - **Not the task's answer:** a fix may not share 8 words in a row with a task's prompt. A docs fix that restates the task would raise the pass rate without helping anyone else.
+  - **Amended by [ADR 0045](0045-fixes-without-task-values.md):** nor may it contain the task's own ids or file names, even ones the docs use. The first real fixes put the tasks' stop ids into ready-made queries, which the 8-word check can't see.
 - **The right kind:** a page patch on the finding's page when one is named; an `AGENTS.md` only when choosing is allowed, and under 4,000 characters.
 
 **One repair.** An answer that breaks a rule is sent back once, with the problems listed, as the generator does (ADR 0030). A second bad answer makes the fix `rejected`, with the problems. A failed call or a spent budget makes it `skipped`.

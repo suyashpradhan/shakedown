@@ -3794,3 +3794,82 @@ Guards broken on purpose (12 of 12 caught):
 - **Honest labelling.** The finding stays `agent_limitation`. A lift from an `AGENTS.md` shows that agents needed a pointer, not that the docs were wrong.
 
 The classification change is the same lesson at a smaller scale. When a budget can run out, the order you spend it in decides what you see. Spread it across groups, so a cutoff loses depth, not whole tasks.
+
+## Fix: a fix may not use the task's own values
+
+**Date:** 2026-12-05 · **Branch:** `feat/phase-3-findings-fixes`
+**ADR:** [0045](decisions/0045-fixes-without-task-values.md) (amends 0041)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/fix/edits.ts` | `taskValues(prompt)`: the prompt's identifiers (`NSR:StopPlace:59872`, `59.911`) and file names (`trip.mjs`), not URLs, words or small numbers. `sharedTaskValues(text, prompt)`: those a fix contains, matched whole |
+| `core/src/fix/fixer.ts` | The copy check also refuses a task's values, for every fix kind. Two new prompt rules: no task values, nothing about the sandbox |
+| Tests | 2 new in `edits.test.ts` (real Entur prompts), 1 in `fixer.test.ts`, prompt assertions in another |
+
+### Why it exists
+
+You ran `fix` on the Entur check: 4 `AGENTS.md` fixes for $0.21. Every API fact was right. But three of them carried their tasks' answers. The trip fix was most of `trip.mjs`: the task's two stop ids in a ready `trip` query, with the header and the `fetch` call. `verify` re-runs those same tasks, so its lift would have measured handed-over answers.
+
+Nothing in code stopped it. The only check looked for 8 words in a row from the prompt, and ids inside a query never trip it. Two fixes also told agents that Google and GitHub are blocked, which is true of our sandbox, not of Entur.
+
+### How it works
+
+- **What counts as a task value:** a token from the prompt that has a digit together with `:`, `.` or `_`, or is 5+ digits, or is a lowercase file name with a code or data extension.
+- **What's skipped:** URLs (pointing at the docs is the fix's job), small numbers like `500` or `24-hour`, and words.
+- **Matching:** a fix is refused if it contains one, matched whole, so `…:548` doesn't match `…:5480`. The model gets the values named and one more try.
+- **The docs don't excuse a value.** The first plan was to allow values the docs also have. Decoding the Entur page showed its own example links use `NSR:StopPlace:59872` and `548`. The generator picked the tasks' ids from the docs, so that plan would have let all three fitted fixes through.
+
+On the real fixes: three refused, each for the stop ids. The departures fix passes. It lists the docs' own example fields with a placeholder id, which is what a pointer to the docs should look like.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm build && pnpm test
+```
+
+Expect 813 tests passing and 16 skipped in 90 files.
+
+Then write the Entur fixes again (paid, about $0.20 to $0.30). This replaces the old records:
+
+```bash
+cd /Users/suyashpradhan/Learnings/shakedown && (set -a; . ./.env; set +a; node packages/cli/dist/bin.js fix --check 20261204-182216-developer-entur-org-64a5 --budget 0.5)
+```
+
+Expect no stop ids or file names from the tasks in any fix. Some may need a second try, or be rejected.
+
+Guards broken on purpose (9 of 9 caught):
+
+| Break | Caught by |
+|---|---|
+| `edits.ts`: ids aren't task values | "takes the prompt's ids, coordinates and file names…", "finds a task's values in a fix only whole" |
+| `edits.ts`: any token with a digit is a task value | both tests |
+| `edits.ts`: file names aren't task values | both tests |
+| `edits.ts`: URLs count as task values | "takes the prompt's ids…" |
+| `edits.ts`: trailing punctuation is kept | the same test |
+| `edits.ts`: a value matches inside a longer one | "finds a task's values in a fix only whole" |
+| `fixer.ts`: the fixer doesn't check task values | "refuses a fix that uses the task's own values, in a patch, an AGENTS.md or an error message" |
+| `fixer.ts`: the model isn't told to avoid task values | "writes an AGENTS.md for agents that never read the docs…" |
+| `fixer.ts`: the model isn't told about the sandbox | the same test |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A fix fits its task with a count, format or field list | A lift that won't hold on other tasks | Labelled optimistic already; held-out tasks are the real test |
+| A prompt names an id users truly need | The fixer can't state it and gets rejected | The `problems` name the value; describe it, or point to where the docs list it |
+| The model keeps reaching for the task's ids | More second tries and rejections, higher cost | The repair names the values; watch `attempts` in `fixes.json` |
+| Sandbox remarks slip through (prompt-only rule) | An `AGENTS.md` mentions blocked hosts | Review fixes; add a code check if it recurs |
+
+### Interview question
+
+**Q: You measure a fix by re-running the tasks that exposed the problem. How do you stop the fix from just carrying the answer?**
+
+**Model answer:** Same-task evaluation is a train-test leak waiting to happen, so I treat it as one.
+- **First, a deterministic guard.** The fix may not contain the task's distinctive values: its ids, coordinates and file names. I don't exempt values the docs also contain. Here the task generator had taken its ids from the docs' own examples, so "it's in the docs" would have let every fitted fix through. A placeholder or a different docs example loses nothing for a real user.
+- **Second, honesty about what the guard can't see.** Counts, output formats or a field list fitted to one task can still slip in. So same-task lift is labelled optimistic.
+- **The real fix is held-out evaluation:** fresh tasks the fixer never saw.
+
+The general lesson: when the thing being optimized can see the test, check what it carries over, and check it in code, not just in the prompt.
