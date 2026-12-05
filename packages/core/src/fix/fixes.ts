@@ -77,7 +77,9 @@ export async function fixCheck(options: FixCheckOptions): Promise<CheckFixesResu
   const pageMap = readPageMap(join(generationDir, PAGES_FILE));
 
   const findings = selectFindings(analysis, pageMap, options.findingIds, options.limit);
-  const fixable = findings.filter((f) => planFix(f, pageMap).kind !== "none").length;
+  const fixable = findings.filter(
+    (f) => planFix(f, pageMap, analysis.summaries).kind !== "none",
+  ).length;
   emit({ type: "fixing", findings: findings.length, fixable });
 
   const generation = existsSync(join(generationDir, "generation.json"))
@@ -155,7 +157,7 @@ export function selectFindings(
   for (const finding of analysis.findings) {
     if (fixable >= limit) break;
     chosen.push(finding);
-    if (planFix(finding, pageMap).kind !== "none") fixable += 1;
+    if (planFix(finding, pageMap, analysis.summaries).kind !== "none") fixable += 1;
   }
   return chosen;
 }

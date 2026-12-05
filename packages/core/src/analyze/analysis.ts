@@ -118,14 +118,22 @@ export async function analyzeCheck(options: AnalyzeCheckOptions): Promise<CheckA
     unreadable: unreadable.length,
   });
 
+  // One run of each task and model in turn, so a budget that runs out leaves
+  // every task with some runs classified (ADR 0044). Results keep run order.
+  const order = inTurn(failed, (f) => `${f.summary.taskId}\u0000${f.summary.model}`);
   let done = 0;
-  const classifications = await mapLimit(failed, ANALYSIS_CONCURRENCY, async (input) => {
+  const classified = await mapLimit(order, ANALYSIS_CONCURRENCY, async (i) => {
+    const input = failed[i] as Loaded;
     const classification = await options.classify(
       pageMap === undefined ? input : { ...input, pageMap },
     );
     done += 1;
     emit({ type: "classified", classification, done, of: failed.length });
     return classification;
+  });
+  const classifications = new Array<(typeof classified)[number]>(failed.length);
+  order.forEach((i, k) => {
+    classifications[i] = classified[k] as (typeof classified)[number];
   });
 
   const runsPerTask: Record<string, number> = {};
@@ -200,4 +208,27 @@ export function readCheck(dir: string): CheckSession {
     throw new ShakedownError("RUN_UNREADABLE", `${path} is not valid JSON`, { cause: error });
   }
   return parseOrThrow(CheckSessionSchema, raw, { code: "RUN_UNREADABLE", source: path });
+}
+
+/**
+ * The items' indexes, taking one from each group in turn: the first of every
+ * group in the order groups first appear, then the second of each, and so on.
+ */
+export function inTurn<T>(items: readonly T[], groupOf: (item: T) => string): number[] {
+  const groups = new Map<string, number[]>();
+  items.forEach((item, i) => {
+    const key = groupOf(item);
+    const group = groups.get(key);
+    if (group === undefined) groups.set(key, [i]);
+    else group.push(i);
+  });
+  const order: number[] = [];
+  const queues = [...groups.values()];
+  for (let round = 0; order.length < items.length; round++) {
+    for (const queue of queues) {
+      const i = queue[round];
+      if (i !== undefined) order.push(i);
+    }
+  }
+  return order;
 }

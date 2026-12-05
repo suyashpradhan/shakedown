@@ -74,6 +74,31 @@ describe("planFix", () => {
       kind: "error_message",
     });
   });
+
+  it("writes an AGENTS.md for an agent that missed the docs only when no run read them", () => {
+    const missed = finding({ category: "agent_limitation" });
+    const unread = { pagesRead: 0, llmsTxt: false, openApi: false };
+    expect(planFix(missed, pageMap(), [summary({ docs: unread })])).toEqual({
+      kind: "agents_file",
+    });
+    // A run that read a page, llms.txt or the OpenAPI document: the docs reached it.
+    for (const docs of [
+      { ...unread, pagesRead: 1 },
+      { ...unread, llmsTxt: true },
+      { ...unread, openApi: true },
+    ]) {
+      expect(planFix(missed, pageMap(), [summary({ docs })]).kind, JSON.stringify(docs)).toBe(
+        "none",
+      );
+    }
+    // A run with no summary isn't known to have missed them; nor is a call with no summaries.
+    expect(planFix(missed, pageMap(), [summary({ runId: "other-run", docs: unread })]).kind).toBe(
+      "none",
+    );
+    expect(planFix(missed, pageMap()).kind).toBe("none");
+    // Only an agent limitation: a docs gap whose runs read nothing keeps its own plan.
+    expect(planFix(finding(), pageMap(), [summary({ docs: unread })]).kind).toBe("docs_patch");
+  });
 });
 
 describe("fixerPrompt", () => {
@@ -177,6 +202,25 @@ describe("checkDocsFix", () => {
     expect(refused.problems).toContain('patch page P1: set page to "P1"');
   });
 
+  it("refuses a page patch when the plan is an AGENTS.md", () => {
+    const unread = input({
+      finding: finding({ category: "agent_limitation" }),
+      summaries: [summary({ docs: { pagesRead: 0, llmsTxt: false, openApi: false } })],
+    });
+    const plan = planFix(unread.finding, unread.pageMap, unread.summaries);
+    const refused = checkDocsFix(
+      docsWire(),
+      plan,
+      fixPagesFor(plan, unread),
+      citations,
+      unread.tasks,
+    );
+    expect(refused.change).toBeUndefined();
+    expect(refused.problems).toContain(
+      "the agents never read the docs, so a page patch can't reach them: set page to null and write agentsFile",
+    );
+  });
+
   it("refuses an unknown page, an OpenAPI page, too many edits and too much text", () => {
     expect(check({ page: "P7" }).problems).toContain(
       `page "P7" isn't one shown; use a label like P1`,
@@ -277,6 +321,33 @@ describe("createFixer", () => {
       change: { kind: "error_message", request: "GET /api/prices → 404", current: "" },
     });
     expect(fake.requests[0]?.schema).toBe("error_fix");
+  });
+
+  it("writes an AGENTS.md for agents that never read the docs, showing them the docs' pages", async () => {
+    fake.answer = () => ({
+      json: docsWire({
+        page: null,
+        edits: [],
+        summary: "Point agents at the Developers page before they start",
+        agentsFile: "Read https://esim.test/developers before writing code.",
+      }),
+    });
+    const record = await createFixer({ llm: fake.llm() })(
+      input({
+        finding: finding({ category: "agent_limitation" }),
+        summaries: [summary({ docs: { pagesRead: 0, llmsTxt: false, openApi: false } })],
+      }),
+    );
+    expect(FixRecordSchema.parse(record)).toEqual(record);
+    expect(record).toMatchObject({
+      status: "proposed",
+      id: "docs-gap-3f2a1c9e-agents",
+      verifiable: true,
+      change: { kind: "agents_file", path: "AGENTS.md" },
+    });
+    expect(fake.requests[0]?.system).toContain("None of these runs read the docs");
+    expect(fake.requests[0]?.prompt).toContain(`<page id="P1" url="${DEV_URL}"`);
+    expect(fake.requests[0]?.prompt).toContain("Write the AGENTS.md.");
   });
 
   it("calls no model for a finding with no fix", async () => {

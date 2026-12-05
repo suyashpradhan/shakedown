@@ -11,7 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { writeTaskFolder } from "../generate/prove.js";
 import { RunStore } from "../run-store.js";
-import { analyzeCheck, findCheck, readCheck } from "./analysis.js";
+import { analyzeCheck, findCheck, inTurn, readCheck } from "./analysis.js";
 import type { ClassifyInput, RunClassifier } from "./classifier.js";
 import { exploringRun, manifest, meta, type Run, verdict } from "./fixtures.test-helpers.js";
 
@@ -239,6 +239,72 @@ describe("analyzeCheck", () => {
     expect(analysis.costUsd).toBe(0);
     expect(analysis.findings).toEqual([]);
     expect(analysis.classifications).toMatchObject([{ status: "skipped" }]);
+  });
+
+  it("classifies one run of each task and model in turn, so a spent budget leaves none out", async () => {
+    writeTaskFolder(join(checkDir, "tasks"), {
+      manifest: { ...manifest(), id: "departures", docsPages: ["https://esim.test/developers"] },
+      prompt: "Write index.js that prints the next departures.\n",
+    });
+    const nano = { provider: "openrouter", id: "openai/gpt-4.1-nano" } as const;
+    // Runs in check order: three of one task with one model, then the rest.
+    const runs = [
+      { runId: "20261204-120000-price-index-r0-a1a1", taskId: "price-index" },
+      { runId: "20261204-120000-price-index-r1-a2a2", taskId: "price-index" },
+      { runId: "20261204-120000-price-index-r2-a3a3", taskId: "price-index" },
+      { runId: "20261204-120000-price-index-r0-b1b1", taskId: "price-index", model: nano },
+      { runId: "20261204-120000-departures-r0-c1c1", taskId: "departures" },
+    ];
+    for (const r of runs) {
+      const run = failing();
+      run.meta = { ...run.meta, taskId: r.taskId, ...(r.model ? { model: r.model } : {}) };
+      saveRun(r.runId, run);
+    }
+    const session = check([]);
+    session.runs = runs.map((r) => ({
+      runId: r.runId,
+      taskId: r.taskId,
+      model: r.model ?? { provider: "openrouter", id: "anthropic/claude-haiku-5.5" },
+      status: "fail",
+      docsPagesRead: 1,
+    }));
+    // The budget covers three classifications.
+    const asked: string[] = [];
+    const answer = recording([]);
+    const { analysis } = await analyzeCheck({
+      outDir: out,
+      checkDir,
+      check: session,
+      classify: async (input) => {
+        asked.push(input.summary.runId);
+        if (asked.length <= 3) return answer(input);
+        return {
+          status: "skipped",
+          runId: input.summary.runId,
+          taskId: input.summary.taskId,
+          model: "test/classifier",
+          reason: "the spend limit was reached",
+        };
+      },
+      classifierModel: "test/classifier",
+    });
+    expect(asked.slice(0, 3)).toEqual([runs[0]?.runId, runs[3]?.runId, runs[4]?.runId]);
+    // Saved in run order, whatever the order they were classified in.
+    expect(analysis.classifications.map((c) => [c.runId, c.status])).toEqual([
+      [runs[0]?.runId, "classified"],
+      [runs[1]?.runId, "skipped"],
+      [runs[2]?.runId, "skipped"],
+      [runs[3]?.runId, "classified"],
+      [runs[4]?.runId, "classified"],
+    ]);
+  });
+});
+
+describe("inTurn", () => {
+  it("takes one item from each group in turn, groups in the order they first appear", () => {
+    const items = ["a1", "a2", "a3", "b1", "c1", "b2"];
+    expect(inTurn(items, (s) => s[0] ?? "")).toEqual([0, 3, 4, 1, 5, 2]);
+    expect(inTurn([], (s: string) => s)).toEqual([]);
   });
 });
 

@@ -81,6 +81,12 @@ export type FixPlan =
   | { kind: "docs_patch"; page: DocsPage }
   /** No patchable page is named: the model picks a page, or writes an AGENTS.md. */
   | { kind: "docs_or_agents" }
+  /**
+   * The agent missed docs it never opened: none of the finding's runs read a
+   * docs page, llms.txt or the OpenAPI document. A patch can't reach such an
+   * agent, so the fix is an AGENTS.md saying where the docs are (ADR 0044).
+   */
+  | { kind: "agents_file" }
   | { kind: "error_message" }
   | { kind: "none"; reason: string };
 
@@ -93,8 +99,40 @@ export function patchable(page: DocsPage): boolean {
   return page.format !== "openapi";
 }
 
-/** Which fix a finding gets, from its category and target. */
-export function planFix(finding: Finding, pageMap?: PageMap): FixPlan {
+/**
+ * True when every run of the finding has a summary and none of them read a
+ * docs page, llms.txt or the OpenAPI document.
+ */
+export function noRunReadDocs(finding: Finding, summaries: readonly RunSummary[]): boolean {
+  const byRun = new Map(summaries.map((s) => [s.runId, s]));
+  return finding.runs.every((run) => {
+    const summary = byRun.get(run.runId);
+    return (
+      summary !== undefined &&
+      summary.docs.pagesRead === 0 &&
+      !summary.docs.llmsTxt &&
+      !summary.docs.openApi
+    );
+  });
+}
+
+/**
+ * Which fix a finding gets, from its category and target. With the runs'
+ * summaries, an `agent_limitation` finding whose runs never read the docs
+ * gets an AGENTS.md (ADR 0044); without them it gets none.
+ */
+export function planFix(
+  finding: Finding,
+  pageMap?: PageMap,
+  summaries?: readonly RunSummary[],
+): FixPlan {
+  if (
+    finding.category === "agent_limitation" &&
+    summaries !== undefined &&
+    noRunReadDocs(finding, summaries)
+  ) {
+    return { kind: "agents_file" };
+  }
   const reason = NOT_FIXABLE[finding.category];
   if (reason !== undefined) return { kind: "none", reason };
   if (finding.category === "misleading_error") return { kind: "error_message" };
@@ -158,10 +196,13 @@ const FACTS_RULE = `- State facts about the product only when the evidence shows
 
 export function docsFixerSystem(plan: FixPlan): string {
   const choose =
-    plan.kind === "docs_or_agents"
+    plan.kind === "agents_file"
       ? `
+None of these runs read the docs: no docs page, no llms.txt, no OpenAPI document. A docs patch can't reach an agent that never opens the docs. Set page to null, leave edits empty, and write an AGENTS.md: a short file an agent reads before it starts work (at most ${FIXER_LIMITS.agentsFileChars} characters). Say where the docs and the API reference are, using the URLs of the pages shown, and how to call the API: its base URL, how to authenticate if it needs it, and any header or parameter it requires, but only as the pages shown, the runs or the reference solution show them. Tell the agent to read the docs before writing code.`
+      : plan.kind === "docs_or_agents"
+        ? `
 The finding doesn't say which page the fix belongs on. Pick the page shown in full where a reader would look for it, and set page to its label. If no page shown is the right place, set page to null and write an AGENTS.md instead: a short file an agent reads before it starts work (at most ${FIXER_LIMITS.agentsFileChars} characters), such as where the docs and API reference are and how to call the API. Then edits is empty.`
-      : `
+        : `
 The fix goes on page P1: set page to "P1". Don't write an AGENTS.md: agentsFile is null.`;
   return `You fix documentation so that coding agents, and the developers they work for, succeed with a product. You get a finding: runs where an agent failed for the same cause, with its root cause, the steps where it went wrong, and the docs.
 
@@ -344,7 +385,12 @@ ${runs.join("\n\n")}${more}`;
     solutionText = `\n<solution id="REF" task="${solution.taskId}">\n${fenceSafe(cut ? full.slice(0, FIXER_LIMITS.solutionChars) : full)}${cut ? "\n[… cut]" : ""}\n</solution>\n`;
   }
 
-  const ask = plan.kind === "error_message" ? "Propose the error message." : "Write the docs fix.";
+  const ask =
+    plan.kind === "error_message"
+      ? "Propose the error message."
+      : plan.kind === "agents_file"
+        ? "Write the AGENTS.md."
+        : "Write the docs fix.";
   const prompt = `The tasks the agents were given:
 
 <task>
@@ -409,7 +455,7 @@ export function checkDocsFix(
 
   const pageId = wire.page?.trim() ?? null;
   if (pageId === null) {
-    if (plan.kind !== "docs_or_agents") {
+    if (plan.kind !== "docs_or_agents" && plan.kind !== "agents_file") {
       return { ...cited, problems: [...problems, 'patch page P1: set page to "P1"'] };
     }
     const content = wire.agentsFile?.trim() ?? "";
@@ -429,6 +475,15 @@ export function checkDocsFix(
     };
   }
 
+  if (plan.kind === "agents_file") {
+    return {
+      ...cited,
+      problems: [
+        ...problems,
+        "the agents never read the docs, so a page patch can't reach them: set page to null and write agentsFile",
+      ],
+    };
+  }
   const shown = pages.find((p) => p.id === pageId);
   if (shown === undefined) {
     return {
@@ -512,7 +567,7 @@ export function createFixer(options: { llm: LlmGateway; model?: string }): Fixer
   const model = options.model ?? DEFAULT_FIXER_MODEL;
   return async (input) => {
     const { finding } = input;
-    const plan = planFix(finding, input.pageMap);
+    const plan = planFix(finding, input.pageMap, input.summaries);
     if (plan.kind === "none") {
       return {
         status: "not_fixable",
@@ -528,7 +583,12 @@ export function createFixer(options: { llm: LlmGateway; model?: string }): Fixer
     let costUsd = 0;
     let allCached = true;
     let lastProblems: string[] = [];
-    let lastKind: FixKind = plan.kind === "error_message" ? "error_message" : "docs_patch";
+    let lastKind: FixKind =
+      plan.kind === "error_message"
+        ? "error_message"
+        : plan.kind === "agents_file"
+          ? "agents_file"
+          : "docs_patch";
     try {
       for (let attempt = 1; attempt <= 2; attempt++) {
         const repair =

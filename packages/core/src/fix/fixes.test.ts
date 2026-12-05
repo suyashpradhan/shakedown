@@ -252,6 +252,20 @@ describe("selectFindings", () => {
     expect(selectFindings(a, pageMap(), undefined, 5)).toHaveLength(3);
     expect(selectFindings(a, pageMap())).toHaveLength(3);
   });
+
+  it("counts an agent limitation as fixable when its runs never read the docs", () => {
+    const missed = finding({ id: "agent-limitation-33333333", category: "agent_limitation" });
+    const read = analysis([missed, GAP]);
+    expect(selectFindings(read, pageMap(), undefined, 1).map((f) => f.id)).toEqual([
+      missed.id,
+      GAP.id,
+    ]);
+    const unread = {
+      ...read,
+      summaries: [summary({ docs: { pagesRead: 0, llmsTxt: false, openApi: false } })],
+    };
+    expect(selectFindings(unread, pageMap(), undefined, 1).map((f) => f.id)).toEqual([missed.id]);
+  });
 });
 
 describe("readAnalysis and readSolution", () => {
