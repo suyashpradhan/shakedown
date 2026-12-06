@@ -4324,10 +4324,10 @@ pnpm -s clean && pnpm -s build && pnpm test
 
 Expect 866 tests passing and 16 skipped in 98 files.
 
-To see it. This one costs money, a few cents with the Open-Meteo example tasks and Haiku, and needs `OPENROUTER_API_KEY` in `.env`:
+To see it. This one costs money, a few cents with the Open-Meteo example tasks and Haiku, and reads `OPENROUTER_API_KEY` from the repo's `.env`, as [examples/README.md](../examples/README.md) does:
 
 ```bash
-pnpm shakedown run --config examples/open-meteo/shakedown.config.ts -r 2
+(set -a; . ./.env; set +a; pnpm shakedown run --config examples/open-meteo/shakedown.config.ts -r 2)
 ```
 
 Expect a board on screen, a row per task with two dots each that fill in, the last command of each running agent, and a ticking total. Press Ctrl+C mid-run: "Stopping: …" appears above the board, and the exit code is 130.
@@ -4335,7 +4335,7 @@ Expect a board on screen, a row per task with two dots each that fill in, the la
 The same command piped shows the old line output:
 
 ```bash
-pnpm shakedown run --config examples/open-meteo/shakedown.config.ts -r 2 2>&1 | cat
+(set -a; . ./.env; set +a; pnpm shakedown run --config examples/open-meteo/shakedown.config.ts -r 2 2>&1 | cat)
 ```
 
 Guards broken on purpose (17 of 17 caught; one needed a new test):
