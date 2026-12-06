@@ -5049,3 +5049,110 @@ Guards broken on purpose. Each break was built and the smoke test run against it
 - **No sleeps.** Web-first assertions retry until true, so timing doesn't decide the result.
 - **Fail on errors you didn't assert.** An auto fixture fails any test whose page logged an error. That's how a CSP problem surfaces even in a test about Compare.
 - **Prove each test can fail.** Break the code it guards and watch it go red. Two of mine stayed green at first: one because the browser did the job itself, one because the break wasn't really a violation.
+
+## Feature: the stranger walkthrough, and what it fixed
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-4`
+**ADR:** [0056](decisions/0056-what-it-found-and-later-spend.md)
+**New dependencies:** none.
+
+### What we built
+
+Phase 4's goal is "a stranger can run `check` and understand the dashboard without help". So this step walked through the README and the dashboard as a stranger would, on the real Entur check. It then ran a code review of the whole branch and fixed what both turned up.
+
+| File | Purpose |
+|---|---|
+| `dashboard/src/model/summary.ts` | `foundSummary`: the top findings, fixes written and measured, the best lift, the next command. `laterCosts`: spend after `check`. `classifiedCounts` |
+| `dashboard/src/pages/Overview.tsx` | The "What it found" panel; later spend and "All spending" in the cost panel; the legend |
+| `dashboard/src/pages/Findings.tsx` | The intro counts classified runs only, and says how many weren't classified, why, and the command to try again |
+| `dashboard/src/components/ui.tsx` | `CountsLegend`; the `!` and `?` tooltips in plain words |
+| `dashboard/src/model/compare.ts` | A pass-rate change is between the rounded percentages shown |
+| `dashboard/src/model/findings.ts` | `inlineCode`: a request with a backtick in it stays one code span in the GitHub issue |
+| `dashboard/src/router.tsx` | `fragmentId`: a link like `#50%` no longer throws |
+| `cli/src/view/open-browser.ts` | `opener`: on Windows, cmd gets the line as written (`windowsVerbatimArguments`) |
+| `cli/src/view/server.ts` | The status comment says what the code does |
+| `dashboard/playwright.config.ts` | A fresh temp folder per run, removed at exit |
+| `README.md` | A "Try it" path, the roadmap, the commands, `--json`, the CI line |
+
+### Why it exists
+
+What the walkthrough found on the real check:
+- **The Overview didn't say what was wrong.** The findings, fixes and the +40 point lift were three tabs away.
+- **The cost said $0.90 for a check that cost $1.99.** `fix` and `verify` were run later, and they don't update `check.json`.
+- **"4 findings from 36 failed runs"** hid that 22 runs weren't classified at all.
+- **`!` and `?` had no legend.**
+- **The README** still said Phase 2 was in progress, and had no way to try the tool.
+
+The review found six smaller bugs. The worst was on Windows: Node quotes the `""` that `start` needs as its window title. `start` would then take the URL as the title and open a console window instead of the browser.
+
+### How it works
+
+**Later spend is derived, not stored.** `check.json`'s cost covers only what `check` spent. For each stage, `laterCosts` compares what the file holds against `check.json`'s own figure for that stage:
+- **Analysis:** a different cost means it was run again, so all of it is later.
+- **Fixes and experiments:** whatever the records add up to beyond `check.json`'s figure, never below zero.
+
+My first version compared timestamps with `check.endedAt`, and that was a bug. Reading `check-session/session.ts` showed `check` stamps `endedAt` when the agents finish, before its own analysis and fixes. Every check would have counted those twice. Comparing costs doesn't depend on when anything happened.
+
+**The next command follows the pipeline.** It suggests the first stage left: analyse, then classify the rest, then fix, then measure. It never asks to measure a fix that re-running agents can't test, such as an error message in the product.
+
+**Rounding before subtracting.** A check at 1/3 and one at 2/3 show 33% and 67%. The raw change is 33.3 points, which rounds to +33 next to two numbers that differ by 34. `ratePair` subtracts the rounded percentages.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+951 passed. The 23 failures are the same Docker tests as in 4.5 and 4.8, because Docker Desktop was stopped.
+
+```bash
+pnpm test:e2e
+```
+
+6 passed, and no `shakedown-e2e-*` folder is left in the temp folder afterwards.
+
+```bash
+pnpm shakedown view
+```
+
+Open the Entur check. "What it found" lists three findings, then "4 findings · 4 fixes written · 1 measured", then "Best measured fix: +40 pts (95% interval +4 to +69)". It also says "22 failed runs weren't classified" and gives the command. Cost and time shows Writing fixes $0.1668 and Testing fixes $0.9145 spent later, and All spending $1.99. Findings says "4 findings from 14 classified failed runs".
+
+Guards broken on purpose, 17 of 17 caught:
+
+| Break | Caught by |
+|---|---|
+| Later fixes not net of `check`'s own | "adds what analyze, fix and verify spent later…", "counts an analysis run again in full…" |
+| Later experiments not net of `check`'s own | the same, and "is nothing when the files hold only what check spent" |
+| An analysis run again never counted | "counts an analysis run again in full…" |
+| Skipped experiments' spend counted | "ignores experiments that weren't run" |
+| Skipped runs counted as classified | "counts the failed runs classified apart…", "says how many failed runs weren't classified…" |
+| An outdated experiment counted as measured | "doesn't count an experiment on an earlier version of the fix" |
+| Four findings on the Overview | "shows at most three findings" |
+| No `analyze --budget` hint for unclassified runs | "names the next command for the first stage left" |
+| A fix agents can't test asked to be measured | "doesn't ask to measure a fix re-running agents can't test" |
+| The Findings intro hides the unclassified | "says how many failed runs weren't classified…" |
+| Later spend not shown | "adds what analyze, fix and verify spent later…" |
+| No legend on the Overview / on Tasks | "explains the marks next to the pass rates" (2 breaks) |
+| Pass-rate change from raw shares | "gives a pass-rate change that matches the rounded percentages" |
+| Inline code always one backtick | "makes inline code that a backtick inside can't end" |
+| `fragmentId` throws on bad encoding | "takes a fragment that isn't valid encoding as written…" |
+| Windows line quoted by Node | "on Windows, sends cmd the line as written…" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A fix written again, cheaper than before | The later spend is a little low (never negative) | Accepted (ADR 0056); a spend log would make it exact |
+| `check` starts recording later stages differently | Later spend doubles or vanishes | The `laterCosts` tests pin the rule; change them with it |
+| A new classification status | It's counted as classified | `classifiedCounts` counts `skipped` only; review it when the schema changes |
+| Windows `start` behaves differently | The browser doesn't open; `view` still prints the address | Open the address by hand |
+
+### Interview question
+
+**Q: Your dashboard showed $0.90 for something that cost $1.99. How did that happen, and how did you fix it without a migration?**
+
+**Model answer:**
+- **The cause was ownership.** `check.json` is written by `check`, and records what `check` spent. Running `fix` and `verify` later writes their own files and leaves `check.json` alone. That's right for the files, but a page that reads one total misses the rest.
+- **Derive it from what's already on disk.** Each record in `fixes.json` and `experiments.json` carries its cost, and `check.json` records each stage's own figure. The difference is the later spend. Old checks get it too, with no migration.
+- **My first rule was wrong, and reading the writer showed it.** I compared timestamps with `check.endedAt`, but `check` stamps that before its own analysis and fixes run. A test with made-up timestamps would have passed. Reading `session.ts` is what caught it.
+- **Be honest about the limit.** A fix written again replaces its record, so its first cost is gone. The estimate can be too low, never too high or negative. The ADR says so, and a test pins the floor at zero.
