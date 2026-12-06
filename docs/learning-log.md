@@ -5630,7 +5630,7 @@ Also checked, nothing to fix: every link a shared page builds from uploaded data
 
 ### Why
 
-Before publishing, I checked npm. Another account owns `@shakedown-dev` and has published `@shakedown-dev/cli`. So our docs would have told people to run a stranger's package. The lesson: **check that a name is free on the registry at the start, not at release.**
+Before publishing, I checked npm. Another account owns the scope we had used and has published its `cli` package. So our docs would have told people to run a stranger's package. The lesson: **check that a name is free on the registry at the start, not at release.**
 
 ### How it works
 
