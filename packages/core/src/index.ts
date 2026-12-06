@@ -274,6 +274,14 @@ export {
   type RedactorOptions,
 } from "./report/redact.js";
 export {
+  buildShareBundle,
+  type ShareOptions,
+  shareRunIds,
+  slimModelExchange,
+  type WrittenShare,
+  writeShareBundle,
+} from "./report/share.js";
+export {
   newRunId,
   RUN_FILES,
   type RunFile,
@@ -283,6 +291,7 @@ export {
 } from "./run-store.js";
 export {
   inspectSecrets,
+  knownSecrets,
   MODEL_PROVIDERS,
   type ResolvedSecret,
   readEnvFile,

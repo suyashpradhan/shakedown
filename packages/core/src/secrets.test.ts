@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { format, inspect } from "node:util";
 import { ShakedownConfigSchema, ShakedownError } from "@shakedown-dev/schemas";
 import { afterAll, describe, expect, it } from "vitest";
-import { readEnvFile, resolveSecrets, Secret } from "./secrets.js";
+import { knownSecrets, readEnvFile, resolveSecrets, Secret } from "./secrets.js";
 
 // Obviously fake values in the formats the code checks for.
 const FAKE_OPENROUTER = "sk-or-v1-fake-for-tests";
@@ -120,5 +120,41 @@ describe("readEnvFile", () => {
       SHAKEDOWN_TEST_ONLY: "1",
     });
     expect(process.env.SHAKEDOWN_TEST_ONLY).toBeUndefined();
+  });
+});
+
+describe("knownSecrets", () => {
+  const values = (secrets: Secret[]) => secrets.map((s) => [s.name, s.reveal()]);
+
+  it("lists the config's keys from the shell or .env, the shell first", () => {
+    const env = { OPENROUTER_API_KEY: FAKE_OPENROUTER };
+    const file = {
+      OPENROUTER_API_KEY: "sk-or-v1-older-value-in-env",
+      STRIPE_SECRET_KEY: FAKE_STRIPE_TEST,
+    };
+    expect(values(knownSecrets(config, env, file))).toEqual([
+      ["OPENROUTER_API_KEY", FAKE_OPENROUTER],
+      ["STRIPE_SECRET_KEY", FAKE_STRIPE_TEST],
+      // Every .env value is kept from leaving, even one the shell overrides.
+      ["OPENROUTER_API_KEY", "sk-or-v1-older-value-in-env"],
+    ]);
+  });
+
+  it("includes a live key: refusing to run with it doesn't make it safe to upload", () => {
+    expect(values(knownSecrets(config, { STRIPE_SECRET_KEY: FAKE_STRIPE_LIVE }))).toEqual([
+      ["STRIPE_SECRET_KEY", FAKE_STRIPE_LIVE],
+    ]);
+  });
+
+  it("adds every other .env value of 8 characters or more, once each", () => {
+    const file = {
+      GITHUB_TOKEN: "fake_github_token_value",
+      DEBUG: "1",
+      SHORT: "abc1234",
+      SAME: "fake_github_token_value",
+    };
+    expect(values(knownSecrets(config, {}, file))).toEqual([
+      ["GITHUB_TOKEN", "fake_github_token_value"],
+    ]);
   });
 });

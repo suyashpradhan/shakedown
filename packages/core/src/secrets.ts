@@ -111,6 +111,44 @@ export function inspectSecrets(
   });
 }
 
+/** Shorter values in `.env` aren't treated as secrets: a flag like `1` would match everywhere. */
+const MIN_SECRET_LENGTH = 8;
+
+/**
+ * Every value that must not leave this machine, for the redactor (ADR 0058):
+ * each key the config uses (live ones too) that has a value in the shell or
+ * `.env`, and every other value in `.env` at least 8 characters long. A
+ * value is listed once, under the first name found for it.
+ */
+export function knownSecrets(
+  config: ShakedownConfig,
+  env: Readonly<Record<string, string | undefined>>,
+  envFile: Readonly<Record<string, string | undefined>> = {},
+): Secret[] {
+  const names = [
+    ...new Set([
+      ...config.models.map((m) => MODEL_PROVIDERS[m.provider].keyEnv),
+      ...config.secrets.map((s) => s.env),
+    ]),
+  ];
+  const found: Array<[string, string]> = [];
+  for (const name of names) {
+    const value = env[name] || envFile[name];
+    if (value) found.push([name, value]);
+  }
+  for (const [name, value] of Object.entries(envFile)) {
+    if (value !== undefined && value.length >= MIN_SECRET_LENGTH) found.push([name, value]);
+  }
+  const seen = new Set<string>();
+  const secrets: Secret[] = [];
+  for (const [name, value] of found) {
+    if (seen.has(value)) continue;
+    seen.add(value);
+    secrets.push(new Secret(name, value));
+  }
+  return secrets;
+}
+
 /**
  * Collects every secret the config needs. Refuses live keys, and reports all
  * missing variables at once. Error messages name variables, never values.
