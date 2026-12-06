@@ -9,8 +9,8 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "build": "tsc -b && pnpm -s --filter @shakedown-dev/dashboard build",
-    "clean": "tsc -b --clean && node -e \"require('node:fs').rmSync('packages/cli/dist/dashboard', { recursive: true, force: true })\"",
+    "build": "tsc -b && pnpm -s --filter @shakedownhq/dashboard build",
+    "clean": "node scripts/clean.mjs",
     "test": "pnpm -s build && vitest run",
     "test:e2e": "pnpm -s build && playwright test -c packages/dashboard/playwright.config.ts",
     "shakedown": "pnpm -s build && node packages/cli/dist/bin.js",
