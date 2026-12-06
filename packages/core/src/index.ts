@@ -50,6 +50,18 @@ export {
   type SummarizeInput,
   summarizeRun,
 } from "./analyze/summary.js";
+export {
+  type CheckOptions,
+  type CheckPhase,
+  createShakedown,
+  MAX_CHECK_MODELS,
+  MAX_CHECK_REPEATS,
+  type RunPurpose,
+  type Shakedown,
+  type ShakedownEvent,
+  type ShakedownOptions,
+  type ShakedownReport,
+} from "./api.js";
 export { agreement, compareLabels, labelMismatches, type Pair } from "./calibration/agreement.js";
 export { assembleSet, buildCalibrationSet, type CollectedRun } from "./calibration/build.js";
 export { type CalibrateEvent, calibrate } from "./calibration/calibrate.js";

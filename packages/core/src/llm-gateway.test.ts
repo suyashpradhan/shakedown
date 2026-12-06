@@ -331,3 +331,23 @@ describe("LlmGateway", () => {
     });
   });
 });
+
+describe("LlmGateway with an AbortSignal", () => {
+  it("refuses a call once aborted, without sending it", async () => {
+    const error = await failure(gateway({ signal: AbortSignal.abort() }).generateObject(request()));
+    expect(error.code).toBe("ABORTED");
+    expect(received).toHaveLength(0);
+  });
+
+  it("cancels a call in flight", async () => {
+    const controller = new AbortController();
+    replies.push(() => {
+      controller.abort();
+      return goodAnswer();
+    });
+    const llm = gateway({ signal: controller.signal });
+    const error = await failure(llm.generateObject(request()));
+    expect(error.code).toBe("ABORTED");
+    expect(llm.spentUsd).toBe(0);
+  });
+});

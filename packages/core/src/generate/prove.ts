@@ -59,6 +59,7 @@ export interface ProveTasksOptions {
   docker?: RunAllOptions["docker"];
   /** Default: the real orchestrator. */
   runAll?: typeof runAll;
+  signal?: AbortSignal;
 }
 
 /**
@@ -89,6 +90,7 @@ export async function proveTasks(options: ProveTasksOptions): Promise<Proof[]> {
     ...(options.onEvent === undefined ? {} : { onEvent: options.onEvent }),
     ...(options.labels === undefined ? {} : { labels: options.labels }),
     ...(options.docker === undefined ? {} : { docker: options.docker }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
 
   return tasks.map(({ manifest }) => {
@@ -158,7 +160,11 @@ export function referenceAgent(
       // The path is a positional argument, never script text.
       const write = await sandbox.exec(
         ["sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", file.path],
-        { timeoutMs: 30_000, input: file.content },
+        {
+          timeoutMs: 30_000,
+          input: file.content,
+          ...(spec.signal === undefined ? {} : { signal: spec.signal }),
+        },
       );
       if (write.exitCode !== 0) {
         errors.push(`couldn't write ${file.path}: ${write.stderr.trim()}`);
@@ -181,7 +187,10 @@ export function referenceAgent(
           exitReason = "timeout";
           break;
         }
-        const result = await sandbox.exec(["sh", "-c", command], { timeoutMs: left });
+        const result = await sandbox.exec(["sh", "-c", command], {
+          timeoutMs: left,
+          ...(spec.signal === undefined ? {} : { signal: spec.signal }),
+        });
         ran.push({
           command,
           exitCode: result.exitCode,

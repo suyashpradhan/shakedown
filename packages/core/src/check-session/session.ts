@@ -12,6 +12,7 @@ import {
   SCHEMA_VERSION,
   ShakedownError,
 } from "@shakedownhq/schemas";
+import { throwIfAborted } from "../abort.js";
 import { type AnalysisEvent, analyzeCheck, type CheckAnalysisResult } from "../analyze/analysis.js";
 import { createClassifier, DEFAULT_CLASSIFIER_MODEL } from "../analyze/classifier.js";
 import { writeAtomic } from "../atomic-write.js";
@@ -118,6 +119,12 @@ export interface RunCheckSessionOptions {
   maxPages?: number;
   concurrency?: number;
   onEvent?: (event: CheckSessionEvent) => void;
+  /**
+   * Stops the check wherever it is: model calls are cancelled, agent runs
+   * stopped and their containers removed, and runCheckSession throws ABORTED.
+   * What was saved before (finished runs, and check.json once written) stays.
+   */
+  signal?: AbortSignal;
   labels?: RunAllOptions["labels"];
   docker?: RunAllOptions["docker"];
   now?: () => Date;
@@ -205,12 +212,14 @@ export async function runCheckSession(
   const cacheDir = join(loaded.paths.outDir, "cache", "llm");
   const docker = options.docker === undefined ? {} : { docker: options.docker };
   const labels = options.labels === undefined ? {} : { labels: options.labels };
+  const signal = options.signal === undefined ? {} : { signal: options.signal };
+  throwIfAborted(options.signal);
 
   // 1. Tasks, proved by their reference solutions. Generation may use the whole budget.
   const { generation } = await (options.runGeneration ?? runGeneration)({
     startUrl: options.startUrl,
     loaded,
-    llm: new LlmGateway({ apiKey: options.modelKey, maxUsd: budgetUsd, cacheDir }),
+    llm: new LlmGateway({ apiKey: options.modelKey, maxUsd: budgetUsd, cacheDir, ...signal }),
     keys: options.secrets.filter((s) => s.secret.name !== options.modelKey.name),
     tasksDir,
     ...(options.generatorModel === undefined ? {} : { model: options.generatorModel }),
@@ -220,7 +229,9 @@ export async function runCheckSession(
     onEvent: (event) => emit({ type: "generation", event }),
     ...labels,
     ...docker,
+    ...signal,
   });
+  throwIfAborted(options.signal);
   const tasks = generation.tasks.flatMap((t) =>
     t.status === "accepted" && t.taskDir !== undefined ? [loadTask(t.taskDir)] : [],
   );
@@ -257,7 +268,12 @@ export async function runCheckSession(
     const judge =
       options.judge && judgeUsd > 0
         ? (options.createJudge ?? createJudge)({
-            llm: new LlmGateway({ apiKey: options.modelKey, maxUsd: judgeUsd, cacheDir }),
+            llm: new LlmGateway({
+              apiKey: options.modelKey,
+              maxUsd: judgeUsd,
+              cacheDir,
+              ...signal,
+            }),
             model: loaded.config.judge?.model ?? DEFAULT_JUDGE_MODEL,
           })
         : undefined;
@@ -270,8 +286,10 @@ export async function runCheckSession(
       onEvent: (event) => emit({ type: "run", event }),
       ...labels,
       ...docker,
+      ...signal,
     });
   }
+  throwIfAborted(options.signal);
 
   // 3. What it adds up to, in code.
   const store = new RunStore(loaded.paths.outDir);
@@ -314,7 +332,7 @@ export async function runCheckSession(
     check,
     // Analysis runs only after agents did, so its share is never empty here.
     classify: (options.createClassifier ?? createClassifier)({
-      llm: new LlmGateway({ apiKey: options.modelKey, maxUsd: analysisUsd, cacheDir }),
+      llm: new LlmGateway({ apiKey: options.modelKey, maxUsd: analysisUsd, cacheDir, ...signal }),
       model: classifierModel,
     }),
     classifierModel,
@@ -330,6 +348,7 @@ export async function runCheckSession(
     },
   });
   writeAtomic(join(dir, CHECK_FILE), `${JSON.stringify(analysed, null, 2)}\n`);
+  throwIfAborted(options.signal);
   if (!options.fix || analysis.analysis.findings.length === 0) {
     return { check: analysed, dir, analysis };
   }
@@ -342,7 +361,7 @@ export async function runCheckSession(
     check: analysed,
     analysis: analysis.analysis,
     fix: (options.createFixer ?? createFixer)({
-      llm: new LlmGateway({ apiKey: options.modelKey, maxUsd: fixUsd, cacheDir }),
+      llm: new LlmGateway({ apiKey: options.modelKey, maxUsd: fixUsd, cacheDir, ...signal }),
       model: options.fixerModel ?? DEFAULT_FIXER_MODEL,
     }),
     limit: CHECK_FIX_LIMIT,
@@ -355,6 +374,7 @@ export async function runCheckSession(
     costUsd: { ...analysed.costUsd, fixes: fixCost, total: analysed.costUsd.total + fixCost },
   });
   writeAtomic(join(dir, CHECK_FILE), `${JSON.stringify(fixed, null, 2)}\n`);
+  throwIfAborted(options.signal);
   if (!options.verify || !fixes.records.some((r) => r.status === "proposed")) {
     return { check: fixed, dir, analysis, fixes };
   }
@@ -378,7 +398,9 @@ export async function runCheckSession(
     now,
     ...labels,
     ...docker,
+    ...signal,
   });
+  throwIfAborted(options.signal);
   const verified = CheckSessionSchema.parse({
     ...fixed,
     costUsd: {

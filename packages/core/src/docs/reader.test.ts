@@ -523,3 +523,17 @@ describe("isOtherVersion", () => {
     expect(isOtherVersion("https://acme.test/docs/2.x/intro", v2)).toBe(false);
   });
 });
+
+describe("readDocs with an AbortSignal", () => {
+  it("throws ABORTED and makes no request once aborted", async () => {
+    let requests = 0;
+    const fetch: typeof globalThis.fetch = async () => {
+      requests++;
+      return new Response("<html></html>", { headers: { "content-type": "text/html" } });
+    };
+    await expect(
+      readDocs("https://docs.example.test/", { fetch, signal: AbortSignal.abort() }),
+    ).rejects.toMatchObject({ code: "ABORTED" });
+    expect(requests).toBe(0);
+  });
+});

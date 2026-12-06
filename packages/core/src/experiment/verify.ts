@@ -85,6 +85,8 @@ export interface VerifyCheckOptions {
   runAll?: (options: RunAllOptions) => Promise<RunAllResult>;
   now?: () => Date;
   onEvent?: (event: VerifyEvent) => void;
+  /** Stops the experiments' runs: verifyCheck throws ABORTED. */
+  signal?: AbortSignal;
 }
 
 export interface CheckExperimentsResult {
@@ -161,6 +163,7 @@ export async function verifyCheck(options: VerifyCheckOptions): Promise<CheckExp
           tasks,
           secrets: options.secrets,
           arms,
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
           ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
           ...(options.labels === undefined ? {} : { labels: options.labels }),
           ...(options.docker === undefined ? {} : { docker: options.docker }),

@@ -69,6 +69,8 @@ export interface ReadDocsOptions {
   fetch?: typeof fetch;
   /** For tests. */
   now?: () => Date;
+  /** Stops the read: it throws ABORTED. */
+  signal?: AbortSignal;
 }
 
 /** Which pages are in scope: same origin as the start URL, and at or under its path. */
@@ -115,6 +117,7 @@ export async function readDocs(startUrl: string, options: ReadDocsOptions = {}):
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     maxBytes: options.maxPageBytes ?? DEFAULT_MAX_PAGE_BYTES,
     userAgent: `Shakedown/${SHAKEDOWN_VERSION} (+https://github.com/suyashpradhan/shakedown)`,
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
   };
   const indexLimits: FetchLimits = {
     ...limits,

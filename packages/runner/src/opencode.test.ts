@@ -255,6 +255,16 @@ describe("runOpenCode", () => {
     timeoutMs: 60_000,
   };
 
+  it("stops the agent when the caller's signal fires", async () => {
+    const { sandbox, calls } = fakeSandbox({ stdout: fixture("write-and-cat.jsonl") });
+    const controller = new AbortController();
+    await runOpenCode(sandbox, { ...spec, signal: controller.signal });
+    const given = calls[0]?.options.signal;
+    expect(given?.aborted).toBe(false);
+    controller.abort();
+    expect(given?.aborted).toBe(true);
+  });
+
   it("passes the prompt on stdin and starts the trajectory with it", async () => {
     const { sandbox, calls } = fakeSandbox({ stdout: fixture("write-and-cat.jsonl") });
     const result = await runOpenCode(sandbox, spec);
