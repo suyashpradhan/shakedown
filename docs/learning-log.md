@@ -5474,3 +5474,82 @@ The share service: a Cloudflare Worker over R2 that accepts a gzipped share bund
 - **What's open is what users run or read:** the CLI, the bundle format, the redactor, and the pages that show their data. Anyone can check what leaves their machine and how it's displayed.
 - **What's private is operations:** limits, abuse handling, deployment config. Keeping them apart means changing a rate limit doesn't need a public release.
 - **The seam is a documented contract** (endpoints, errors, limits) kept in the public repo, with the service validating against a schema copied from a known public commit. Neither side can drift silently.
+
+## Feature: `shakedown share` uploads, `shakedown unshare` deletes
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-5`
+**ADR:** [0061](decisions/0061-share-upload.md) (contract: [0060](decisions/0060-share-api.md))
+**New dependencies:** none. `fetch` is built into Node.
+
+### What we built
+
+`shakedown share` now finishes the job. It writes and summarizes the redacted bundle as `--dry-run` does, asks, uploads those exact bytes gzipped, and prints a link and a delete token. The token is also saved to `.shakedown/shares/uploads/<id>.json` (0600). `shakedown unshare <id or link>` deletes the share with that token.
+
+### Why it's built this way
+
+- **The preview is the upload.** The gzip is made from the file just written. What you read is byte-for-byte what's sent, and served back.
+- **Asking is the default** because a link can be forwarded. Scripts say `--yes`; with no terminal, or with `--json`, nothing is asked and `--yes` is required.
+- **No default address yet.** Guessing one would point every CLI at a name that could end up owned by someone else.
+- **The token is saved before anything is printed.** It's the only way to delete the share, so it must outlive a crash.
+
+### How it works
+
+1. `resolveShareServer` takes `--server` or `SHAKEDOWN_SHARE_URL` and keeps only the origin. It requires https unless the host is this machine. This runs before the bundle is built, so a missing address fails at once.
+2. `writeShareBundle` now also returns the gzipped bytes.
+3. `uploadShare` POSTs them with `redirect: "error"` and a 2-minute timeout. Anything but `201` with the contract's shape and a link on the same origin is `SHARE_FAILED`. The service's own message is cut to one line, and the hint comes from the CLI.
+4. `deleteShare`: `204` means deleted, `404` means already gone (also a success), anything else is `SHARE_FAILED`.
+5. `shareIdFrom` takes an id or a `/s/<id>/…` link. `readUpload` refuses anything that isn't an id, so a typed path can't make it read another file.
+
+### Try it
+
+```bash
+# in the shakedown-cloud checkout
+pnpm -s exec wrangler dev --port 8799 --ip 127.0.0.1
+```
+
+```bash
+# here, in another terminal
+pnpm shakedown share --server http://127.0.0.1:8799
+```
+
+Answer `y`, open the link, then run the `shakedown unshare <id>` it prints. The link should then return 404. Done for real with the Entur checks:
+- the upload took 1.2 s;
+- the served bundle was identical to the preview file;
+- answering `n` uploaded nothing;
+- a piped run without `--yes` exited 2;
+- a wrong token got `WRONG_TOKEN` (exit 3) and the record stayed;
+- deleting by id and by link both worked, and a second delete said "already gone".
+
+### Guards (break it, see a test fail)
+
+30 breaks, all caught. The first run missed one (any 2xx accepted as an upload), and a test was added for it.
+
+| Break | Caught by |
+|---|---|
+| http allowed to any host; loopback widened to `127.*` | allows plain http only to this machine |
+| credentials kept in the URL; path kept | refuses a URL with credentials…; takes --server over the environment… |
+| empty `SHAKEDOWN_SHARE_URL` treated as set; env beats `--server` | needs a share service…; takes --server over the environment… |
+| server checked after building | --json never asks: it needs --yes |
+| `--public` ignored | --public asks for a listed share… |
+| redirects followed; any 2xx accepted; answer not validated; link on another site trusted | the uploadShare tests |
+| service message multi-line; its hint replaced; timeout not named | keeps the service's message to one bounded line; a refusal is an environment error…; says when the service didn't answer in time |
+| no prompt; any answer is yes; no terminal check; `--json` asks | asks first…; --json never asks… |
+| token not saved; other bytes uploaded | --public asks…; on yes, uploads exactly the bundle file… |
+| 404 on delete fails; no `Authorization`; record kept after delete; saved token or link's site ignored | the unshare tests |
+| `readUpload` / `shareIdFrom` accept any path | never reads a path that isn't a share id; refuses anything else |
+
+### What could break
+
+- **No service is deployed:** sharing needs `--server` until 5.7.
+- **The service's schema lags the CLI's:** a new bundle field gets `INVALID_BUNDLE` until the service is synced and redeployed.
+- **`--token` on the command line lands in shell history.**
+- **The saved tokens can delete the shares.** Anyone who can read `.shakedown/shares/uploads/` can do that, but nothing more.
+
+### Interview question
+
+**Q: The upload gets a `200` with a valid-looking share in the body. Why does the CLI refuse it?**
+
+**Model answer:**
+- **The contract says `201`.** A different success most likely means something else answered: a captive portal, a proxy, or the wrong service at that address.
+- **Accepting it would be worse than failing.** The CLI would hand the user a link and a token for a share that may not exist, and the token might be someone else's made-up value.
+- **It's one of three checks on the answer:** status, shape and origin. Each is cheap, and together they make "Shared: <link>" a statement the CLI can stand behind.

@@ -610,13 +610,16 @@ Exit codes:
 
 ### `shakedown share [checkId]`
 
-Builds a check's share bundle: its report and every run it links to, redacted ([ADR 0057](decisions/0057-redactor.md), [ADR 0058](decisions/0058-share-bundle.md)). For now it only works with `--dry-run`, which writes the bundle for you to read and uploads nothing. Uploading arrives with the share service.
+Builds a check's share bundle: its report and every run it links to, redacted ([ADR 0057](decisions/0057-redactor.md), [ADR 0058](decisions/0058-share-bundle.md)). It writes the bundle for you to read, asks, then uploads it and prints a link and a delete token ([ADR 0061](decisions/0061-share-upload.md)). `--dry-run` stops after writing it.
 
 | Option | Description |
 |---|---|
 | `[checkId]` | Which check, as named under `.shakedown/checks/`. Default: the newest |
 | `-c, --config <path>` | Config file to use, for its `outDir`, its keys and the folder its `.env` is in. Default: `shakedown.config.ts` here, if there is one |
-| `--dry-run` | Write the bundle to `.shakedown/shares/<checkId>.json` and say what's in it. Required for now |
+| `--dry-run` | Write the bundle to `.shakedown/shares/<checkId>.json`, say what's in it, and upload nothing |
+| `-y, --yes` | Upload without asking. Required with no terminal (CI, a pipe) and with `--json` |
+| `--public` | Also list the share in the public index. Default: unlisted |
+| `--server <url>` | The share service. Default: `$SHAKEDOWN_SHARE_URL`. Must be https, except to this machine |
 
 ```
 $ shakedown share 20261204-182216-developer-entur-org-64a5 --dry-run
@@ -641,18 +644,60 @@ That's real output.
 
 If a known key's value is still there afterwards, it stops with an internal error and writes nothing.
 
-The file is readable JSON, only you can read it, and it's inside `.shakedown/`, which git ignores. A later preview replaces it. The upload will send the same bytes, compressed. To see the page it makes: `shakedown view --share <file>`.
+The file is readable JSON, only you can read it, and it's inside `.shakedown/`, which git ignores. A later preview replaces it. The upload sends exactly these bytes, compressed. To see the page it makes: `shakedown view --share <file>`.
 
-With `--json`, stdout has `dryRun`, `path`, `bytes`, `gzipBytes`, `runs`, `omitted` and `redaction`.
+**Uploading.** Without `--dry-run` it writes and summarizes the bundle the same way, then asks:
+
+```
+$ shakedown share 20261204-181109-developer-entur-org-ffa8 --server http://127.0.0.1:8799
+…
+Upload it to http://127.0.0.1:8799, unlisted: anyone with the link can read it? [y/N] y
+
+Shared: http://127.0.0.1:8799/s/ju4j5hu4leytt3nwuoyuzi34um/
+  Unlisted: it isn't in any index, but anyone with the link can read it.
+Delete token: sd_del_…
+  Saved in .shakedown/shares/uploads/ju4j5hu4leytt3nwuoyuzi34um.json. It's shown here once; keep it if you'll delete from another machine.
+To delete it: shakedown unshare ju4j5hu4leytt3nwuoyuzi34um
+```
+
+That's real output from the share service running locally (`wrangler dev`), with the token cut short here. Anything but `y` or `yes` uploads nothing. There's no default service until one is deployed: set `SHAKEDOWN_SHARE_URL` or pass `--server`.
+
+The token deletes that one share, and only it can. It's saved where only you can read it (`.shakedown/shares/uploads/<id>.json`), so `shakedown unshare` finds it.
+
+With `--json`, stdout has `dryRun`, `path`, `bytes`, `gzipBytes`, `runs`, `omitted` and `redaction`; after an upload also `id`, `url`, `listed`, `deleteToken`, `savedTo` and `packedBytes`.
 
 Exit codes:
 
 | Code | When |
 |---|---|
-| 0 | The bundle was written |
-| 2 | No `--dry-run`, no such check, or a bad config |
-| 3 | A check or run file is damaged |
+| 0 | The bundle was written, and uploaded unless you said no or `--dry-run` |
+| 2 | No share service set, a bad `--server`, no terminal and no `--yes`, no such check, or a bad config |
+| 3 | A check or run file is damaged, or the share service couldn't be reached or refused the upload (`SHARE_FAILED`) |
 | 70 | A known key survived redaction (a bug: please report it, without the file) |
+
+### `shakedown unshare <share>`
+
+Deletes a share made with `shakedown share` ([ADR 0061](decisions/0061-share-upload.md)). It doesn't ask: naming the share is the decision.
+
+| Option | Description |
+|---|---|
+| `<share>` | The share's id, or its link (any page of it) |
+| `--token <token>` | The delete token. Default: the one saved when it was shared |
+| `--server <url>` | The share service. Default: where it was shared, else the link's site, else `$SHAKEDOWN_SHARE_URL` |
+| `-c, --config <path>` | Config file to use, for its `outDir` |
+
+```
+$ shakedown unshare fmgwohz4hxlibywgowjtlwqxiu
+Deleted share fmgwohz4hxlibywgowjtlwqxiu.
+```
+
+A share that's already gone counts as deleted: it says `was already gone` and exits 0. Either way the saved token is removed. With `--json`, stdout has `id`, `server`, `deleted` and `alreadyGone`.
+
+| Code | When |
+|---|---|
+| 0 | Deleted, or already gone |
+| 2 | Not a share id or link, or no token saved or given |
+| 3 | A wrong token, or the share service couldn't be reached (`SHARE_FAILED`); the saved token is kept |
 
 ### Errors
 
@@ -696,6 +741,7 @@ hint: See the task format in docs/tasks.md.
 | `DOCS_UNREADABLE` | environment | 3 | No page of the docs URL could be read, or its `robots.txt` disallows it or says no to AI input |
 | `LLM_FAILED` | environment | 3 | A call to the model provider failed, or its answer didn't match the expected shape |
 | `BUDGET_EXCEEDED` | config | 2 | The spend limit for model calls (generating tasks, judging) has been reached |
+| `SHARE_FAILED` | environment | 3 | The share service couldn't be reached, refused the request (its own code is in the message), or answered with something that isn't a share |
 | `INTERNAL` | internal | 70 | Shakedown detected a state that should be impossible: a bug |
 
 Codes are stable once released; new ones are added as features need them. `shakedown doctor` reports them as failed checks; `shakedown run` stops on them, except a single run's `SANDBOX_FAILED`, which becomes that run's `error` verdict.
@@ -781,7 +827,6 @@ That's real output, on stdout; the usual `error [INVALID_ARGUMENT]: …` and `hi
 |---|---|---|
 | `shakedown runs` | List and inspect past runs | 1 |
 | `shakedown init` | Interactive setup; writes `shakedown.config.ts` | 2 |
-| `shakedown share [checkId]` (upload) | Confirm, upload, print the link and a delete token | 5 |
 | `shakedown export --format hurdle` | Export tasks to another benchmark format | 7 |
 
 Ctrl+C during any of these will stop gracefully, remove containers and keep partial results, as it does for `shakedown run`.

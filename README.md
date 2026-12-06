@@ -105,6 +105,8 @@ pnpm install
 | `pnpm shakedown view` | Serve the dashboard for the checks in `.shakedown/` on `127.0.0.1` ([cli.md](docs/cli.md#shakedown-view)) |
 | `pnpm shakedown view --share <file>` | Show a share bundle as its share page will look, on `127.0.0.1` ([cli.md](docs/cli.md#previewing-a-share-page)) |
 | `pnpm shakedown share --dry-run` | Write a check's redacted share bundle to `.shakedown/shares/` and say what's in it; uploads nothing ([cli.md](docs/cli.md#shakedown-share-checkid)) |
+| `pnpm shakedown share --server <url>` | Upload it after asking, and print a link and a delete token; no service is deployed yet ([cli.md](docs/cli.md#shakedown-share-checkid)) |
+| `pnpm shakedown unshare <id>` | Delete a share with its saved token ([cli.md](docs/cli.md#shakedown-unshare-share)) |
 | `pnpm shakedown label` / `calibrate` | Label the judge's calibration set by hand, then measure the judge against the labels ([calibration.md](docs/calibration.md)) |
 | `pnpm changeset` | Describe a user-visible change for the next release |
 
