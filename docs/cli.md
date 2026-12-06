@@ -10,7 +10,7 @@ Every command, flag and exit code. A command appears under **Available** only on
 |---|---|
 | `-h, --help` | Show help and exit 0 |
 | `-v, --version` | Print the Shakedown version and exit 0 |
-| `--json` | On every command except `review` and `label` (which ask questions): print the result as one JSON document on stdout. See [JSON output](#json-output) |
+| `--json` | On every command except `review` and `label` (which ask questions) and `view` (which runs until stopped): print the result as one JSON document on stdout. See [JSON output](#json-output) |
 
 Running `shakedown` with no arguments prints help and exits 0.
 
@@ -273,6 +273,8 @@ Record: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/check.json
 Analysis: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/analysis.json
 Fixes: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/fixes.json
 Experiments: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/experiments.json
+
+See every run, finding and fix in the dashboard: shakedown view
 ```
 
 The output above is illustrative: tasks, pass rates, findings, fixes, lift, cost and time are made up. The summary is ordered most important first ([ADR 0048](decisions/0048-json-output-and-final-summary.md)):
@@ -280,7 +282,8 @@ The output above is illustrative: tasks, pass rates, findings, fixes, lift, cost
 - each task's passes;
 - the top 3 findings, each with its fix and measured lift, in the same layout as `shakedown analyze` below;
 - cost and how long the whole check took;
-- every file it saved.
+- every file it saved;
+- a pointer to [`shakedown view`](#shakedown-view), when any run ran.
 
 `✓` means every run of the task passed, `✗` none, `~` some. Runs that hit an infrastructure error are left out of pass rates and averages, and listed as errors.
 
@@ -526,6 +529,45 @@ Exit codes:
 | 2 | A bad option or config, no set, or no labelled runs |
 | 3 | The key isn't set, or a set file is damaged |
 
+### `shakedown view`
+
+Serves the dashboard on this machine and opens it in the browser ([ADR 0050](decisions/0050-report-bundle-and-view-server.md)). It reads every check under the output folder (`.shakedown/checks/`), with its runs, findings, fixes and experiments, and runs until Ctrl+C. Works without a config file; with one, it uses its `outDir`.
+
+| Option | Description |
+|---|---|
+| `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` here, if there is one |
+| `-p, --port <n>` | Port to listen on, 1–65535. Default: a free one |
+| `--no-open` | Don't open a browser; just print the address |
+
+```
+$ shakedown view
+Dashboard: http://127.0.0.1:47651/
+Reading .shakedown · 5 checks · Ctrl+C to stop
+```
+
+That's real output. The address is on stdout; the rest is on stderr. If no browser can be opened (a server, a container), it says so: open the address yourself.
+
+The dashboard pages arrive in the next steps of Phase 4. For now `/` is a placeholder, and the data is in the API.
+
+**The API**: read-only JSON, the same data the dashboard shows. The shapes are in [report-format.md](report-format.md#report-bundle).
+
+| Path | Answer |
+|---|---|
+| `/api/reports` | Every check, newest first: id, URL, start time, models, runs, pass rate, score, cost. A damaged check is listed with its `problem` |
+| `/api/reports/<checkId>` | The check's report bundle |
+| `/api/runs/<runId>` | Everything saved for one run: meta, verdict, trajectory, HTTP recording, diff |
+
+A check or run that isn't there gets 404, and a damaged file 500, each with the [JSON error](#json-output) and a hint.
+
+**Who can reach it.** Only this machine: it listens on 127.0.0.1. It answers only requests addressed to `127.0.0.1:<port>` or `localhost:<port>`, so a web page can't read it by pointing its own domain at your machine. It sends no CORS headers, accepts only GET, and tells the browser not to cache or frame anything.
+
+Exit codes:
+
+| Code | When |
+|---|---|
+| 0 | Stopped with Ctrl+C |
+| 2 | A bad option or config, or the `--port` is taken |
+
 ### Errors
 
 Usage mistakes print a one-line error and a hint to stderr, then exit 2:
@@ -653,7 +695,6 @@ That's real output, on stdout; the usual `error [INVALID_ARGUMENT]: …` and `hi
 |---|---|---|
 | `shakedown runs` | List and inspect past runs | 1 |
 | `shakedown init` | Interactive setup; writes `shakedown.config.ts` | 2 |
-| `shakedown view` | Open the local dashboard | 4 |
 | `shakedown share [reportId]` | Redact, preview, confirm, upload, print link | 5 |
 | `shakedown export --format hurdle` | Export tasks to another benchmark format | 7 |
 

@@ -4382,3 +4382,110 @@ Also checked by hand: the view with scripted events in a real pseudo-terminal (P
 - **Don't let the UI library own signals.** Ink can handle Ctrl+C itself; turn that off so the existing handler removes containers and exits 130.
 - **Make the logic testable without a terminal.** A pure board that turns events into lines, and a thin render layer. Then test the edges a terminal hides, like waiting for a slow stream to finish writing before printing the summary.
 - **Don't make every command pay for it.** Import the UI lazily; measure startup before and after.
+
+## Feature: the report bundle, and `shakedown view`'s local server
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-4`
+**ADR:** [0050](decisions/0050-report-bundle-and-view-server.md)
+**New dependencies:** `hono` 4.13.23, `@hono/node-server` 2.1.11. Neither has dependencies of its own.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/report.ts` | `ReportBundleSchema`, `ReportListingSchema`, `RunDetailSchema`, `ReportProblemSchema` |
+| `core/src/report/bundle.ts` | `listReports(outDir)`, `readReport(outDir, checkId)`, `readRunDetail(outDir, runId)`: read-only, from the files |
+| `cli/src/view/server.ts` | `createViewApp` (the Hono app: Host check, GET only, security headers, three endpoints) and `startViewServer` (127.0.0.1, free port, a clear error when the port is taken) |
+| `cli/src/view/open-browser.ts` | `openBrowser` with the platform's opener and no shell; `waitForStop` for Ctrl+C and SIGTERM |
+| `cli/src/commands/view.ts` | `shakedown view [-c] [-p] [--no-open]` |
+| `cli/src/commands/check.ts` | The summary ends with a pointer to `shakedown view` when any run ran |
+| Tests | 7 in `bundle.test.ts`, 10 in `server.test.ts` (the API, the server, the command), and the summary tests |
+
+### Why it exists
+
+The dashboard needs data, and the spec asks that its components take "a report bundle as props", so Phase 5's share pages can render the same components from an uploaded file. The bundle comes first, then a server that hands it out. The pages come in 4.4.
+
+### How it works
+
+**One request, `GET /api/reports/<checkId>`:**
+1. The middleware sets the security headers, then checks the Host header against `127.0.0.1:<port>` and `localhost:<port>`. Anything else gets 403. Anything but GET or HEAD gets 405.
+2. The route calls `readReport(outDir, checkId)`.
+3. `readReport` validates the id as path-safe, finds the folder, and reads `check.json` (any failure here is the request's failure).
+4. For `analysis.json`, `fixes.json` and `experiments.json`: missing means null. Damaged means null, plus an entry in `problems` with the file, message and hint.
+5. It loads each task folder in `tasks/`, with the same rule for a bad task.
+6. Hono returns the bundle as JSON. A `ShakedownError` becomes the `--json` error shape: 404 for not found, 500 otherwise.
+
+**Why the Host check.** Binding to 127.0.0.1 keeps other machines out, but not web pages. A page on `attacker.example` can make its DNS answer 127.0.0.1 a moment after loading. The browser then treats `http://attacker.example:<port>/api/...` as same-origin with the page, and lets it read the answer. That's DNS rebinding. The request still says `Host: attacker.example:<port>`, so checking Host stops it. Not sending CORS headers doesn't, because the browser thinks it's same-origin.
+
+**Why load Hono lazily.** Importing it from the context made every command 20 ms slower (0.19 to 0.21 s). Now `defaultDeps.startViewServer` imports the server module when called.
+
+**What the five real checks look like.** All five build valid bundles of 25 to 220 KB, in 4 to 39 ms. Their listing shows `score: null`, because their `analysis.json` files predate the score. `shakedown analyze` adds it, using cached classifications.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect 883 tests passing and 16 skipped in 100 files.
+
+Free, against your saved checks:
+
+```bash
+node packages/cli/dist/bin.js view
+```
+
+Expect `Dashboard: http://127.0.0.1:<port>/`, then `Reading .shakedown · 5 checks · Ctrl+C to stop`, and your browser opening a placeholder page. Click through to `/api/reports`. Ctrl+C stops it with exit code 0.
+
+With it running, in another terminal (use its port):
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" -H "Host: attacker.example" http://127.0.0.1:<port>/api/reports
+```
+
+Expect `403`.
+
+Guards broken on purpose (17 of 17 caught; three needed new tests):
+
+| Break | Caught by |
+|---|---|
+| `server.ts`: any Host is answered | "only answers requests addressed to itself, …" |
+| `server.ts`: POST is answered | "is read-only, never cached, framed or shared with other origins" |
+| `server.ts`: answers can be cached | the same test |
+| `server.ts`: not found is a 500 | "answers a check or run that isn't there with 404 …" |
+| `server.ts`: listens on every interface | Uncaught at first. The server now reports its bound address, and "listens on 127.0.0.1 on a free port, …" checks it |
+| `server.ts`: a taken port has no hint | "says when the port is taken, and what to do" |
+| `view.ts`: the browser opens with `--no-open` | "with --no-open only prints the address, …" |
+| `view.ts`: the server isn't closed | Uncaught at first. "serves the dashboard until stopped, …" now checks the address stops answering |
+| `view.ts`: no word when there are no checks | "serves the dashboard until stopped, …" |
+| `bundle.ts`: a damaged file fails the whole report | "still shows the rest when a file is damaged, …" |
+| `bundle.ts`: a bad task fails the whole report | the same test |
+| `bundle.ts`: checks listed oldest first | "lists every check newest first, …" |
+| `bundle.ts`: the check id isn't validated | Uncaught at first: `findCheck` keeps only the id's last part, so `../checks` failed anyway. Now `../elsewhere/<a real id>`, which would read the real check, must be refused |
+| `bundle.ts`: a missing run is "unreadable", not "not found" | "refuses a run that doesn't exist, or an id that isn't one" |
+| `bundle.ts`: the diff is left out | "returns everything saved for a run: …" |
+| `check.ts`: no `view` hint | the two summary tests |
+| `check.ts`: a `view` hint when nothing ran | "says when nothing was run, and why" |
+
+Also checked by hand: the real binary on the real `.shakedown`. It listed the 5 checks, served a 225 KB bundle and a 1 MB run, gave 404 for a missing check and for `../../etc`, 403 for a foreign Host and 405 for POST, showed the security headers with no CORS, and stopped on SIGINT. Not checked: opening a browser (all runs used `--no-open`).
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The dashboard is opened as `http://[::1]:<port>/` or another name | 403 "only answers at …" | Use the printed address |
+| A check folder from a newer Shakedown | That check is listed with a "written by a newer Shakedown" problem | Upgrade |
+| Very large runs (long agent sessions) | `/api/runs/<id>` takes a moment and a few MB | Expected; the bundle stays small because runs are apart |
+| A machine with no browser opener | "Couldn't open a browser here" | Open the address by hand, or use `--no-open` |
+
+### Interview question
+
+**Q: Your CLI starts a local web server that shows private data. It only listens on 127.0.0.1. Is that enough?**
+
+**Model answer:** No. Loopback keeps other machines out, but the browser is a client on this machine that runs code from any website:
+- **DNS rebinding.** A page can get its own domain to resolve to 127.0.0.1. The browser then treats your server as the page's own origin, so CORS doesn't help. The request's Host header still names the attacker's domain, so answer only your own Host values.
+- **No CORS headers**, so other origins can't read answers the normal way.
+- **Read-only.** Accept only GET, so a forged form can't change anything.
+- **Headers for the rest.** `no-store` (no copies in caches), `X-Frame-Options: DENY` (no framing), `nosniff`, `Cross-Origin-Resource-Policy: same-origin`.
+- **What it doesn't stop:** other users' processes on the same machine. That needs a token, and is worth it when the data is sensitive. Here the files hold only placeholders for keys and are readable by their owner only, so it was offered as an option, not the default.
+- **Validate ids as ids**, not just as paths that happen to resolve. Taking the last part of a path is not a check.

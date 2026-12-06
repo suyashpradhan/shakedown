@@ -95,8 +95,23 @@ calibration/
 | `labels.json` | `LabelsSchema` | `labels`: per run, `runId`, `labelledAt` and `criteria` (`id`, `answer` `met`/`not_met`, optional `note`). A skipped criterion is absent |
 | `report.json` | `CalibrationReportSchema` | `model`, `runs` judged, `notJudged`, `runLevel` and `criterionLevel` (each `n`, `agreement`, `kappa` (null when undefined), `falseFails`, `misses`), `unsure`, `disagreements` (`runId`, `criterionId`, `human`, `judge`, `rationale`), `labelMismatches` (`runId`, `criterionId`, `expected`, `human`) and `costUsd` |
 
-## Report bundle (planned, Phase 5)
+## Report bundle
 
-A single portable file describing one check session: targets, tasks, run summaries, selected trajectories, findings, fixes, experiments and the score. It's the input for the dashboard's components and for hosted share pages.
+One check's files joined into one object, `ReportBundleSchema` ([ADR 0050](decisions/0050-report-bundle-and-view-server.md)). `shakedown view` builds it from the files on every request, and the dashboard's components take it as props. Phase 5's share pages will take the same object from an uploaded file.
 
-Before any export or upload, the bundle goes through the redactor, which removes API keys, tokens, emails and local file paths. The user sees exactly what will be uploaded and confirms it first.
+| Field | Contents |
+|---|---|
+| `schemaVersion`, `checkId` | |
+| `check` | `check.json` |
+| `tasks` | Each task in the check's `tasks/` folder: `manifest` (`task.yaml`) and `prompt` (`prompt.md`), sorted by id |
+| `analysis` | `analysis.json`, or `null` before `shakedown analyze` |
+| `fixes` | `fixes.json`, or `null` |
+| `experiments` | `experiments.json`, or `null` |
+| `problems` | Each file that couldn't be read: `file` (e.g. `fixes.json`, `tasks/<id>`), `message`, `hint`. That file's field is `null`; the rest still reads |
+
+A run's full record is a separate object, `RunDetailSchema`: `runId`, `meta`, `verdict` (absent if it never finished), `trajectory`, `http` and `diff` (the text of `workspace.diff`, empty when nothing changed).
+
+The list of checks is `ReportListingSchema`: `checkId`, and, when `check.json` reads, `startUrl`, `startedAt`, `models` (ids), `runs`, `passRate`, `score` (`null` when not analysed or saved before the score existed) and `costUsd` (the total). Otherwise `problem` says why.
+
+**Planned for Phase 5:** a portable file built from the bundle, with selected trajectories, after the redactor removes API keys, tokens, emails and local file paths. The user sees exactly what will be uploaded and confirms it first.
+

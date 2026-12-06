@@ -51,7 +51,7 @@ schemas  ◄── runner ◄── core ◄── cli
 | `@shakedown-dev/runner` | public | Docker sandbox, proxy, agent adapters, cleanup | Skeleton |
 | `@shakedown-dev/core` | public, **the** API | Everything else; re-exports `schemas` | Skeleton (`SHAKEDOWN_VERSION`) |
 | `@shakedown-dev/cli` | public, `bin: shakedown` | Commands, prompts, output, exit codes. Thin: no domain logic | `--help`, `--version`, exit codes |
-| `@shakedown-dev/dashboard` | private, bundled into the CLI | Local web UI over the same data | Placeholder |
+| `@shakedown-dev/dashboard` | private, bundled into the CLI | Local web UI over the same data | Placeholder; its server and API are in the CLI ([ADR 0050](decisions/0050-report-bundle-and-view-server.md)) |
 
 All four published packages share one version number ([ADR 0009](decisions/0009-versioning-with-changesets.md)).
 
@@ -89,6 +89,8 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Fixer | core + cli | `shakedown fix [findingId]`: one change per finding, by category and target: anchored edits to the finding's docs page (or one the model picks), an `AGENTS.md` (also for an agent limitation whose runs never read the docs, [ADR 0044](decisions/0044-agents-file-for-unread-docs.md)), or an error message (not verifiable). The model sees the failed runs, the docs and the reference solution; code applies the edits and refuses missing or repeated quotes, uncited answers, oversize changes, copies of the task's prompt and the task's own ids or file names ([ADR 0045](decisions/0045-fixes-without-task-values.md)), with one repair. Saved to the check's `fixes.json` ([ADR 0041](decisions/0041-fixer.md)) | 3 ✓ |
 | Experiments | core + cli | `shakedown verify [fixId]`: the finding's tasks re-run in a baseline and a fix arm, alternating, 5 runs per task and arm. A docs patch is served by the proxy in both arms (as read, and patched, both markdown); an `AGENTS.md` goes into the fix arm's workspace. Lift is computed in code with a 95% Newcombe interval and holds only when the interval is above 0; runs that met the fix are counted and reported, not filtered. Saved to the check's `experiments.json` ([ADR 0042](decisions/0042-experiments.md)) | 3 ✓ (no real target yet) |
 | Scoring | core | Shakedown Score, in code, saved in `analysis.json` and printed first by `analyze` and `check`: the average across tasks of how often agents passed, a pass after wrong requests counting ¾, with failures blamed on the task or the sandbox left out ([ADR 0047](decisions/0047-shakedown-score.md)) | 3 ✓ |
+| Report bundle | core | A check's files joined into one object for the dashboard and, later, share pages; damaged files listed as problems; a run's full record apart ([ADR 0050](decisions/0050-report-bundle-and-view-server.md)) | 4 ✓ |
+| Local server | cli | `shakedown view`: a read-only JSON API with Hono on 127.0.0.1, a free port, answering only its own Host; opens the browser ([ADR 0050](decisions/0050-report-bundle-and-view-server.md)) | 4 ✓ |
 | Dashboard | dashboard | Overview, runs, findings, fixes, experiments | 4 |
 | Report bundler + redactor | core | Portable, secret-free report bundle | 5 |
 
