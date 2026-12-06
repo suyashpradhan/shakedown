@@ -300,6 +300,21 @@ describe("shakedown share, uploading", () => {
     });
   });
 
+  it("--public warns that a check without a score won't be listed", async () => {
+    const h = harness({ answer: () => created(true) });
+    await run(
+      ["node", "shakedown", "share", "--server", SERVER, "--yes", "--public"],
+      h.io,
+      h.deps,
+    );
+    expect(h.out()).toContain("no Shakedown Score, so the public index won't list it");
+    expect(h.out()).toContain(`shakedown analyze ${CHECK}`);
+    expect(h.out()).toContain("listed once it has been reviewed");
+    const quiet = harness();
+    await run(["node", "shakedown", "share", "--server", SERVER, "--yes"], quiet.io, quiet.deps);
+    expect(quiet.out()).not.toContain("Shakedown Score");
+  });
+
   it("--json never asks: it needs --yes", async () => {
     const h = harness({ interactive: true, answers: ["y"] });
     expect(

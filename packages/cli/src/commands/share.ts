@@ -79,6 +79,11 @@ export function registerShare(program: Command, ctx: CliContext): void {
       const written = writeShareBundle(outDir, bundle);
       const color = io.color ?? false;
       io.stdout(formatShare(bundle, written, color, server === undefined));
+      if (listed && (bundle.report.analysis?.score ?? null) === null) {
+        io.stdout(
+          `${painter(color)("yellow", "This check has no Shakedown Score, so the public index won't list it.")} Run \`shakedown analyze ${checkId}\` first to give it one.\n`,
+        );
+      }
       const summary = {
         path: written.path,
         bytes: written.bytes,
@@ -154,7 +159,7 @@ export function formatUploaded(
     "",
     `Shared: ${paint("bold", uploaded.url)}`,
     uploaded.listed
-      ? "  Listed in the public index."
+      ? "  Submitted to the public index: it's listed once it has been reviewed."
       : "  Unlisted: it isn't in any index, but anyone with the link can read it.",
     `Delete token: ${uploaded.deleteToken}`,
     `  Saved in ${displayPath(savedTo, process.cwd())}. It's shown here once; keep it if you'll delete from another machine.`,
