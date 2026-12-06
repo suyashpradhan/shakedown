@@ -9,6 +9,7 @@ import { registerGenerate } from "./commands/generate.js";
 import { registerReview } from "./commands/review.js";
 import { registerRun } from "./commands/run.js";
 import { registerVerify } from "./commands/verify.js";
+import { registerView } from "./commands/view.js";
 import {
   type CliContext,
   type CliDeps,
@@ -63,6 +64,7 @@ export function createProgram(ctx: CliContext): Command {
   registerReview(program, ctx);
   registerLabel(program, ctx);
   registerCalibrate(program, ctx);
+  registerView(program, ctx);
 
   return program;
 }

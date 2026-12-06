@@ -119,6 +119,8 @@ describe("formatCheckSummary", () => {
         "Tasks: .shakedown/checks/20261204-120000-open-meteo-test-ab12/tasks (copy them into tasks/ to run them again with shakedown run)",
         "Record: .shakedown/checks/20261204-120000-open-meteo-test-ab12/check.json",
         "",
+        "See every run, finding and fix in the dashboard: shakedown view",
+        "",
       ].join("\n"),
     );
   });
@@ -131,6 +133,8 @@ describe("formatCheckSummary", () => {
     );
     expect(none).toContain("No task survived, so nothing was run.");
     expect(none).not.toContain("Tasks:");
+    // Nothing ran, so there's nothing to see in the dashboard.
+    expect(none).not.toContain("shakedown view");
     const spent = formatCheckSummary(
       session({
         runs: [],
@@ -586,11 +590,13 @@ describe("shakedown check", () => {
     );
     expect(text).toContain("0 fixes proposed, not verified.");
     expect(text).toContain("Cost $0.6223 of $5 · tasks $0.6100 · agents $0.0123 · took 12m 34s");
-    expect(lines.slice(-5)).toEqual([
+    expect(lines.slice(-7)).toEqual([
       "Tasks: .shakedown/checks/20261204-120000-open-meteo-test-ab12/tasks (copy them into tasks/ to run them again with shakedown run)",
       "Record: .shakedown/checks/20261204-120000-open-meteo-test-ab12/check.json",
       "Analysis: .shakedown/checks/20261204-120000-open-meteo-test-ab12/analysis.json",
       "Fixes: .shakedown/checks/20261204-120000-open-meteo-test-ab12/fixes.json",
+      "",
+      "See every run, finding and fix in the dashboard: shakedown view",
       "",
     ]);
   });

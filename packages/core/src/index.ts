@@ -266,6 +266,7 @@ export {
   runAll,
   type ServedPage,
 } from "./orchestrator.js";
+export { listReports, readReport, readRunDetail } from "./report/bundle.js";
 export {
   newRunId,
   RUN_FILES,

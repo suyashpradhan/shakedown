@@ -26,6 +26,8 @@ import {
 } from "@shakedown-dev/core";
 import { ExitCode } from "./exit-codes.js";
 import { openTerminalPrompt, type Prompt } from "./prompt.js";
+import { openBrowser, waitForStop } from "./view/open-browser.js";
+import type { startViewServer } from "./view/server.js";
 
 /** Where the CLI writes. Tests pass in buffers instead of the real streams. */
 export interface CliIo {
@@ -102,6 +104,10 @@ export interface CliDeps {
   readFixes: typeof readFixes;
   verifyCheck: typeof verifyCheck;
   openPrompt: () => Prompt;
+  startViewServer: typeof startViewServer;
+  openBrowser: (url: string) => Promise<boolean>;
+  /** Resolves when `shakedown view` should stop: Ctrl+C or SIGTERM. */
+  waitForStop: () => Promise<void>;
 }
 
 export const defaultDeps: CliDeps = {
@@ -129,6 +135,10 @@ export const defaultDeps: CliDeps = {
   readFixes,
   verifyCheck,
   openPrompt: openTerminalPrompt,
+  // Hono loads only for `shakedown view`.
+  startViewServer: async (options) => (await import("./view/server.js")).startViewServer(options),
+  openBrowser,
+  waitForStop,
 };
 
 /** Shared by every command for one invocation. */

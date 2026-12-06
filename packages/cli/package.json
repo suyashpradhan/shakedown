@@ -19,8 +19,10 @@
     "!**/*.test.*"
   ],
   "dependencies": {
+    "@hono/node-server": "2.1.11",
     "@shakedown-dev/core": "workspace:*",
     "commander": "15.1.0",
+    "hono": "4.13.23",
     "ink": "8.0.0",
     "react": "19.3.1"
   },

@@ -13,6 +13,7 @@ export * from "./fix.js";
 export * from "./generation.js";
 export * from "./http.js";
 export * from "./judge.js";
+export * from "./report.js";
 export * from "./run.js";
 export * from "./task.js";
 export * from "./trajectory.js";

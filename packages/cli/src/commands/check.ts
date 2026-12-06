@@ -362,6 +362,12 @@ export function formatCheckSummary(
   if (extras.experiments !== undefined) {
     lines.push(paint("dim", `Experiments: ${displayPath(extras.experiments.path, cwd)}`));
   }
+  if (check.runs.length > 0) {
+    lines.push(
+      "",
+      `See every run, finding and fix in the dashboard: ${paint("bold", "shakedown view")}`,
+    );
+  }
   if (check.tasksAccepted === 0) {
     lines.push(
       "No task survived, so nothing was run. The generation record says why for each idea.",
