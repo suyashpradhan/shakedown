@@ -88,7 +88,10 @@ describe("the dashboard's files", () => {
   function built(): string {
     const dir = join(out, "dashboard");
     mkdirSync(join(dir, "assets"), { recursive: true });
-    writeFileSync(join(dir, "index.html"), '<!doctype html><script src="/assets/app-1a2b.js"></script>');
+    writeFileSync(
+      join(dir, "index.html"),
+      '<!doctype html><script src="/assets/app-1a2b.js"></script>',
+    );
     writeFileSync(join(dir, "assets", "app-1a2b.js"), "console.log(1)");
     writeFileSync(join(dir, "assets", "notes.txt"), "not served");
     return dir;
