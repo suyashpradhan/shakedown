@@ -24,7 +24,7 @@ The user approved adding `zod` (4.6.7, no runtime dependencies) for this.
 
 ## Decision
 
-zod 4, in `@shakedown-dev/schemas`. One `XSchema` and one inferred type `X` per concept. Rules:
+zod 4, in `@shakedownhq/schemas`. One `XSchema` and one inferred type `X` per concept. Rules:
 
 - **Files people write use `z.strictObject`**, which rejects unknown keys. A typo such as `timeout:` instead of `timeoutSec:` fails loudly instead of being ignored.
 - **Files Shakedown writes use `z.object`**, which drops unknown keys. A file from a newer Shakedown that only added an optional field can still be read.

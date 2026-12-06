@@ -2,12 +2,12 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DOCKER_LABEL_PREFIX } from "@shakedown-dev/runner";
+import { DOCKER_LABEL_PREFIX } from "@shakedownhq/runner";
 import {
   type ShakedownConfigInput,
   ShakedownConfigSchema,
   ShakedownError,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { LoadedConfig } from "./config.js";
 import { HostPauseWatch } from "./host-pause.js";

@@ -1,6 +1,6 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { PageMapSchema, ShakedownError } from "@shakedown-dev/schemas";
+import { PageMapSchema, ShakedownError } from "@shakedownhq/schemas";
 import { afterEach, describe, expect, it } from "vitest";
 import { DocsScope, isOtherVersion, readDocs } from "./reader.js";
 

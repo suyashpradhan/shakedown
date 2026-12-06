@@ -1,4 +1,4 @@
-import type { DoctorCheck, DoctorOptions } from "@shakedown-dev/core";
+import type { DoctorCheck, DoctorOptions } from "@shakedownhq/core";
 import { describe, expect, it } from "vitest";
 import { defaultDeps } from "../context.js";
 import { ExitCode } from "../exit-codes.js";

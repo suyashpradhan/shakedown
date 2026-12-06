@@ -1,4 +1,4 @@
-import type { CheckResult, CheckSpec, HttpExchange, TrajectoryStep } from "@shakedown-dev/schemas";
+import type { CheckResult, CheckSpec, HttpExchange, TrajectoryStep } from "@shakedownhq/schemas";
 
 // What the judge sees of a run (ADR 0032): the checks' results, the agent's
 // steps, its requests and its diff, each labelled so the judge can cite it.

@@ -1,4 +1,4 @@
-import type { ReportBundle, ReportListing, RunDetail, ShareBundle } from "@shakedown-dev/schemas";
+import type { ReportBundle, ReportListing, RunDetail, ShareBundle } from "@shakedownhq/schemas";
 
 // The thin data layer (ADR 0051): the only code that talks to a server. Pages
 // take a report bundle as props; `source.ts` decides where it comes from:

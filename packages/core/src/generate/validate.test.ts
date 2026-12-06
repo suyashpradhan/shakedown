@@ -1,4 +1,4 @@
-import { TaskManifestSchema } from "@shakedown-dev/schemas";
+import { TaskManifestSchema } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import { goodTask, MAP } from "./fixtures.test-helpers.js";

@@ -1,9 +1,9 @@
-import type { ShakedownConfigInput } from "@shakedown-dev/core";
+import type { ShakedownConfigInput } from "@shakedownhq/core";
 
 // Open-Meteo: a free weather API with no key. Three tasks, from easy to hard.
 // `import type` and `satisfies` give editor checking and are stripped when the
 // file runs, so this works without installing anything. Once Shakedown is on
-// npm, `defineConfig` from @shakedown-dev/core does the same job.
+// npm, `defineConfig` from @shakedownhq/core does the same job.
 export default {
   models: [{ provider: "openrouter", id: "anthropic/claude-haiku-5.5" }],
   repeats: 3,

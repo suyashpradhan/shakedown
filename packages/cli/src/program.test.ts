@@ -1,4 +1,4 @@
-import { SHAKEDOWN_VERSION, ShakedownError } from "@shakedown-dev/core";
+import { SHAKEDOWN_VERSION, ShakedownError } from "@shakedownhq/core";
 import { describe, expect, it } from "vitest";
 import { ExitCode } from "./exit-codes.js";
 import { type CliIo, formatInternalError, handleError, run } from "./program.js";

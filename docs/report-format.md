@@ -1,10 +1,10 @@
 # Report and artifact formats
 
-**Status: draft.** The formats below are the plan. They become a contract at v0.1.0, and from then on breaking changes bump `schemaVersion`. The zod schemas in `@shakedown-dev/schemas` are the source of truth; this page describes them for humans.
+**Status: draft.** The formats below are the plan. They become a contract at v0.1.0, and from then on breaking changes bump `schemaVersion`. The zod schemas in `@shakedownhq/schemas` are the source of truth; this page describes them for humans.
 
 ## Versioning
 
-- Every JSON file Shakedown writes carries `"schemaVersion": <integer>`. The current value is `1` (`SCHEMA_VERSION` in `@shakedown-dev/schemas`). JSONL lines don't repeat it: one Shakedown writes a whole run folder, so the version in `meta.json` covers its JSONL files ([ADR 0013](decisions/0013-data-schemas-with-zod.md)).
+- Every JSON file Shakedown writes carries `"schemaVersion": <integer>`. The current value is `1` (`SCHEMA_VERSION` in `@shakedownhq/schemas`). JSONL lines don't repeat it: one Shakedown writes a whole run folder, so the version in `meta.json` covers its JSONL files ([ADR 0013](decisions/0013-data-schemas-with-zod.md)).
 - Readers must reject files with a higher version than they understand, with a message saying which Shakedown version can read them. Older versions are migrated on read.
 - Additive changes (a new optional field) don't bump the version. Removing, renaming or changing the meaning of a field does.
 - Readers drop keys they don't know, so a file from a newer Shakedown that only added fields still reads.
@@ -54,7 +54,7 @@ Run ids look like `20261203-174512-current-temperature-r0-9f2c`: UTC start time,
 
 ## Schemas (Phase 1)
 
-Each file maps to one schema in `@shakedown-dev/schemas`:
+Each file maps to one schema in `@shakedownhq/schemas`:
 
 | File | Schema | Notes |
 |---|---|---|

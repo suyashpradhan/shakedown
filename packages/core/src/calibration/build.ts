@@ -8,7 +8,7 @@ import {
   type HumanAnswer,
   SCHEMA_VERSION,
   ShakedownError,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { writeAtomic } from "../atomic-write.js";
 import { loadConfig } from "../config.js";
 import { referenceAgent } from "../generate/prove.js";

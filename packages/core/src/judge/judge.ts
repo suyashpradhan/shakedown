@@ -9,7 +9,7 @@ import {
   type TaskManifest,
   type TrajectoryStep,
   type Verdict,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { z } from "zod";
 import { fenceSafe } from "../fence.js";
 import type { LlmGateway } from "../llm-gateway.js";

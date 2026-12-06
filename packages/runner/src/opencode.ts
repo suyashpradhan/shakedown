@@ -1,4 +1,4 @@
-import type { ExitReason, TrajectoryStep } from "@shakedown-dev/schemas";
+import type { ExitReason, TrajectoryStep } from "@shakedownhq/schemas";
 import { z } from "zod";
 import { DEFAULT_PREVIEW_BYTES, textPreview } from "./preview.js";
 import type { ExecOptions, ExecResult } from "./run-environment.js";

@@ -21,7 +21,7 @@
 
 ## Decision
 
-- **commander 15.1.0**, pinned exactly, as a dependency of `@shakedown-dev/cli` only (it was already in the agreed stack).
+- **commander 15.1.0**, pinned exactly, as a dependency of `@shakedownhq/cli` only (it was already in the agreed stack).
 - **Exit codes**, defined once in `packages/cli/src/exit-codes.ts`:
 
   | Code | Name | Meaning |

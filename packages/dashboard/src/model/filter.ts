@@ -1,4 +1,4 @@
-import type { Finding, FixRecord, ReportBundle } from "@shakedown-dev/schemas";
+import type { Finding, FixRecord, ReportBundle } from "@shakedownhq/schemas";
 import type { TaskRow } from "./derive.js";
 import { findingOf } from "./findings.js";
 import { categoryLabel } from "./run.js";

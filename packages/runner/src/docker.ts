@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { ShakedownError } from "@shakedown-dev/schemas";
+import { ShakedownError } from "@shakedownhq/schemas";
 import { z } from "zod";
 
 /**

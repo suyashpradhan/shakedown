@@ -1,4 +1,4 @@
-import type { DocsEdit } from "@shakedown-dev/schemas";
+import type { DocsEdit } from "@shakedownhq/schemas";
 import { createTwoFilesPatch } from "diff";
 import { unfence } from "../fence.js";
 

@@ -7,7 +7,7 @@ import {
   type GenerationTask,
   SCHEMA_VERSION,
   ShakedownError,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { afterEach, describe, expect, it } from "vitest";
 import { manifest } from "../judge/fixtures.test-helpers.js";
 import { writeTaskFolder } from "./prove.js";

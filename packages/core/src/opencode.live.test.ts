@@ -8,8 +8,8 @@ import {
   type OpenCodeRunResult,
   RunEnvironment,
   runOpenCode,
-} from "@shakedown-dev/runner";
-import { ShakedownConfigSchema } from "@shakedown-dev/schemas";
+} from "@shakedownhq/runner";
+import { ShakedownConfigSchema } from "@shakedownhq/schemas";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readEnvFile, resolveSecrets } from "./secrets.js";
 

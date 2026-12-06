@@ -1,4 +1,4 @@
-import type { PageMap } from "@shakedown-dev/schemas";
+import type { PageMap } from "@shakedownhq/schemas";
 import type { WireTask } from "./wire.js";
 
 // Shared by the generator's tests: a two-page docs site and a task that

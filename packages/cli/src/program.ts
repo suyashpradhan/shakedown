@@ -1,4 +1,4 @@
-import { SHAKEDOWN_VERSION, ShakedownError } from "@shakedown-dev/core";
+import { SHAKEDOWN_VERSION, ShakedownError } from "@shakedownhq/core";
 import { Command, CommanderError } from "commander";
 import { registerAnalyze } from "./commands/analyze.js";
 import { registerCalibrate, registerLabel } from "./commands/calibration.js";

@@ -79,14 +79,14 @@ describe("loadConfig (real Node)", () => {
     expect(ok?.hash).toMatch(/^[a-f0-9]{64}$/);
   });
 
-  it('supports `import { defineConfig } from "@shakedown-dev/core"`, as users will write it', () => {
+  it('supports `import { defineConfig } from "@shakedownhq/core"`, as users will write it', () => {
     const dir = project({
       "shakedown.config.ts": `
-        import { defineConfig } from "@shakedown-dev/core";
+        import { defineConfig } from "@shakedownhq/core";
         export default defineConfig({ models: [${MODEL}] });`,
     });
-    mkdirSync(join(dir, "node_modules/@shakedown-dev"), { recursive: true });
-    symlinkSync(packageRoot, join(dir, "node_modules/@shakedown-dev/core"), "dir");
+    mkdirSync(join(dir, "node_modules/@shakedownhq"), { recursive: true });
+    symlinkSync(packageRoot, join(dir, "node_modules/@shakedownhq/core"), "dir");
     expect(load(dir).ok?.config.models).toHaveLength(1);
   });
 

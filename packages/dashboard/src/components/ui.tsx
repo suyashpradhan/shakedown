@@ -1,4 +1,4 @@
-import type { ReportProblem } from "@shakedown-dev/schemas";
+import type { ReportProblem } from "@shakedownhq/schemas";
 import type { ReactNode } from "react";
 import { percent, webHref } from "../model/format.js";
 import { useShare } from "../source.js";

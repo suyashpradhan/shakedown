@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ShakedownError } from "@shakedown-dev/schemas";
+import { ShakedownError } from "@shakedownhq/schemas";
 import { afterEach, describe, expect, it } from "vitest";
 import { workspaceEntries } from "./run-environment.js";
 

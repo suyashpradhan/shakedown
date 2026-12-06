@@ -5,7 +5,7 @@
 
 ## Context
 
-Every package is TypeScript. We need a compiler version, a module system, and a strictness level shared through `tsconfig.base.json`. The output runs on Node 22 and is published to npm as `@shakedown-dev/core`.
+Every package is TypeScript. We need a compiler version, a module system, and a strictness level shared through `tsconfig.base.json`. The output runs on Node 22 and is published to npm as `@shakedownhq/core`.
 
 ## Options
 

@@ -13,7 +13,7 @@ import {
   type RunSummary,
   SCHEMA_VERSION,
   ShakedownError,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { writeAtomic } from "../atomic-write.js";
 import { CHECK_FILE, CHECKS_DIR } from "../check-session/session.js";
 import { GENERATED_DIR, PAGES_FILE } from "../generate/generation.js";

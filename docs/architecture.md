@@ -47,11 +47,11 @@ schemas  ◄── runner ◄── core ◄── cli
 
 | Package | npm | Responsibility | Status |
 |---|---|---|---|
-| `@shakedown-dev/schemas` | public | Data shapes for every concept; `SCHEMA_VERSION`; `ShakedownError` | Task, check, run, trajectory, HTTP schemas; typed errors |
-| `@shakedown-dev/runner` | public | Docker sandbox, proxy, agent adapters, cleanup | Skeleton |
-| `@shakedown-dev/core` | public, **the** API | Everything else; re-exports `schemas` | Skeleton (`SHAKEDOWN_VERSION`) |
-| `@shakedown-dev/cli` | public, `bin: shakedown` | Commands, prompts, output, exit codes. Thin: no domain logic | `--help`, `--version`, exit codes |
-| `@shakedown-dev/dashboard` | private, bundled into the CLI | Local web UI over the same data: React, Vite, TanStack Router and Query, Tailwind; built into `cli/dist/dashboard` | Overview, Tasks, Run detail, Findings, Fixes, Experiments, Compare; keyboard navigation ([ADR 0051](decisions/0051-dashboard-shell.md), [ADR 0052](decisions/0052-run-detail-page.md), [ADR 0053](decisions/0053-findings-fixes-experiments-pages.md), [ADR 0054](decisions/0054-compare-and-keyboard.md)); a Playwright smoke test against the real server ([ADR 0055](decisions/0055-dashboard-smoke-test.md)); what a check found and what was spent on it later, on the Overview ([ADR 0056](decisions/0056-what-it-found-and-later-spend.md)); its server and API are in the CLI ([ADR 0050](decisions/0050-report-bundle-and-view-server.md)) |
+| `@shakedownhq/schemas` | public | Data shapes for every concept; `SCHEMA_VERSION`; `ShakedownError` | Task, check, run, trajectory, HTTP schemas; typed errors |
+| `@shakedownhq/runner` | public | Docker sandbox, proxy, agent adapters, cleanup | Skeleton |
+| `@shakedownhq/core` | public, **the** API | Everything else; re-exports `schemas` | Skeleton (`SHAKEDOWN_VERSION`) |
+| `@shakedownhq/cli` | public, `bin: shakedown` | Commands, prompts, output, exit codes. Thin: no domain logic | `--help`, `--version`, exit codes |
+| `@shakedownhq/dashboard` | private, bundled into the CLI | Local web UI over the same data: React, Vite, TanStack Router and Query, Tailwind; built into `cli/dist/dashboard` | Overview, Tasks, Run detail, Findings, Fixes, Experiments, Compare; keyboard navigation ([ADR 0051](decisions/0051-dashboard-shell.md), [ADR 0052](decisions/0052-run-detail-page.md), [ADR 0053](decisions/0053-findings-fixes-experiments-pages.md), [ADR 0054](decisions/0054-compare-and-keyboard.md)); a Playwright smoke test against the real server ([ADR 0055](decisions/0055-dashboard-smoke-test.md)); what a check found and what was spent on it later, on the Overview ([ADR 0056](decisions/0056-what-it-found-and-later-spend.md)); its server and API are in the CLI ([ADR 0050](decisions/0050-report-bundle-and-view-server.md)) |
 
 All four published packages share one version number ([ADR 0009](decisions/0009-versioning-with-changesets.md)).
 

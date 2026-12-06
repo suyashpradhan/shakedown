@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CheckSpecInput, ShakedownError } from "@shakedown-dev/schemas";
+import { type CheckSpecInput, ShakedownError } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 import { RunStore } from "../run-store.js";
 import {

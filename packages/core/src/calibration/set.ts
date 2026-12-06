@@ -10,7 +10,7 @@ import {
   parseOrThrow,
   SCHEMA_VERSION,
   ShakedownError,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { writeAtomic } from "../atomic-write.js";
 import { parseHttpRecords } from "../checks.js";
 import { readJsonFile } from "../json-file.js";

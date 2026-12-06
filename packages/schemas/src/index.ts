@@ -1,4 +1,4 @@
-// Public surface of @shakedown-dev/schemas: one zod schema (`XSchema`) and one
+// Public surface of @shakedownhq/schemas: one zod schema (`XSchema`) and one
 // inferred type (`X`) per concept. Browser-safe: no Node APIs (ADR 0005).
 export * from "./analysis.js";
 export * from "./calibration.js";

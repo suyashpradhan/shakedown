@@ -16,7 +16,7 @@ describe("SHAKEDOWN_VERSION", () => {
 });
 
 describe("public API", () => {
-  it("re-exports schemas, so users only need @shakedown-dev/core", () => {
+  it("re-exports schemas, so users only need @shakedownhq/core", () => {
     expect(core.SCHEMA_VERSION).toBeTypeOf("number");
   });
 });

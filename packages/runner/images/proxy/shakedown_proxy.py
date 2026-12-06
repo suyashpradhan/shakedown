@@ -15,7 +15,7 @@ page's text, and never sent on: experiments use it to show agents a docs page
 with a fix applied, or the same page unpatched (ADR 0042).
 
 Recordings are JSON lines matching HttpExchangeSchema in
-@shakedown-dev/schemas. Without a valid config the addon refuses to load, and
+@shakedownhq/schemas. Without a valid config the addon refuses to load, and
 mitmdump exits: the proxy fails closed rather than running open.
 """
 

@@ -11,7 +11,7 @@ import {
   ShakedownError,
   type Verdict,
   type VerdictStatus,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { afterEach, describe, expect, it } from "vitest";
 import type { LoadedConfig } from "../config.js";
 import type { RunGenerationOptions } from "../generate/generation.js";

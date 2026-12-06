@@ -1,4 +1,4 @@
-import type { Lift } from "@shakedown-dev/schemas";
+import type { Lift } from "@shakedownhq/schemas";
 
 // Lift with an interval, in code (ADR 0042). Pass rates over a handful of runs
 // are noisy: 3/5 against 1/5 looks like +40 points and is mostly luck. So a

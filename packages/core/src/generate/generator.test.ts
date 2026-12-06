@@ -1,4 +1,4 @@
-import { ShakedownError } from "@shakedown-dev/schemas";
+import { ShakedownError } from "@shakedownhq/schemas";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   type FakeOpenRouter,

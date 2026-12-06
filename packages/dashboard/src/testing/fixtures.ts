@@ -10,7 +10,7 @@ import type {
   RunClassification,
   RunDetail,
   ShareBundle,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 
 // A small, valid report bundle for tests: two tasks, two models, two repeats.
 // `bundle.test.ts`-style checks parse it with the real schema, so it can't

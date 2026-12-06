@@ -7,7 +7,7 @@ import type {
   RunDetail,
   RunMeta,
   TrajectoryStep,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 
 // What the Run detail page shows, worked out from a run's saved files. The
 // labels match what the judge and the classifier cite: `S<index>` for a step,

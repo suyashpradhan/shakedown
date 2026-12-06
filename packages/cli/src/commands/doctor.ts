@@ -1,5 +1,5 @@
 import { styleText } from "node:util";
-import type { DoctorCheck } from "@shakedown-dev/core";
+import type { DoctorCheck } from "@shakedownhq/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode, exitCodeFor } from "../exit-codes.js";

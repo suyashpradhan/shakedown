@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ShakedownError } from "@shakedown-dev/schemas";
+import { ShakedownError } from "@shakedownhq/schemas";
 
 // A minimal tar writer, so files reach containers through `docker cp -` on
 // stdin: real keys never touch the host disk, and file owners can be set (the

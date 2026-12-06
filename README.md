@@ -172,10 +172,10 @@ SHAKEDOWN_BUILD_CALIBRATION=1 pnpm vitest run packages/core/src/calibration/buil
 
 ```
 packages/
-  schemas/    Data shapes for every concept; browser-safe          @shakedown-dev/schemas
-  runner/     Docker sandbox, recording proxy, agent adapters      @shakedown-dev/runner
-  core/       The programmatic API; everything else                @shakedown-dev/core
-  cli/        The `shakedown` command                              @shakedown-dev/cli
+  schemas/    Data shapes for every concept; browser-safe          @shakedownhq/schemas
+  runner/     Docker sandbox, recording proxy, agent adapters      @shakedownhq/runner
+  core/       The programmatic API; everything else                @shakedownhq/core
+  cli/        The `shakedown` command                              @shakedownhq/cli
   dashboard/  Local web UI, bundled into the CLI                   private
 examples/     Runnable projects: Open-Meteo and Stripe tasks, with reference solutions
 docs/

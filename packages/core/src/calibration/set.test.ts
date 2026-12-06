@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { CalibrationSetSchema } from "@shakedown-dev/schemas";
+import { CalibrationSetSchema } from "@shakedownhq/schemas";
 import { afterEach, describe, expect, it } from "vitest";
 import { sha256Hex } from "../hash.js";
 import { RUN_FILES } from "../run-store.js";

@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DOCKER_LABEL_PREFIX, RunEnvironment } from "@shakedown-dev/runner";
-import { type CheckSpecInput, CheckSpecSchema } from "@shakedown-dev/schemas";
+import { DOCKER_LABEL_PREFIX, RunEnvironment } from "@shakedownhq/runner";
+import { type CheckSpecInput, CheckSpecSchema } from "@shakedownhq/schemas";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { decideVerdict, parseHttpRecords, runChecks } from "./checks.js";
 

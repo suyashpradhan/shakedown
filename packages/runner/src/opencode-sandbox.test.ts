@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HttpExchangeSchema, TrajectoryStepSchema } from "@shakedown-dev/schemas";
+import { HttpExchangeSchema, TrajectoryStepSchema } from "@shakedownhq/schemas";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DOCKER_LABEL_PREFIX } from "./labels.js";
 import { DEFAULT_MAX_OUTPUT_TOKENS, type OpenCodeRunResult, runOpenCode } from "./opencode.js";
@@ -13,7 +13,7 @@ import { RunEnvironment } from "./run-environment.js";
 // That shows exactly what OpenCode sends and to whom, with no key and no cost.
 //
 // OpenCode retries a 502 several times with backoff, so this takes about a
-// minute. The live test in @shakedown-dev/core covers a real model.
+// minute. The live test in @shakedownhq/core covers a real model.
 
 const PROMPT = '-starts with a dash, has "quotes"\nand a second line';
 const MODEL = { provider: "openrouter", id: "anthropic/claude-haiku-5.5" };

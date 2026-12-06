@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ERROR_CODES } from "@shakedown-dev/schemas";
+import { ERROR_CODES } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 
 // Every error a user can meet says what happened, why, and what to do next

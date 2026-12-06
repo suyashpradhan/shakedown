@@ -1,4 +1,4 @@
-import type { TrajectoryStep } from "@shakedown-dev/schemas";
+import type { TrajectoryStep } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 import { buildEvidence, EVIDENCE_LIMITS } from "./evidence.js";
 import { DIFF, exchange, input } from "./fixtures.test-helpers.js";

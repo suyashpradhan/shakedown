@@ -10,7 +10,7 @@ import {
   type ReferenceSolution,
   SCHEMA_VERSION,
   ShakedownError,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { writeAtomic } from "../atomic-write.js";
 import type { LoadedConfig } from "../config.js";
 import { readDocs } from "../docs/reader.js";

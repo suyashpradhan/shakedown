@@ -15,7 +15,7 @@ import {
   ReferenceSolutionSchema,
   SCHEMA_VERSION,
   ShakedownError,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { ANALYSIS_FILE } from "../analyze/analysis.js";
 import { writeAtomic } from "../atomic-write.js";
 import { GENERATED_DIR, PAGES_FILE } from "../generate/generation.js";

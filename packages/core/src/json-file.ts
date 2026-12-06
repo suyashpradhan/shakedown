@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { ShakedownError } from "@shakedown-dev/schemas";
+import { ShakedownError } from "@shakedownhq/schemas";
 
 /** What to do about a record Shakedown wrote that no longer parses. */
 export const DAMAGED_FILE_HINT =

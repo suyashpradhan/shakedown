@@ -9,7 +9,7 @@ import {
   readRunDetail,
   SCHEMA_VERSION,
   ShakedownError,
-} from "@shakedown-dev/core";
+} from "@shakedownhq/core";
 import { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { jsonError } from "../json.js";

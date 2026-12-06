@@ -16,7 +16,7 @@ Shakedown labels every Docker network, container and volume it creates. Cleanup 
 
 ## Decision
 
-Option 1. `DOCKER_LABEL_PREFIX = "io.github.suyashpradhan.shakedown"` in `@shakedown-dev/runner`. Keys built from it look like `io.github.suyashpradhan.shakedown.run=<runId>`. It passes the existing tests for Docker's format rules (lowercase, `[a-z0-9.-]`, no `..` or `--`, namespaced, not a reserved namespace).
+Option 1. `DOCKER_LABEL_PREFIX = "io.github.suyashpradhan.shakedown"` in `@shakedownhq/runner`. Keys built from it look like `io.github.suyashpradhan.shakedown.run=<runId>`. It passes the existing tests for Docker's format rules (lowercase, `[a-z0-9.-]`, no `..` or `--`, namespaced, not a reserved namespace).
 
 ## Consequences
 

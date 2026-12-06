@@ -1,4 +1,4 @@
-import type { ReportBundle, ReportListing, RunDetail, ShareBundle } from "@shakedown-dev/schemas";
+import type { ReportBundle, ReportListing, RunDetail, ShareBundle } from "@shakedownhq/schemas";
 import { createContext, useContext } from "react";
 import { ApiError, fetchReport, fetchReports, fetchRun, fetchShare } from "./api.js";
 

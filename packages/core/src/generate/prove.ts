@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { TaskManifest } from "@shakedown-dev/schemas";
+import type { TaskManifest } from "@shakedownhq/schemas";
 import { Document } from "yaml";
 import { writeAtomic } from "../atomic-write.js";
 import type { LoadedConfig } from "../config.js";

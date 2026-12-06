@@ -18,7 +18,7 @@ import {
   servedRoute,
   sweepStaleResources,
   type WorkspaceFile,
-} from "@shakedown-dev/runner";
+} from "@shakedownhq/runner";
 import {
   type AgentName,
   type ExitReason,
@@ -27,7 +27,7 @@ import {
   SCHEMA_VERSION,
   ShakedownError,
   type Verdict,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { decideVerdict, parseHttpRecords, runChecks } from "./checks.js";
 import type { LoadedConfig } from "./config.js";
 import { aboutDuration, HostPauseWatch } from "./host-pause.js";

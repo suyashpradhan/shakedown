@@ -5,7 +5,7 @@ import type {
   FixRecord,
   Lift,
   ReportBundle,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { site, when } from "./format.js";
 import { categoryLabel } from "./run.js";
 

@@ -5,7 +5,7 @@
 
 ## Context
 
-Shakedown is open source: the CLI, `@shakedown-dev/core` and the runner. Hosted share pages and the public index live in a separate private repo (Phase 5). The license must let individuals and companies use, modify and embed Shakedown (for example in their own CI) without legal review friction, and it must be compatible with our dependencies.
+Shakedown is open source: the CLI, `@shakedownhq/core` and the runner. Hosted share pages and the public index live in a separate private repo (Phase 5). The license must let individuals and companies use, modify and embed Shakedown (for example in their own CI) without legal review friction, and it must be compatible with our dependencies.
 
 ## Options
 

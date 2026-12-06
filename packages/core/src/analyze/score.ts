@@ -1,4 +1,4 @@
-import type { RunClassification, RunSummary, ShakedownScore } from "@shakedown-dev/schemas";
+import type { RunClassification, RunSummary, ShakedownScore } from "@shakedownhq/schemas";
 
 // The Shakedown Score (ADR 0047), in one sentence: the average, across tasks,
 // of how often agents passed, with a pass that needed wrong requests to the

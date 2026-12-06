@@ -1,4 +1,4 @@
-import { ShareBundleSchema } from "@shakedown-dev/schemas";
+import { ShareBundleSchema } from "@shakedownhq/schemas";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api.js";
 import { localSource, readSource, SHARE_META, shareBasepath, shareSource } from "./source.js";

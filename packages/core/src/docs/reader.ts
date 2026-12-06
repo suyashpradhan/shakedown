@@ -7,7 +7,7 @@ import {
   SCHEMA_VERSION,
   ShakedownError,
   type SkippedPage,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { sha256Hex } from "../hash.js";
 import { mapLimit } from "../map-limit.js";
 import { SHAKEDOWN_VERSION } from "../version.js";

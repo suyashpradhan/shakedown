@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { TrajectoryStepSchema } from "@shakedown-dev/schemas";
+import { TrajectoryStepSchema } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 import {
   CUT_SHORT,

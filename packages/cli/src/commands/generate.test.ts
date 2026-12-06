@@ -8,7 +8,7 @@ import {
   Secret,
   ShakedownConfigSchema,
   ShakedownError,
-} from "@shakedown-dev/core";
+} from "@shakedownhq/core";
 import { describe, expect, it } from "vitest";
 import { type CliDeps, defaultDeps } from "../context.js";
 import { ExitCode } from "../exit-codes.js";

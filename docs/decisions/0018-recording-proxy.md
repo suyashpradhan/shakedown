@@ -22,7 +22,7 @@ HTTPS means the proxy must terminate TLS, so the sandbox has to trust a certific
 
 ## Decision
 
-Option 1, as `images/proxy/` in `@shakedown-dev/runner`. It uses `mitmproxy/mitmproxy:12.3.1`, pinned by digest (a multi-architecture index covering amd64 and arm64), with one addon, `shakedown_proxy.py`.
+Option 1, as `images/proxy/` in `@shakedownhq/runner`. It uses `mitmproxy/mitmproxy:12.3.1`, pinned by digest (a multi-architecture index covering amd64 and arm64), with one addon, `shakedown_proxy.py`.
 
 **Per request, in this order:**
 

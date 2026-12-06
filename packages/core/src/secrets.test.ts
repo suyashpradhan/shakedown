@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { format, inspect } from "node:util";
-import { ShakedownConfigSchema, ShakedownError } from "@shakedown-dev/schemas";
+import { ShakedownConfigSchema, ShakedownError } from "@shakedownhq/schemas";
 import { afterAll, describe, expect, it } from "vitest";
 import { isPlainAddress, knownSecrets, readEnvFile, resolveSecrets, Secret } from "./secrets.js";
 

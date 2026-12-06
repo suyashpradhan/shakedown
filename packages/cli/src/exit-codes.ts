@@ -1,4 +1,4 @@
-import type { ErrorCategory } from "@shakedown-dev/core";
+import type { ErrorCategory } from "@shakedownhq/core";
 
 /**
  * Process exit codes for the `shakedown` command. Scripts and CI rely on these,

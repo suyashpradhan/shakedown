@@ -1,6 +1,6 @@
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { CalibrationReportSchema, type JudgeResult, SCHEMA_VERSION } from "@shakedown-dev/schemas";
+import { CalibrationReportSchema, type JudgeResult, SCHEMA_VERSION } from "@shakedownhq/schemas";
 import { afterEach, describe, expect, it } from "vitest";
 import type { JudgeInput, RunJudge } from "../judge/judge.js";
 import { assembleSet } from "./build.js";

@@ -1,4 +1,4 @@
-import type { ReportBundle, ReportListing } from "@shakedown-dev/schemas";
+import type { ReportBundle, ReportListing } from "@shakedownhq/schemas";
 import { Link } from "@tanstack/react-router";
 import { Trend } from "../components/Trend.js";
 import {

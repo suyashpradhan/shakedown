@@ -12,7 +12,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect as tlsConnect } from "node:tls";
-import { HttpExchangeSchema } from "@shakedown-dev/schemas";
+import { HttpExchangeSchema } from "@shakedownhq/schemas";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runDocker } from "./docker.js";
 import { ensureImage, imageRef, PROXY_IMAGE } from "./images.js";

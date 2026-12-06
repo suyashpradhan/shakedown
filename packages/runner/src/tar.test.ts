@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ShakedownError } from "@shakedown-dev/schemas";
+import { ShakedownError } from "@shakedownhq/schemas";
 import { afterAll, describe, expect, it } from "vitest";
 import { createTar, type TarEntry, tarEntriesFromDirectory } from "./tar.js";
 

@@ -24,7 +24,7 @@ What we checked on the project owner's Mac (Docker Desktop 29.9.3):
 
 Option 1, chosen by the project owner.
 
-- `runDocker(args)` in `@shakedown-dev/runner` runs the CLI **without a shell** (`execFile`, arguments as an array), so no argument is ever interpreted. A test passes `a; echo pwned $(whoami)` and gets it back verbatim.
+- `runDocker(args)` in `@shakedownhq/runner` runs the CLI **without a shell** (`execFile`, arguments as an array), so no argument is ever interpreted. A test passes `a; echo pwned $(whoami)` and gets it back verbatim.
 - It resolves with the exit code instead of throwing, because a non-zero exit is often an answer ("no such container"), not an error. It throws `DOCKER_UNAVAILABLE` only when the CLI is missing or hangs (30 s default timeout).
 - JSON from the CLI is external input and goes through a zod schema. Only the fields we use are declared; the rest are dropped, so a newer Docker adding fields doesn't break us. `runner` therefore declares `zod` (the same pinned version as `schemas`).
 

@@ -1,5 +1,5 @@
 {
-  "name": "@shakedown-dev/cli",
+  "name": "@shakedownhq/cli",
   "version": "0.0.0",
   "license": "Apache-2.0",
   "type": "module",
@@ -20,7 +20,7 @@
   ],
   "dependencies": {
     "@hono/node-server": "2.1.11",
-    "@shakedown-dev/core": "workspace:*",
+    "@shakedownhq/core": "workspace:*",
     "commander": "15.1.0",
     "hono": "4.13.23",
     "ink": "8.0.0",

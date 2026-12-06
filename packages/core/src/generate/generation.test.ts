@@ -14,7 +14,7 @@ import {
   ReferenceSolutionSchema,
   ShakedownConfigSchema,
   type ShakedownError,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { LoadedConfig } from "../config.js";
 import { Secret } from "../secrets.js";

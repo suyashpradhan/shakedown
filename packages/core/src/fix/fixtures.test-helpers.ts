@@ -5,7 +5,7 @@ import {
   type PageMap,
   type RunSummary,
   RunSummarySchema,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { sha256Hex } from "../hash.js";
 import type { DocsFixWire, FixTaskContext } from "./fixer.js";
 

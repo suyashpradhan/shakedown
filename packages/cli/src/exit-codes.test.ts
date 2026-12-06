@@ -1,4 +1,4 @@
-import type { ErrorCategory } from "@shakedown-dev/core";
+import type { ErrorCategory } from "@shakedownhq/core";
 import { describe, expect, it } from "vitest";
 import { ExitCode, exitCodeFor } from "./exit-codes.js";
 

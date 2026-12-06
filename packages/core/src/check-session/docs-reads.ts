@@ -1,4 +1,4 @@
-import type { HttpExchange } from "@shakedown-dev/schemas";
+import type { HttpExchange } from "@shakedownhq/schemas";
 import { looksLikeSpec } from "../docs/discover.js";
 
 // How many docs pages an agent read (ADR 0034). A pass that read no docs says

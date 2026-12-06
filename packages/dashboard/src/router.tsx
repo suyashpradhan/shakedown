@@ -1,4 +1,4 @@
-import type { ReportBundle, ReportListing } from "@shakedown-dev/schemas";
+import type { ReportBundle, ReportListing } from "@shakedownhq/schemas";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import {
   createRootRoute,

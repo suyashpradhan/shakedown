@@ -202,7 +202,7 @@ importers:
       '@hono/node-server':
         specifier: 2.1.11
         version: 2.1.11(hono@4.13.23)
-      '@shakedown-dev/core':
+      '@shakedownhq/core':
         specifier: workspace:*
         version: link:../core
       commander:
@@ -227,10 +227,10 @@ importers:
       '@openrouter/ai-sdk-provider':
         specifier: 3.1.0
         version: 3.1.0(ai@7.0.184(zod@4.6.7))(zod@4.6.7)
-      '@shakedown-dev/runner':
+      '@shakedownhq/runner':
         specifier: workspace:*
         version: link:../runner
-      '@shakedown-dev/schemas':
+      '@shakedownhq/schemas':
         specifier: workspace:*
         version: link:../schemas
       ai:
@@ -271,7 +271,7 @@ importers:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
     devDependencies:
-      '@shakedown-dev/schemas':
+      '@shakedownhq/schemas':
         specifier: workspace:*
         version: link:../schemas
       '@tailwindcss/vite':
@@ -295,7 +295,7 @@ importers:
 
   packages/runner:
     dependencies:
-      '@shakedown-dev/schemas':
+      '@shakedownhq/schemas':
         specifier: workspace:*
         version: link:../schemas
       zod:

@@ -1,5 +1,5 @@
 {
-  "name": "@shakedown-dev/core",
+  "name": "@shakedownhq/core",
   "version": "0.0.0",
   "license": "Apache-2.0",
   "type": "module",
@@ -24,8 +24,8 @@
   ],
   "dependencies": {
     "@openrouter/ai-sdk-provider": "3.1.0",
-    "@shakedown-dev/runner": "workspace:*",
-    "@shakedown-dev/schemas": "workspace:*",
+    "@shakedownhq/runner": "workspace:*",
+    "@shakedownhq/schemas": "workspace:*",
     "ai": "7.0.184",
     "diff": "9.0.0",
     "linkedom": "0.18.15",

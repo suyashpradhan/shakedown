@@ -11,7 +11,7 @@ import {
   type Model,
   SCHEMA_VERSION,
   ShakedownError,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { type AnalysisEvent, analyzeCheck, type CheckAnalysisResult } from "../analyze/analysis.js";
 import { createClassifier, DEFAULT_CLASSIFIER_MODEL } from "../analyze/classifier.js";
 import { writeAtomic } from "../atomic-write.js";

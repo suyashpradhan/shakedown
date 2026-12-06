@@ -1,4 +1,4 @@
-import type { ReportBundle, ReportListing, RunDetail, ShareBundle } from "@shakedown-dev/schemas";
+import type { ReportBundle, ReportListing, RunDetail, ShareBundle } from "@shakedownhq/schemas";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,

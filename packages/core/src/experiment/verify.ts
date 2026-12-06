@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { DockerCliOptions } from "@shakedown-dev/runner";
+import type { DockerCliOptions } from "@shakedownhq/runner";
 import {
   type ArmTally,
   type CheckAnalysis,
@@ -16,7 +16,7 @@ import {
   parseOrThrow,
   SCHEMA_VERSION,
   ShakedownError,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { writeAtomic } from "../atomic-write.js";
 import type { LoadedConfig } from "../config.js";
 import { applyEdits } from "../fix/edits.js";

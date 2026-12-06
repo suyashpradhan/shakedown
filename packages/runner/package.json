@@ -1,5 +1,5 @@
 {
-  "name": "@shakedown-dev/runner",
+  "name": "@shakedownhq/runner",
   "version": "0.0.0",
   "license": "Apache-2.0",
   "type": "module",
@@ -25,7 +25,7 @@
     "!images/**/test_*"
   ],
   "dependencies": {
-    "@shakedown-dev/schemas": "workspace:*",
+    "@shakedownhq/schemas": "workspace:*",
     "zod": "4.6.7"
   },
   "publishConfig": {

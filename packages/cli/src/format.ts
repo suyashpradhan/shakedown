@@ -1,5 +1,5 @@
 import { styleText } from "node:util";
-import type { VerdictStatus } from "@shakedown-dev/core";
+import type { VerdictStatus } from "@shakedownhq/core";
 
 export type Style = Parameters<typeof styleText>[0];
 

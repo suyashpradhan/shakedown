@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SHAKEDOWN_VERSION } from "@shakedown-dev/core";
+import { SHAKEDOWN_VERSION } from "@shakedownhq/core";
 import { describe, expect, it } from "vitest";
 
 // Runs the compiled binary in a real Node process, the way a user would.

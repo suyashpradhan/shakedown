@@ -4,7 +4,7 @@ import type {
   ReportBundle,
   ReportListing,
   ReportTask,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 
 // What the pages show, worked out from a report bundle. Pure functions, so the
 // numbers are tested without rendering anything.

@@ -5,7 +5,7 @@ import {
   ShakedownError,
   type TaskManifest,
   TaskManifestSchema,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { parse as parseYaml, YAMLParseError } from "yaml";
 import { sha256Hex } from "./hash.js";
 

@@ -1,4 +1,4 @@
-import { FixRecordSchema } from "@shakedown-dev/schemas";
+import { FixRecordSchema } from "@shakedownhq/schemas";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   COST_PER_CALL,
