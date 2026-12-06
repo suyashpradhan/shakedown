@@ -49,9 +49,19 @@ export function Counts(props: { pass: number; fail: number; incomplete: number; 
       <span title="failed" className={props.fail > 0 ? "text-accent" : undefined}>
         ✗{props.fail}
       </span>
-      {props.incomplete > 0 ? <span title="incomplete"> !{props.incomplete}</span> : null}
-      {props.error > 0 ? <span title="infrastructure error"> ?{props.error}</span> : null}
+      {props.incomplete > 0 ? <span title="stopped early"> !{props.incomplete}</span> : null}
+      {props.error > 0 ? <span title="Shakedown's own error"> ?{props.error}</span> : null}
     </span>
+  );
+}
+
+/** What the marks in `Counts` mean, under a table that uses them. */
+export function CountsLegend() {
+  return (
+    <p className="mt-2 font-mono text-xs text-faint">
+      ✓ passed · ✗ failed · ! stopped early (time, step or spend limit) · ? Shakedown's own error,
+      not counted
+    </p>
   );
 }
 

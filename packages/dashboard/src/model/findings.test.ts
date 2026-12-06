@@ -7,6 +7,7 @@ import {
   fixCitation,
   fixForFinding,
   groupFindings,
+  inlineCode,
   issueMarkdown,
   liftText,
   type ProposedFix,
@@ -97,6 +98,12 @@ describe("text", () => {
   it("fences text with more backticks than it contains", () => {
     expect(fence("a\n")).toBe("```\na\n```");
     expect(fence("x ```js\ny\n```", "markdown")).toBe("````markdown\nx ```js\ny\n```\n````");
+  });
+
+  it("makes inline code that a backtick inside can't end", () => {
+    expect(inlineCode("GET /x")).toBe("`GET /x`");
+    expect(inlineCode("GET /x?q=`a`")).toBe("`` GET /x?q=`a` ``");
+    expect(inlineCode("a ``b`` c")).toBe("``` a ``b`` c ```");
   });
 
   it("writes an issue: the change, why, and what was measured", () => {

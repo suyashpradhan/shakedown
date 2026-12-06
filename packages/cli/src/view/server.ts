@@ -154,7 +154,10 @@ export function createViewApp(
   return app;
 }
 
-/** Not found: a check or run that isn't there. Unreadable: a damaged file. Anything else: a bug. */
+/**
+ * 404 for a check or run that isn't there. 500 for the rest: a damaged file
+ * (`RUN_UNREADABLE`) or a bug; the body's error code tells them apart.
+ */
 function statusFor(error: unknown): ContentfulStatusCode {
   if (error instanceof ShakedownError && error.code === "INVALID_ARGUMENT") return 404;
   return 500;

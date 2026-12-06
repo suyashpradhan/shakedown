@@ -8,6 +8,7 @@ import { fixAnchor, fixForFinding, groupFindings, targetText } from "../model/fi
 import { webHref } from "../model/format.js";
 import { matchesFilter } from "../model/keys.js";
 import { categoryLabel } from "../model/run.js";
+import { classifiedCounts } from "../model/summary.js";
 
 // Why runs failed, grouped by cause (ADR 0053). Each finding links into the
 // runs it explains, at their failure step, and to the fix written for it.
@@ -36,12 +37,7 @@ export function FindingsPage({ bundle }: { bundle: ReportBundle }) {
         </Panel>
       ) : (
         <>
-          <p className="text-sm text-dim">
-            {analysis.findings.length} {analysis.findings.length === 1 ? "finding" : "findings"}{" "}
-            from {analysis.classifications.length} failed{" "}
-            {analysis.classifications.length === 1 ? "run" : "runs"}, ranked by how many runs each
-            explains.
-          </p>
+          <Intro bundle={bundle} findings={analysis.findings.length} />
           {all.length > 1 ? (
             <Filter
               value={query}
@@ -260,4 +256,33 @@ function FixLine(props: { checkId: string; finding: Finding; fix: FixRecord | un
     case "skipped":
       return link(`Not written: ${fix.reason}`);
   }
+}
+
+/** How many findings, from how many runs, and the failed runs no finding covers. */
+function Intro({ bundle, findings }: { bundle: ReportBundle; findings: number }) {
+  if (bundle.analysis === null) return null;
+  const { classified, skipped } = classifiedCounts(bundle.analysis);
+  const reasons = [
+    ...new Set(
+      bundle.analysis.classifications.flatMap((c) => (c.status === "skipped" ? [c.reason] : [])),
+    ),
+  ];
+  return (
+    <div className="space-y-1 text-sm text-dim">
+      <p>
+        {findings} {findings === 1 ? "finding" : "findings"} from {classified} classified failed{" "}
+        {classified === 1 ? "run" : "runs"}, ranked by how many runs each explains.
+      </p>
+      {skipped > 0 ? (
+        <p>
+          <span className="text-accent">
+            {skipped} more failed {skipped === 1 ? "run wasn't" : "runs weren't"} classified, so no
+            finding covers {skipped === 1 ? "it" : "them"}
+          </span>
+          : {reasons.join("; ")}. To try again with a bigger budget, run{" "}
+          <Command>{`shakedown analyze ${bundle.checkId} --budget 2`}</Command>
+        </p>
+      ) : null}
+    </div>
+  );
 }

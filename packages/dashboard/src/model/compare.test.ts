@@ -15,8 +15,16 @@ describe("compare", () => {
     const h = headline(bundle(), laterBundle());
     expect(h.score).toEqual({ a: 54, b: 90, change: 36 });
     expect(h.runs).toEqual({ a: 8, b: 6, change: -2 });
-    expect(h.passRate.change).toBeCloseTo(5 / 6 - 4 / 7);
+    // 57% to 83%: the change is between the percentages shown.
+    expect(h.passRate.change).toBe(0.26);
     expect(h.durationMs).toEqual({ a: 65_000, b: 50_000, change: -15_000 });
+  });
+
+  it("gives a pass-rate change that matches the rounded percentages", () => {
+    // 33.3% and 66.7% show as 33% and 67%: the change shown must be +34, not +33.
+    const a = bundle({ check: { ...bundle().check, passRate: 1 / 3 } });
+    const b = bundle({ check: { ...bundle().check, passRate: 2 / 3 } });
+    expect(headline(a, b).passRate.change).toBe(0.34);
   });
 
   it("leaves the change out when one side has no number", () => {

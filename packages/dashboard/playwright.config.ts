@@ -1,3 +1,4 @@
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,12 +12,18 @@ import { writeOutput } from "./e2e/output.js";
 // Run with `pnpm test:e2e` from the repository root (it builds first).
 
 const PORT = 4810;
-/** The output folder `view` reads; `.shakedown` under a fixed temp folder. */
-const HOME = join(tmpdir(), "shakedown-e2e");
 const BIN = fileURLToPath(new URL("../cli/dist/bin.js", import.meta.url));
 
-// The config is loaded again in each worker; only the main process writes.
-if (process.env.TEST_WORKER_INDEX === undefined) writeOutput(join(HOME, ".shakedown"));
+// The config is loaded again in each worker. The main process makes a fresh
+// temp folder and writes the output there; the workers inherit its path.
+if (process.env.TEST_WORKER_INDEX === undefined) {
+  const home = mkdtempSync(join(tmpdir(), "shakedown-e2e-"));
+  process.env.SHAKEDOWN_E2E_HOME = home;
+  writeOutput(join(home, ".shakedown"));
+  process.once("exit", () => rmSync(home, { recursive: true, force: true }));
+}
+/** The folder `view` runs in: its `.shakedown` is the made-up output. */
+const HOME = process.env.SHAKEDOWN_E2E_HOME ?? "";
 
 export default defineConfig({
   testDir: "e2e",

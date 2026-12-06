@@ -130,6 +130,17 @@ export function fence(text: string, info = ""): string {
 }
 
 /** What "Copy as GitHub issue" puts on the clipboard: a title line, a blank line, a markdown body. */
+/**
+ * `text` as inline code, with a run of backticks longer than any inside it,
+ * and spaces when it starts or ends with one (CommonMark's rule).
+ */
+export function inlineCode(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const ticks = "`".repeat(longest + 1);
+  const pad = longest > 0 ? " " : "";
+  return `${ticks}${pad}${text}${pad}${ticks}`;
+}
+
 export function issueMarkdown(bundle: ReportBundle, fix: ProposedFix): string {
   const finding = findingOf(bundle, fix.findingId);
   const lines: string[] = [fix.summary, ""];
@@ -169,7 +180,7 @@ export function issueMarkdown(bundle: ReportBundle, fix: ProposedFix): string {
       break;
     case "error_message":
       lines.push(
-        `When a request is \`${fix.change.request}\`, the API answers:`,
+        `When a request is ${inlineCode(fix.change.request)}, the API answers:`,
         "",
         fence(fix.change.current),
         "",

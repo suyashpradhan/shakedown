@@ -366,9 +366,18 @@ function useFragment(ready: boolean) {
   const hash = useLocation({ select: (l) => l.hash });
   useEffect(() => {
     if (!ready || hash === "") return;
-    const target = document.getElementById(decodeURIComponent(hash));
+    const target = document.getElementById(fragmentId(hash));
     if (target !== null && !target.matches(":target")) window.location.replace(`#${hash}`);
   }, [ready, hash]);
+}
+
+/** The element id a fragment names. `#50%` isn't valid encoding: take it as written. */
+export function fragmentId(hash: string): string {
+  try {
+    return decodeURIComponent(hash);
+  } catch {
+    return hash;
+  }
 }
 
 function Loading() {

@@ -42,6 +42,69 @@ describe("Overview", () => {
     expect(page).not.toContain("Judge");
   });
 
+  it("explains the marks next to the pass rates", async () => {
+    const page = text(await renderPage(<OverviewPage bundle={bundle()} />));
+    expect(page).toContain(
+      "✓ passed · ✗ failed · ! stopped early (time, step or spend limit) · ? Shakedown's own error, not counted",
+    );
+    const tasks = text(await renderPage(<TasksPage bundle={bundle()} />));
+    expect(tasks).toContain("! stopped early (time, step or spend limit)");
+  });
+
+  it("shows what the check found: top findings, fixes, the best lift", async () => {
+    const html = await renderPage(<OverviewPage bundle={bundle()} />);
+    const page = text(html);
+    expect(page).toContain("What it found");
+    expect(page).toContain("1. The docs don't say air quality is served from its own host. 2 runs");
+    expect(page).toContain("2 findings · 1 fix written · 1 measured");
+    expect(page).toContain(
+      "Best measured fix: +75 pts (95% interval +15 to +95) for Say that air quality has its own host.",
+    );
+    expect(html).toContain(`href="${CHECK_URL}/findings#docs-gap-3f2a1c9e"`);
+    expect(html).toContain(`href="${CHECK_URL}/experiments#${FIX_ID}"`);
+    // Every stage ran, so there's no next command.
+    expect(page).not.toMatch(/run shakedown (analyze|fix|verify)/);
+  });
+
+  it("names the next command when a stage is left", async () => {
+    const unfixed = text(
+      await renderPage(<OverviewPage bundle={bundle({ fixes: null, experiments: null })} />),
+    );
+    expect(unfixed).toContain(
+      `To write fixes for the findings, run shakedown fix --check ${CHECK_ID}`,
+    );
+    const unanalysed = text(await renderPage(<OverviewPage bundle={bundle({ analysis: null })} />));
+    expect(unanalysed).toContain(`To find out why runs failed, run shakedown analyze ${CHECK_ID}`);
+  });
+
+  it("adds what analyze, fix and verify spent later to the check's own total", async () => {
+    const page = text(await renderPage(<OverviewPage bundle={bundle()} />));
+    expect(page).toMatch(
+      /Total \$0\.0421 Spent later, by analyze, fix or verify on their own: Explaining failures \$0\.0040 Writing fixes \$0\.0060 Testing fixes \$0\.0400 All spending \$0\.0921/,
+    );
+    const own = text(
+      await renderPage(
+        <OverviewPage
+          bundle={bundle({
+            check: {
+              ...bundle().check,
+              costUsd: {
+                generation: 0.012,
+                agents: 0.0301,
+                judge: 0,
+                analysis: 0.004,
+                fixes: 0.006,
+                verify: 0.04,
+                total: 0.0921,
+              },
+            },
+          })}
+        />,
+      ),
+    );
+    expect(own).not.toContain("Spent later");
+  });
+
   it("links each task to its card on the Tasks page", async () => {
     const html = await renderApp(CHECK_URL, { reports: listing(), report: bundle() });
     expect(html).toContain(`href="${CHECK_URL}/tasks#air-quality"`);
@@ -419,12 +482,34 @@ describe("Run detail", () => {
 describe("Findings", () => {
   it("groups findings by cause, with what isn't about the docs apart", async () => {
     const page = text(await renderPage(<FindingsPage bundle={bundle()} />));
-    expect(page).toContain("2 findings from 1 failed run, ranked by how many runs each explains.");
+    expect(page).toContain(
+      "2 findings from 1 classified failed run, ranked by how many runs each explains.",
+    );
+    expect(page).not.toContain("weren't classified");
     expect(page.indexOf("Docs gap (1)")).toBeLessThan(page.indexOf("Not about the docs"));
     expect(page.indexOf("Not about the docs")).toBeLessThan(page.indexOf("Task defect (1)"));
     expect(page).toContain("Where the fix goes https://open-meteo.com/en/docs");
     expect(page).toContain("Show today's air quality index (2 of 4 runs failed)");
     expect(page).toContain("The air quality page isn't linked from the forecast docs. (1 run)");
+  });
+
+  it("says how many failed runs weren't classified, why, and how to try again", async () => {
+    const skipped = {
+      status: "skipped" as const,
+      runId: "run-7",
+      taskId: "air-quality",
+      model: "anthropic/claude-sonnet-5.5",
+      reason: "the classifier's $0.30 limit was reached",
+    };
+    const partial = {
+      ...analysis(SCORE),
+      classifications: [CLASSIFICATION, skipped, { ...skipped, runId: "run-8" }],
+    };
+    const page = text(await renderPage(<FindingsPage bundle={bundle({ analysis: partial })} />));
+    expect(page).toContain("2 findings from 1 classified failed run");
+    expect(page).toContain(
+      `2 more failed runs weren't classified, so no finding covers them : the classifier's $0.30 limit was reached. To try again with a bigger budget, run shakedown analyze ${CHECK_ID} --budget 2`,
+    );
   });
 
   it("links each run at its failure step, its evidence into the run, and the finding's fix", async () => {

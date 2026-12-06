@@ -17,6 +17,16 @@ export interface Pair {
   change: number | null;
 }
 
+/**
+ * A pair of pass rates. The change is between the whole percentages shown,
+ * so 33% and 67% differ by 34 points, not by the 33.3 the raw shares give.
+ */
+function ratePair(a: number | null | undefined, b: number | null | undefined): Pair {
+  const p = pair(a, b);
+  if (p.a === null || p.b === null) return p;
+  return { ...p, change: (Math.round(p.b * 100) - Math.round(p.a * 100)) / 100 };
+}
+
 function pair(a: number | null | undefined, b: number | null | undefined): Pair {
   const x = a ?? null;
   const y = b ?? null;
@@ -36,7 +46,7 @@ export interface Headline {
 export function headline(a: ReportBundle, b: ReportBundle): Headline {
   return {
     score: pair(a.analysis?.score?.value, b.analysis?.score?.value),
-    passRate: pair(a.check.passRate, b.check.passRate),
+    passRate: ratePair(a.check.passRate, b.check.passRate),
     runs: pair(a.check.runs.length, b.check.runs.length),
     docsPagesRead: pair(a.check.docsPagesRead, b.check.docsPagesRead),
     passedWithoutDocs: pair(a.check.passedWithoutDocs, b.check.passedWithoutDocs),
@@ -62,7 +72,7 @@ export function modelPairs(a: ReportBundle, b: ReportBundle): ModelPair[] {
     const y = right.get(model);
     return {
       model,
-      passRate: pair(x?.passRate, y?.passRate),
+      passRate: ratePair(x?.passRate, y?.passRate),
       runs: { a: x?.runs ?? 0, b: y?.runs ?? 0 },
     };
   });
@@ -93,7 +103,7 @@ export function taskMatches(a: ReportBundle, b: ReportBundle): TaskMatch[] {
         kind: same ? "same" : "changed",
         taskId,
         title: y.title,
-        passRate: pair(x.passRate, y.passRate),
+        passRate: ratePair(x.passRate, y.passRate),
       };
     }
     const row = (x ?? y) as NonNullable<typeof x>;

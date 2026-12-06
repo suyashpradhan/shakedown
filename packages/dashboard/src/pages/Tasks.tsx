@@ -2,7 +2,7 @@ import type { CheckRun, CheckSpec, ReportBundle } from "@shakedown-dev/schemas";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { Filter } from "../components/Filter.js";
-import { Counts, Problems, RateBar, WEAK } from "../components/ui.js";
+import { Counts, CountsLegend, Problems, RateBar, WEAK } from "../components/ui.js";
 import { type TaskRow, taskRows } from "../model/derive.js";
 import { taskText } from "../model/filter.js";
 import { NONE, percent } from "../model/format.js";
@@ -27,6 +27,7 @@ export function TasksPage({ bundle }: { bundle: ReportBundle }) {
           noun="tasks"
         />
       ) : null}
+      {rows.length > 0 ? <CountsLegend /> : null}
       {shown.map((row) => (
         <TaskCard
           key={row.taskId}

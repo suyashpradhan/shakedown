@@ -1,13 +1,15 @@
 import type { ReportBundle, ReportListing } from "@shakedown-dev/schemas";
 import { Link } from "@tanstack/react-router";
 import { Trend } from "../components/Trend.js";
-import { Command, Counts, Panel, Problems, RateBar, WEAK } from "../components/ui.js";
+import { Command, Counts, CountsLegend, Panel, Problems, RateBar, WEAK } from "../components/ui.js";
 import { checkDurationMs, costLines, modelRows, siteTrend, taskRows } from "../model/derive.js";
+import { liftText } from "../model/findings.js";
 import { duration, NONE, percent, site, usd, when } from "../model/format.js";
+import { foundSummary, laterCosts } from "../model/summary.js";
 
 /**
- * One check at a glance: the score, pass rate by task and by model, the trend
- * across checks of the same site, and what it cost. `listing` is every check
+ * One check at a glance: the score, what it found and fixed, pass rate by task
+ * and by model, the trend across checks of the same site, and what it cost. `listing` is every check
  * known, for the trend; a share page without it simply shows no trend.
  */
 export function OverviewPage({
@@ -21,6 +23,8 @@ export function OverviewPage({
   const tasks = taskRows(bundle);
   const models = modelRows(bundle);
   const costs = costLines(check);
+  const later = laterCosts(bundle);
+  const laterTotal = later.reduce((sum, c) => sum + c.usd, 0);
 
   return (
     <div className="space-y-4">
@@ -38,6 +42,10 @@ export function OverviewPage({
           )}
         </Panel>
       </div>
+
+      <Panel title="What it found">
+        <Found bundle={bundle} />
+      </Panel>
 
       <Panel title="Pass rate by task">
         {tasks.length === 0 ? (
@@ -85,6 +93,7 @@ export function OverviewPage({
             </tbody>
           </table>
         )}
+        {tasks.length > 0 ? <CountsLegend /> : null}
       </Panel>
 
       <div className="grid gap-4 md:grid-cols-2">
@@ -119,6 +128,23 @@ export function OverviewPage({
             ))}
             <dt className="border-t border-line pt-1">Total</dt>
             <dd className="border-t border-line pt-1 text-right">{usd(check.costUsd.total)}</dd>
+            {later.length > 0 ? (
+              <>
+                <dt className="col-span-2 mt-2 font-sans text-xs text-dim">
+                  Spent later, by analyze, fix or verify on their own:
+                </dt>
+                {later.map((c) => (
+                  <div key={c.label} className="contents">
+                    <dt className="text-dim">{c.label}</dt>
+                    <dd className="text-right">{usd(c.usd)}</dd>
+                  </div>
+                ))}
+                <dt className="border-t border-line pt-1">All spending</dt>
+                <dd className="border-t border-line pt-1 text-right">
+                  {usd(check.costUsd.total + laterTotal)}
+                </dd>
+              </>
+            ) : null}
             <dt className="text-dim">Budget</dt>
             <dd className="text-right text-dim">{usd(check.budgetUsd)}</dd>
             <dt className="mt-2 text-dim">Took</dt>
@@ -134,6 +160,96 @@ export function OverviewPage({
           ) : null}
         </Panel>
       </div>
+    </div>
+  );
+}
+
+/** The top findings, the fixes, the best measured lift, and what to run next. */
+function Found({ bundle }: { bundle: ReportBundle }) {
+  const s = foundSummary(bundle);
+  const checkId = bundle.checkId;
+  const next = s.next ? (
+    <p className="text-sm text-dim">
+      {s.next.why}, run <Command>{s.next.command}</Command>
+    </p>
+  ) : null;
+  if (bundle.analysis === null) {
+    return (
+      <div className="space-y-2">
+        <p className="text-sm text-dim">
+          {s.next
+            ? "This check hasn't been analysed yet."
+            : "No run failed, so there's nothing to explain."}
+        </p>
+        {next}
+      </div>
+    );
+  }
+  if (s.findings === 0) {
+    return (
+      <div className="space-y-2">
+        <p className="text-sm text-dim">No findings.</p>
+        {next}
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-3">
+      <ol className="space-y-1 text-sm">
+        {s.top.map((f, i) => (
+          <li key={f.id} className="flex gap-2">
+            <span className="font-mono text-faint">{i + 1}.</span>
+            <Link
+              to="/checks/$checkId/findings"
+              params={{ checkId }}
+              hash={f.id}
+              className="hover:text-accent"
+            >
+              {f.title}
+            </Link>
+            <span className="whitespace-nowrap font-mono text-xs text-dim">
+              {f.runs.length} {f.runs.length === 1 ? "run" : "runs"}
+            </span>
+          </li>
+        ))}
+      </ol>
+      <p className="font-mono text-xs text-dim">
+        <Link to="/checks/$checkId/findings" params={{ checkId }} className="hover:text-accent">
+          {s.findings} {s.findings === 1 ? "finding" : "findings"}
+        </Link>{" "}
+        ·{" "}
+        <Link to="/checks/$checkId/fixes" params={{ checkId }} className="hover:text-accent">
+          {s.proposed} {s.proposed === 1 ? "fix" : "fixes"} written
+        </Link>{" "}
+        ·{" "}
+        <Link to="/checks/$checkId/experiments" params={{ checkId }} className="hover:text-accent">
+          {s.measured} measured
+        </Link>
+      </p>
+      {s.best ? (
+        <p className="text-sm">
+          Best measured fix: <span className="font-mono">{liftText(s.best.lift)}</span> for{" "}
+          <Link
+            to="/checks/$checkId/experiments"
+            params={{ checkId }}
+            hash={s.best.fix.id}
+            className="hover:text-accent"
+          >
+            {s.best.fix.summary}
+          </Link>
+          {s.best.outcome === "improved" ? null : (
+            <span className="text-dim">
+              {" "}
+              (
+              {s.best.outcome === "worse"
+                ? "it made things worse"
+                : "inconclusive: could be chance"}
+              )
+            </span>
+          )}
+        </p>
+      ) : null}
+      {next}
     </div>
   );
 }
