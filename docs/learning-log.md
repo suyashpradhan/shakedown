@@ -5674,3 +5674,87 @@ The clean fix was checked by hand: before it, a stale `check.js` survived `pnpm 
   - A config test also loads `import { defineConfig } from "@shakedownhq/core"` the way users will write it.
 - **A test keeps it renamed.** It fails if any code, docs or settings file names the old scope. That matters more than usual here, because the old name is someone else's package: a leftover would install their code.
 - **The clean build found a second bug.** Stale build output would have shipped. So "clean" now deletes whole `dist/` folders, not only the files the current sources produce.
+
+## Step 6.2: the programmatic API
+
+**Date:** 2026-12-07 · **Branch:** `feat/phase-6` · **ADR:** [0063](decisions/0063-programmatic-api.md) · **Docs:** [api.md](api.md)
+
+### What we built
+
+- **`createShakedown().check()`.** It does what `shakedown check <url>` does, from code:
+  - a typed event union of 9 flat events;
+  - a flat report: score, pass rate, cost, findings, fixes, experiments;
+  - an `AbortSignal`.
+- **An abort that reaches everything slow:**
+  - model calls;
+  - docs requests;
+  - agent runs and reference solutions in the sandbox;
+  - the orchestrator's start of each run;
+  - the gaps between a check's steps.
+
+  All of them throw one new error code, `ABORTED`.
+- **[docs/api.md](api.md),** whose example a test type-checks against the built package.
+
+### Why
+
+The spec promised a documented library with semver. Core already had the pipeline (`runCheckSession`), but its events and options are internal: promising them would make every refactor a major version. And nothing could stop a check except killing the process, which a library can't do to its caller.
+
+### How it works
+
+- **Mapping, not exposing.** `api.ts` translates internal events into the public union:
+  - proving runs become `task-proved`;
+  - agent runs become `run-started` and `run-finished`, marked `check` or `experiment`;
+  - "no more runs start" becomes a `warning`.
+
+  The internal events can change freely; only the mapping must keep up.
+- **One error code that nothing swallows.** Several steps deliberately skip one item's failure, so a failed model call skips one run rather than the whole check. I read every `catch` in core: the ones that keep going catch only `LLM_FAILED` and `BUDGET_EXCEEDED`. A new code, `ABORTED`, passes through all of them without changing any.
+- **Combining signals.** A docs request already had a timeout signal, and an OpenCode run already had its own controller for the step and spend limits (ADR 0046). The caller's signal joins each with `AbortSignal.any`, so the existing stop paths do the work.
+- **A cut run is treated like a run Docker lost.** It's rethrown, saved without `endedAt`, and its containers are removed in `finally`.
+
+### Manual test
+
+Write the example from [api.md](api.md) to a file, then run it from a project with a key and Docker. Press Ctrl+C during "running-agents". It prints "Stopped.", and `docker ps` shows no Shakedown containers.
+
+### Guards
+
+All 24 breaks are caught:
+
+| Area | Breaks |
+|---|---|
+| Gateway | no check before a call; signal not passed to the call; a cancelled call reported as `LLM_FAILED` |
+| Docs fetch | no check before requesting; an abort treated as a failed page; the caller's signal not combined |
+| Docs reader | signal not given to its fetches |
+| OpenCode | the caller's signal ignored |
+| Orchestrator | starts despite an abort |
+| Reference agent | signal dropped |
+| Session | signal not given to generation; runs after an abort while writing tasks; analyses after an abort during runs; starts despite an abort |
+| API | Docker checked despite an abort; signal not passed down; key read from `process.env`; duplicate models allowed; zero budget allowed; models mapped wrongly; proving runs reported as agent runs; experiment runs labelled `check`; no score in the report |
+| Docs | the example uses a field that doesn't exist |
+
+**Two guards missed on the first try:**
+- **The events test never fed in a proving run,** so leaking one couldn't show.
+- **My break of the docs example was itself wrong.** `report.score` exists, and an object is allowed in a template string, so it still compiled.
+
+**The existing hints test caught a gap:** the API's "invalid option" error had no hint. It now points to api.md.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A new step catches all non-internal errors | An abort is swallowed; the check goes on | Rethrow `ABORTED`; the session's checks between steps still stop it at the next step |
+| An internal event changes shape | `api.ts` doesn't compile, or the events test fails | Update the mapping; the public union stays |
+| The docs example drifts from the API | `api-docs.test.ts` fails | Fix the example |
+
+### Interview question
+
+**Q: How do you make an `AbortSignal` actually stop a pipeline that runs Docker containers and model calls, when parts of the pipeline deliberately swallow errors?**
+
+**Model answer:**
+- **Reuse the stop paths that already exist.** Each slow wait already had its own way to stop:
+  - HTTP had timeouts;
+  - the agent run had a controller for its step and spend limits;
+  - the AI SDK accepts an `abortSignal`.
+
+  I combined the caller's signal with each using `AbortSignal.any`, instead of building a second stop mechanism.
+- **One distinct error, and an audit.** Everything throws `ABORTED`. The steps that keep going after one failure each catch specific codes, and I checked every `catch` so none swallows it. Checks between steps are the backstop.
+- **Cleanup stays in `finally`.** A cut run rethrows through the same path as "Docker disappeared", so containers are removed and the run is saved as unfinished. Tests break each link on purpose, and the containers-gone case runs against real Docker in CI.

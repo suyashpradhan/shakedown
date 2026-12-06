@@ -742,6 +742,7 @@ hint: See the task format in docs/tasks.md.
 | `LLM_FAILED` | environment | 3 | A call to the model provider failed, or its answer didn't match the expected shape |
 | `BUDGET_EXCEEDED` | config | 2 | The spend limit for model calls (generating tasks, judging) has been reached |
 | `SHARE_FAILED` | environment | 3 | The share service couldn't be reached, refused the request (its own code is in the message), or answered with something that isn't a share; or replacing a known value broke the bundle's shape (the message names the key) |
+| `ABORTED` | usage | 2 | Only from the programmatic API: the caller's `AbortSignal` stopped the check ([api.md](api.md)). The CLI stops on Ctrl+C itself and exits 130 |
 | `INTERNAL` | internal | 70 | Shakedown detected a state that should be impossible: a bug |
 
 Codes are stable once released; new ones are added as features need them. `shakedown doctor` reports them as failed checks; `shakedown run` stops on them, except a single run's `SANDBOX_FAILED`, which becomes that run's `error` verdict.

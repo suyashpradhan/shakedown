@@ -69,6 +69,8 @@ The first writes the check and its runs as one file, with known keys, tokens, em
 
 To rerun a stage on its own, with another model or a bigger budget: `shakedown analyze`, `shakedown fix` and `shakedown verify`. Every command takes `--json` for scripts. All of it is in [docs/cli.md](docs/cli.md).
 
+To run a check from your own code, with typed events and an `AbortSignal`: `createShakedown().check()` from `@shakedownhq/core` ([docs/api.md](docs/api.md)).
+
 ## Roadmap
 
 | Phase | Outcome | State |
