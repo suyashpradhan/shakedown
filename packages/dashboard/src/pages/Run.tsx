@@ -10,8 +10,9 @@ import type {
 } from "@shakedown-dev/schemas";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import { Command, Panel } from "../components/ui.js";
-import { duration, NONE, usd, webHref, when } from "../model/format.js";
+import { DiffView } from "../components/DiffView.js";
+import { Command, ExternalLink, Panel } from "../components/ui.js";
+import { duration, NONE, usd, when } from "../model/format.js";
 import {
   categoryLabel,
   checkRunOf,
@@ -559,41 +560,17 @@ function Message(props: {
 }
 
 function Diff({ diff }: { diff: string }) {
-  const lines = diffLines(diff);
-  const files = lines.filter((l) => l.text.startsWith("diff --git")).length;
-  const added = lines.filter((l) => l.kind === "add").length;
-  const removed = lines.filter((l) => l.kind === "remove").length;
+  const files = diffLines(diff).filter((l) => l.text.startsWith("diff --git")).length;
   return (
     <Panel title="What the agent changed">
-      {lines.length === 0 ? (
+      {diff.trim() === "" ? (
         <p className="text-sm text-dim">The agent changed no files.</p>
       ) : (
         <>
-          <p className="mb-2 font-mono text-xs text-dim">
-            {files} {files === 1 ? "file" : "files"}, +{added} −{removed} lines
+          <p className="font-mono text-xs text-dim">
+            {files} {files === 1 ? "file" : "files"}
           </p>
-          <pre className="max-h-[32rem] overflow-auto border border-line bg-bg p-2 font-mono text-xs">
-            {lines.map((line, i) => (
-              <div
-                // Diff lines can repeat; their position is their identity.
-                // biome-ignore lint/suspicious/noArrayIndexKey: see above
-                key={i}
-                className={
-                  line.kind === "add"
-                    ? "bg-fg/5 text-fg"
-                    : line.kind === "remove"
-                      ? "text-faint"
-                      : line.kind === "file"
-                        ? "font-semibold text-dim"
-                        : line.kind === "hunk"
-                          ? "text-faint"
-                          : "text-dim"
-                }
-              >
-                {line.text || " "}
-              </div>
-            ))}
-          </pre>
+          <DiffView diff={diff} />
         </>
       )}
     </Panel>
@@ -626,17 +603,6 @@ function Citation({ label, run }: { label: string; run: RunDetail }) {
       className="font-mono text-fg underline decoration-line hover:text-accent"
     >
       {label}
-    </a>
-  );
-}
-
-/** A link out, or plain text when the address isn't a web address. */
-function ExternalLink({ url }: { url: string }) {
-  const href = webHref(url);
-  if (href === undefined) return <span>{url}</span>;
-  return (
-    <a href={href} target="_blank" rel="noreferrer noopener" className="hover:text-accent">
-      {url}
     </a>
   );
 }

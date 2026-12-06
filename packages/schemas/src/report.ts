@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { CheckAnalysisSchema } from "./analysis.js";
 import { CheckSessionSchema } from "./check-session.js";
-import { PathSafeIdSchema, SchemaVersionField, TimestampSchema } from "./common.js";
+import { PathSafeIdSchema, SchemaVersionField, SlugSchema, TimestampSchema } from "./common.js";
 import { CheckExperimentsSchema } from "./experiment.js";
 import { CheckFixesSchema } from "./fix.js";
 import { HttpExchangeSchema } from "./http.js";
@@ -40,6 +40,12 @@ export const ReportBundleSchema = z.strictObject({
   analysis: CheckAnalysisSchema.nullable(),
   fixes: CheckFixesSchema.nullable(),
   experiments: CheckExperimentsSchema.nullable(),
+  /**
+   * Fix ids whose experiment isn't about the fix now in `fixes.json`: the fix
+   * was written again since (its change hashes differently), or is gone. The
+   * dashboard can't hash in the browser, so the server decides (ADR 0053).
+   */
+  outdatedExperiments: z.array(SlugSchema),
   problems: z.array(ReportProblemSchema),
 });
 export type ReportBundle = z.infer<typeof ReportBundleSchema>;

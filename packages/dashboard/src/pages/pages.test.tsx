@@ -4,12 +4,17 @@ import {
   bundle,
   CHECK_ID,
   CLASSIFICATION,
+  FIX_ID,
+  fixes,
   judgedRun,
   listing,
   runDetail,
   SCORE,
 } from "../testing/fixtures.js";
 import { renderApp, renderPage, text } from "../testing/render.js";
+import { ExperimentsPage } from "./Experiments.js";
+import { FindingsPage } from "./Findings.js";
+import { FixesPage } from "./Fixes.js";
 import { OverviewPage } from "./Overview.js";
 import { RunPage } from "./Run.js";
 import { checkDetail, TasksPage } from "./Tasks.js";
@@ -335,7 +340,7 @@ describe("Run detail", () => {
 
   it("shows the diff, and says when nothing changed or nothing was requested", async () => {
     const page = text(await renderPage(<RunPage bundle={bundle()} run={runDetail()} />));
-    expect(page).toContain("1 file, +2 −0 lines");
+    expect(page).toContain("1 file +2 −0 lines");
     expect(page).toContain(
       '+const res = await fetch("https://api.open-meteo.com/v1/air-quality");',
     );
@@ -405,5 +410,196 @@ describe("Run detail", () => {
   it("waits for the run while it loads", async () => {
     const page = text(await renderApp(RUN_URL, { report: bundle() }));
     expect(page).toContain("Loading…");
+  });
+});
+
+describe("Findings", () => {
+  it("groups findings by cause, with what isn't about the docs apart", async () => {
+    const page = text(await renderPage(<FindingsPage bundle={bundle()} />));
+    expect(page).toContain("2 findings from 1 failed run, ranked by how many runs each explains.");
+    expect(page.indexOf("Docs gap (1)")).toBeLessThan(page.indexOf("Not about the docs"));
+    expect(page.indexOf("Not about the docs")).toBeLessThan(page.indexOf("Task defect (1)"));
+    expect(page).toContain("Where the fix goes https://open-meteo.com/en/docs");
+    expect(page).toContain("Show today's air quality index (2 of 4 runs failed)");
+    expect(page).toContain("The air quality page isn't linked from the forecast docs. (1 run)");
+  });
+
+  it("links each run at its failure step, its evidence into the run, and the finding's fix", async () => {
+    const html = await renderPage(<FindingsPage bundle={bundle()} />);
+    const page = text(html);
+    expect(html).toMatch(new RegExp(`href="${CHECK_URL}/runs/run-6#S5"[^>]*>run-6 at S5<`));
+    // run-7 has no failure step: linked to the run's top.
+    expect(html).toContain(`href="${CHECK_URL}/runs/run-7"`);
+    expect(html).toContain(`href="${CHECK_URL}/runs/run-6#H1"`);
+    expect(html).not.toContain("#P1");
+    expect(html).toContain(`href="${CHECK_URL}/fixes#${FIX_ID}"`);
+    expect(page).toContain("Fix Say that air quality has its own host.");
+    expect(page).toContain("Fix The task itself is wrong: fix or drop the task, not the docs.");
+    expect(html).toContain('id="docs-gap-3f2a1c9e"');
+  });
+
+  it("says how to write a fix that hasn't been, and how to analyse a check that hasn't been", async () => {
+    const page = text(await renderPage(<FindingsPage bundle={bundle({ fixes: null })} />));
+    expect(page).toContain(
+      "None written yet. To write one: shakedown fix docs-gap-3f2a1c9e --check",
+    );
+    expect(page).toContain("Fix Fix or drop the task.");
+
+    const unanalysed = text(await renderPage(<FindingsPage bundle={bundle({ analysis: null })} />));
+    expect(unanalysed).toContain(
+      `This check hasn't been analysed yet. To find out why runs failed, run shakedown analyze ${CHECK_ID}`,
+    );
+  });
+
+  it("is reached from the check's tabs", async () => {
+    const html = await renderApp(`${CHECK_URL}/findings`, { report: bundle() });
+    expect(text(html)).toContain("Not about the docs");
+    expect(html).toMatch(/<a[^>]*class="[^"]*!border-accent[^"]*"[^>]*>Findings<\/a>/);
+  });
+});
+
+describe("Fixes", () => {
+  it("shows the change, why, what it relies on, and what was measured", async () => {
+    const html = await renderPage(<FixesPage bundle={bundle()} />);
+    const page = text(html);
+    expect(page).toContain(
+      "Say that air quality has its own host. Docs patch Copy patch Copy as GitHub issue",
+    );
+    expect(page).toContain("For The docs don't say air quality is served from its own host.");
+    expect(page).toContain("Changes https://open-meteo.com/en/docs");
+    expect(page).toContain("Measured improved, +75 pts (95% interval +15 to +95)");
+    expect(page).toContain("+1 −0 lines");
+    expect(page).toContain("+Air quality is served from `air-quality-api.open-meteo.com`.");
+    expect(page).toContain("Evidence: R1.S5 , R2.S2 , P1 , REF");
+    // R1.S5 is step 5 of the finding's first run, in the rationale and the evidence.
+    expect(html.match(new RegExp(`href="${CHECK_URL}/runs/run-6#S5"`, "g"))).toHaveLength(2);
+    expect(html).toContain(`href="${CHECK_URL}/runs/run-7#S2"`);
+    expect(html).toContain(`href="${CHECK_URL}/experiments#${FIX_ID}"`);
+    expect(html).toContain(`href="${CHECK_URL}/findings#docs-gap-3f2a1c9e"`);
+  });
+
+  it("says when only an earlier version was measured, or nothing yet", async () => {
+    const outdated = text(
+      await renderPage(<FixesPage bundle={bundle({ outdatedExperiments: [FIX_ID] })} />),
+    );
+    expect(outdated).toContain(
+      `Only an earlier version of this fix was measured. To measure this one: shakedown verify ${FIX_ID} --check ${CHECK_ID}`,
+    );
+    expect(outdated).not.toContain("+75 pts");
+
+    const untested = text(await renderPage(<FixesPage bundle={bundle({ experiments: null })} />));
+    expect(untested).toContain(`Not yet. To measure it: shakedown verify ${FIX_ID}`);
+  });
+
+  it("shows why there's no fix, and each other kind of change", async () => {
+    const records = fixes();
+    const [first] = records.fixes;
+    if (first?.status !== "proposed") throw new Error("fixture");
+    records.fixes.push(
+      {
+        ...first,
+        id: "x-agents",
+        findingId: "x",
+        change: { kind: "agents_file", path: "AGENTS.md", content: "# Use v3" },
+      },
+      {
+        ...first,
+        id: "y-error",
+        findingId: "y",
+        verifiable: false,
+        change: {
+          kind: "error_message",
+          request: "GET /v1/air",
+          current: "Not Found",
+          proposed: "Use air-quality-api",
+        },
+      },
+      {
+        status: "rejected",
+        findingId: "z",
+        kind: "docs_patch",
+        problems: ["quote not on the page"],
+        model: "m",
+        costUsd: 0,
+        attempts: 2,
+      },
+      {
+        status: "skipped",
+        findingId: "w",
+        reason: "the fix spend limit was reached",
+        model: "m",
+        costUsd: 0,
+      },
+    );
+    const page = text(await renderPage(<FixesPage bundle={bundle({ fixes: records })} />));
+    expect(page).toContain(
+      "No fix For The check wants Fahrenheit, the prompt asks for Celsius. Task defect: The task itself is wrong",
+    );
+    expect(page).toContain("AGENTS.md, put in the agent's workspace before it starts");
+    expect(page).toContain("# Use v3");
+    expect(page).toContain("Now Not Found Proposed Use air-quality-api");
+    expect(page).toContain(
+      "Measured Can't be, by re-running agents: the change is in the product.",
+    );
+    expect(page).toContain(
+      "Both of m's answers broke rules the fixer checks in code: quote not on the page",
+    );
+    expect(page).toContain("Not written For w the fix spend limit was reached");
+  });
+
+  it("says what to run when there are no fixes", async () => {
+    const page = text(await renderPage(<FixesPage bundle={bundle({ fixes: null })} />));
+    expect(page).toContain(
+      `No fixes written yet. To write them, run shakedown fix --check ${CHECK_ID}`,
+    );
+  });
+});
+
+describe("Experiments", () => {
+  it("shows both sides, the lift, whether it holds, and the runs", async () => {
+    const html = await renderPage(<ExperimentsPage bundle={bundle()} />);
+    const page = text(html);
+    expect(page).toContain("Say that air quality has its own host. Improved: the lift holds");
+    expect(page).toContain("Without the fix 1 / 4 passed");
+    expect(page).toContain("With the fix 4 / 4 passed");
+    expect(page).toContain("Lift +75 pts (95% interval +15 to +95)");
+    expect(page).toContain("so it's an optimistic estimate");
+    expect(page).toContain("Show today's air quality index 1 / 4 (25%) 4 / 4 (100%)");
+    expect(page).toContain(
+      "Met the fix 4 of 4 runs without it, 4 of 4 with it fetched the patched page",
+    );
+    expect(page).toContain("Repeats 2 per task, model and side");
+    expect(page).toContain("Cost $0.0400, 3m 30s");
+    expect(html).toContain(`href="${CHECK_URL}/runs/exp-fix-1"`);
+    expect(html).toContain(`href="${CHECK_URL}/fixes#${FIX_ID}"`);
+    expect(page).not.toContain("earlier version");
+  });
+
+  it("warns when it measured an earlier version of the fix", async () => {
+    const html = await renderPage(
+      <ExperimentsPage bundle={bundle({ outdatedExperiments: [FIX_ID] })} />,
+    );
+    expect(html).toContain('role="alert"');
+    expect(text(html)).toContain("This measured an earlier version of the fix");
+  });
+
+  it("shows a fix that made things worse in the accent colour", async () => {
+    const b = bundle();
+    const [record] = b.experiments?.experiments ?? [];
+    if (record?.status !== "measured") throw new Error("fixture");
+    record.outcome = "worse";
+    const html = await renderPage(<ExperimentsPage bundle={b} />);
+    expect(html).toMatch(/class="[^"]*border-accent text-accent[^"]*">Worse: the fix hurt/);
+  });
+
+  it("says what to run when no fix was measured", async () => {
+    const page = text(await renderPage(<ExperimentsPage bundle={bundle({ experiments: null })} />));
+    expect(page).toContain(
+      `No fix measured yet. To measure them, run shakedown verify --check ${CHECK_ID}`,
+    );
+    const none = text(
+      await renderPage(<ExperimentsPage bundle={bundle({ experiments: null, fixes: null })} />),
+    );
+    expect(none).toContain("No fix to measure yet.");
   });
 });

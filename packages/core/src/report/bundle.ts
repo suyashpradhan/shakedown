@@ -1,6 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  type CheckExperiments,
+  type CheckFixes,
   PathSafeIdSchema,
   type ReportBundle,
   type ReportListing,
@@ -12,7 +14,7 @@ import {
 } from "@shakedown-dev/schemas";
 import { ANALYSIS_FILE, findCheck, readCheck } from "../analyze/analysis.js";
 import { CHECK_FILE, CHECKS_DIR } from "../check-session/session.js";
-import { EXPERIMENTS_FILE, readExperiments } from "../experiment/verify.js";
+import { EXPERIMENTS_FILE, experimentFor, readExperiments } from "../experiment/verify.js";
 import { FIXES_FILE, readAnalysis, readFixes } from "../fix/fixes.js";
 import { RUN_FILES, RunStore } from "../run-store.js";
 import { loadTask, TASK_FILE } from "../tasks.js";
@@ -92,8 +94,20 @@ export function readReport(outDir: string, checkId: string): ReportBundle {
     analysis,
     fixes,
     experiments,
+    outdatedExperiments: outdated(fixes, experiments),
     problems,
   };
+}
+
+/** Experiments whose fix was written again or removed since: the CLI's rule (`experimentFor`). */
+function outdated(fixes: CheckFixes | null, experiments: CheckExperiments | null): string[] {
+  if (experiments === null) return [];
+  return experiments.experiments.flatMap((record) => {
+    const fix = fixes?.fixes.find((f) => f.status === "proposed" && f.id === record.fixId);
+    const current =
+      fix !== undefined && fix.status === "proposed" && experimentFor(fix, [record]) !== undefined;
+    return current ? [] : [record.fixId];
+  });
 }
 
 /**

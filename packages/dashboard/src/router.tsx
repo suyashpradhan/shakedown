@@ -8,13 +8,17 @@ import {
   Navigate,
   Outlet,
   type RouterHistory,
+  useLocation,
   useNavigate,
   useParams,
 } from "@tanstack/react-router";
-import { createContext, type ReactNode, useContext } from "react";
+import { createContext, type ReactNode, useContext, useEffect } from "react";
 import { ApiError, fetchReport, fetchReports, fetchRun } from "./api.js";
 import { newestReadable } from "./model/derive.js";
 import { site, when } from "./model/format.js";
+import { ExperimentsPage } from "./pages/Experiments.js";
+import { FindingsPage } from "./pages/Findings.js";
+import { FixesPage } from "./pages/Fixes.js";
 import { CheckHeading, OverviewPage } from "./pages/Overview.js";
 import { RunPage } from "./pages/Run.js";
 import { TasksPage } from "./pages/Tasks.js";
@@ -26,6 +30,9 @@ import { TasksPage } from "./pages/Tasks.js";
 //   /checks/<checkId>          → Overview
 //   /checks/<checkId>/tasks    → Tasks
 //   /checks/<checkId>/runs/<runId> → Run detail
+//   /checks/<checkId>/findings → Findings
+//   /checks/<checkId>/fixes    → Fixes
+//   /checks/<checkId>/experiments → Experiments
 
 export const reportsQuery = { queryKey: ["reports"], queryFn: fetchReports } as const;
 export const reportQuery = (checkId: string) =>
@@ -60,6 +67,24 @@ const tasksRoute = createRoute({
   component: () => <TasksPage bundle={useBundle()} />,
 });
 
+const findingsRoute = createRoute({
+  getParentRoute: () => checkRoute,
+  path: "/findings",
+  component: () => <FindingsPage bundle={useBundle()} />,
+});
+
+const fixesRoute = createRoute({
+  getParentRoute: () => checkRoute,
+  path: "/fixes",
+  component: () => <FixesPage bundle={useBundle()} />,
+});
+
+const experimentsRoute = createRoute({
+  getParentRoute: () => checkRoute,
+  path: "/experiments",
+  component: () => <ExperimentsPage bundle={useBundle()} />,
+});
+
 const runRoute = createRoute({
   getParentRoute: () => checkRoute,
   path: "/runs/$runId",
@@ -67,6 +92,7 @@ const runRoute = createRoute({
     const bundle = useBundle();
     const { runId } = runRoute.useParams();
     const run = useQuery(runQuery(runId));
+    useFragment(run.isSuccess);
     if (run.isPending) return <Loading />;
     if (run.isError) return <ErrorBox error={run.error} />;
     return <RunPage bundle={bundle} run={run.data} />;
@@ -75,7 +101,14 @@ const runRoute = createRoute({
 
 export const routeTree = rootRoute.addChildren([
   indexRoute,
-  checkRoute.addChildren([overviewRoute, tasksRoute, runRoute]),
+  checkRoute.addChildren([
+    overviewRoute,
+    tasksRoute,
+    findingsRoute,
+    fixesRoute,
+    experimentsRoute,
+    runRoute,
+  ]),
 ]);
 
 export function makeRouter(history?: RouterHistory) {
@@ -185,6 +218,7 @@ function Home() {
 function CheckLayout() {
   const { checkId } = checkRoute.useParams();
   const report = useQuery(reportQuery(checkId));
+  useFragment(report.isSuccess);
   if (report.isPending) return <Loading />;
   if (report.isError) return <ErrorBox error={report.error} />;
   const tab = "border-b-2 border-transparent px-1 pb-1.5 text-dim hover:text-fg";
@@ -201,18 +235,43 @@ function CheckLayout() {
         >
           Overview
         </Link>
-        <Link
-          to="/checks/$checkId/tasks"
-          params={{ checkId }}
-          className={tab}
-          activeProps={{ className: "!border-accent !text-fg" }}
-        >
-          Tasks
-        </Link>
+        {(
+          [
+            ["/checks/$checkId/tasks", "Tasks"],
+            ["/checks/$checkId/findings", "Findings"],
+            ["/checks/$checkId/fixes", "Fixes"],
+            ["/checks/$checkId/experiments", "Experiments"],
+          ] as const
+        ).map(([to, label]) => (
+          <Link
+            key={to}
+            to={to}
+            params={{ checkId }}
+            className={tab}
+            activeProps={{ className: "!border-accent !text-fg" }}
+          >
+            {label}
+          </Link>
+        ))}
       </nav>
       <Outlet />
     </BundleContext.Provider>
   );
+}
+
+/**
+ * Jump to the address's `#fragment` once the page that holds it has rendered.
+ * The router scrolls on navigation, before a run's data has loaded, and a
+ * route change doesn't update CSS `:target`. `location.replace` is a real
+ * fragment navigation: it scrolls, sets `:target`, and adds no history entry.
+ */
+function useFragment(ready: boolean) {
+  const hash = useLocation({ select: (l) => l.hash });
+  useEffect(() => {
+    if (!ready || hash === "") return;
+    const target = document.getElementById(decodeURIComponent(hash));
+    if (target !== null && !target.matches(":target")) window.location.replace(`#${hash}`);
+  }, [ready, hash]);
 }
 
 function Loading() {

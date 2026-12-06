@@ -1,6 +1,9 @@
 import type {
   CheckAnalysis,
+  CheckExperiments,
+  CheckFixes,
   CheckSession,
+  Finding,
   ReportBundle,
   ReportListing,
   ReportTask,
@@ -131,7 +134,7 @@ export function analysis(score: CheckAnalysis["score"]): CheckAnalysis {
     costUsd: 0.004,
     summaries: [],
     classifications: [CLASSIFICATION],
-    findings: [],
+    findings: [FINDING, TASK_FINDING],
     unreadable: [],
     ...(score === undefined ? {} : { score }),
   };
@@ -164,8 +167,9 @@ export function bundle(overrides: Partial<ReportBundle> = {}): ReportBundle {
       task("hourly-forecast", "Print tomorrow's hourly temperature for Berlin"),
     ],
     analysis: analysis(SCORE),
-    fixes: null,
-    experiments: null,
+    fixes: fixes(),
+    experiments: experiments(),
+    outdatedExperiments: [],
     problems: [],
     ...overrides,
   };
@@ -410,5 +414,154 @@ export function judgedRun(): RunDetail {
         cached: true,
       },
     },
+  };
+}
+
+/** Two failed air-quality runs blamed on the docs: the top finding. */
+export const FINDING: Finding = {
+  id: "docs-gap-3f2a1c9e",
+  category: "docs_gap",
+  target: { kind: "docs_page", url: "https://open-meteo.com/en/docs" },
+  title: "The docs don't say air quality is served from its own host.",
+  rootCauses: [
+    { text: "The docs don't say air quality is served from its own host.", runIds: ["run-6"] },
+    { text: "The air quality page isn't linked from the forecast docs.", runIds: ["run-7"] },
+  ],
+  runs: [
+    {
+      runId: "run-6",
+      taskId: "air-quality",
+      confidence: "high",
+      source: "model",
+      rootCause: "The docs don't say air quality is served from its own host.",
+      failureStep: 5,
+      evidence: ["S5", "H1", "P1"],
+    },
+    {
+      runId: "run-7",
+      taskId: "air-quality",
+      confidence: "medium",
+      source: "model",
+      rootCause: "The air quality page isn't linked from the forecast docs.",
+      evidence: ["S2"],
+    },
+  ],
+  tasks: [{ taskId: "air-quality", failedRuns: 2, totalRuns: 4 }],
+  confidence: { high: 1, medium: 1, low: 0 },
+  costUsd: 0.002,
+};
+
+/** A failure blamed on the task, reported apart. */
+export const TASK_FINDING: Finding = {
+  id: "task-defect-77aa0b12",
+  category: "task_defect",
+  target: { kind: "task", taskId: "hourly-forecast" },
+  title: "The check wants Fahrenheit, the prompt asks for Celsius.",
+  rootCauses: [
+    { text: "The check wants Fahrenheit, the prompt asks for Celsius.", runIds: ["run-4"] },
+  ],
+  runs: [
+    {
+      runId: "run-4",
+      taskId: "hourly-forecast",
+      confidence: "high",
+      source: "rule",
+      rule: "strict_process_check",
+      rootCause: "The check wants Fahrenheit, the prompt asks for Celsius.",
+      failureStep: 9,
+      evidence: ["S9"],
+    },
+  ],
+  tasks: [{ taskId: "hourly-forecast", failedRuns: 1, totalRuns: 4 }],
+  confidence: { high: 1, medium: 0, low: 0 },
+  costUsd: 0,
+};
+
+export const FIX_ID = "docs-gap-3f2a1c9e-patch";
+
+export function fixes(): CheckFixes {
+  return {
+    schemaVersion: 1,
+    checkId: CHECK_ID,
+    updatedAt: "2026-12-04T16:04:00.000Z",
+    fixes: [
+      {
+        status: "proposed",
+        id: FIX_ID,
+        findingId: FINDING.id,
+        change: {
+          kind: "docs_patch",
+          pageUrl: "https://open-meteo.com/en/docs",
+          pageHash: "b".repeat(64),
+          edits: [
+            {
+              op: "insert_after",
+              quote: "## Weather variables",
+              text: "Air quality is served from `air-quality-api.open-meteo.com`.",
+            },
+          ],
+          diff: "--- a/docs.md\n+++ b/docs.md\n@@ -1,1 +1,2 @@\n ## Weather variables\n+Air quality is served from `air-quality-api.open-meteo.com`.\n",
+        },
+        verifiable: true,
+        summary: "Say that air quality has its own host.",
+        rationale: "Both runs called the forecast host for air quality (R1.S5) and got a 404.",
+        evidence: ["R1.S5", "R2.S2", "P1", "REF"],
+        unknownCitations: [],
+        model: "anthropic/claude-sonnet-5.5",
+        costUsd: 0.006,
+        cached: false,
+        attempts: 1,
+      },
+      {
+        status: "not_fixable",
+        findingId: TASK_FINDING.id,
+        category: "task_defect",
+        reason: "The task itself is wrong: fix or drop the task, not the docs.",
+      },
+    ],
+  };
+}
+
+export function experiments(): CheckExperiments {
+  const arm = (passed: number, reached: number, arm: string) => ({
+    passed,
+    counted: 4,
+    errors: 0,
+    reached,
+    runIds: [1, 2, 3, 4].map((n) => `exp-${arm}-${n}`),
+  });
+  return {
+    schemaVersion: 1,
+    checkId: CHECK_ID,
+    updatedAt: "2026-12-04T16:20:00.000Z",
+    experiments: [
+      {
+        status: "measured",
+        experimentId: `20261204-161000-${FIX_ID}`,
+        fixId: FIX_ID,
+        findingId: FINDING.id,
+        kind: "docs_patch",
+        fixHash: "0123456789abcdef",
+        models: [haiku, nano],
+        repeats: 2,
+        sameTasks: true,
+        tasks: [{ taskId: "air-quality", baseline: arm(1, 4, "baseline"), fix: arm(4, 4, "fix") }],
+        baseline: arm(1, 4, "baseline"),
+        fix: arm(4, 4, "fix"),
+        lift: {
+          baselineRate: 0.25,
+          fixRate: 1,
+          lift: 0.75,
+          low: 0.15,
+          high: 0.95,
+          confidence: 0.95,
+        },
+        outcome: "improved",
+        reliable: true,
+        costUsd: 0.04,
+        startedAt: "2026-12-04T16:10:00.000Z",
+        endedAt: "2026-12-04T16:13:30.000Z",
+      },
+    ],
   };
 }

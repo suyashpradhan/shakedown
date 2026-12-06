@@ -1,6 +1,6 @@
 import type { ReportProblem } from "@shakedown-dev/schemas";
 import type { ReactNode } from "react";
-import { percent } from "../model/format.js";
+import { percent, webHref } from "../model/format.js";
 
 // Small pieces every page uses. No inline styles anywhere: the server's
 // Content-Security-Policy forbids them, so sizes are SVG attributes.
@@ -76,4 +76,18 @@ export function Problems({ problems }: { problems: readonly ReportProblem[] }) {
 /** A command to run, shown so it can be copied. */
 export function Command({ children }: { children: string }) {
   return <code className="bg-line px-1.5 py-0.5 font-mono text-xs text-fg">{children}</code>;
+}
+
+/**
+ * A link out, or plain text when the address isn't a web address: some
+ * addresses come from a model's answer, and `javascript:` must never be a link.
+ */
+export function ExternalLink({ url }: { url: string }) {
+  const href = webHref(url);
+  if (href === undefined) return <span>{url}</span>;
+  return (
+    <a href={href} target="_blank" rel="noreferrer noopener" className="hover:text-accent">
+      {url}
+    </a>
+  );
 }

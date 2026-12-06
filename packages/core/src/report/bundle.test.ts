@@ -2,7 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  type CheckExperiments,
+  type CheckFixes,
   type CheckSession,
+  type FixRecord,
   ReportBundleSchema,
   RunDetailSchema,
   SCHEMA_VERSION,
@@ -10,6 +13,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { analyzeCheck } from "../analyze/analysis.js";
 import { exploringRun, manifest, meta } from "../analyze/fixtures.test-helpers.js";
+import { fixHash } from "../experiment/verify.js";
 import { writeTaskFolder } from "../generate/prove.js";
 import { RunStore } from "../run-store.js";
 import { listReports, readReport, readRunDetail } from "./bundle.js";
@@ -89,6 +93,7 @@ describe("readReport", () => {
       analysis: null,
       fixes: null,
       experiments: null,
+      outdatedExperiments: [],
       problems: [],
     });
     expect(bundle.tasks).toEqual([
@@ -112,6 +117,58 @@ describe("readReport", () => {
     expect(bundle.analysis?.summaries.map((s) => s.runId)).toEqual([RUN]);
     // The fixture passes after wrong requests: a guessed pass, worth ¾ (ADR 0047).
     expect(bundle.analysis?.score?.value).toBe(75);
+  });
+
+  it("marks experiments that aren't about the fix now in fixes.json, by the CLI's rule", () => {
+    const dir = saveCheck(NEW);
+    const proposed = (id: string, content: string): Extract<FixRecord, { status: "proposed" }> => ({
+      status: "proposed",
+      id,
+      findingId: id.replace(/-agents$/, ""),
+      change: { kind: "agents_file", path: "AGENTS.md", content },
+      verifiable: true,
+      summary: "Say which endpoint to call.",
+      rationale: "No run found the endpoint.",
+      evidence: ["S1"],
+      unknownCitations: [],
+      model: "anthropic/claude-sonnet-5.5",
+      costUsd: 0.01,
+      cached: false,
+      attempts: 1,
+    });
+    const current = proposed("a-agents", "Call POST /graphql.");
+    const rewritten = proposed("b-agents", "Call POST /graphql with ET-Client-Name.");
+    const fixes: CheckFixes = {
+      schemaVersion: SCHEMA_VERSION,
+      checkId: NEW,
+      updatedAt: "2026-12-05T12:00:00.000Z",
+      fixes: [current, rewritten, proposed("legacy-agents", "Use v3.")],
+    };
+    const skipped = (fixId: string, hash?: string) => ({
+      status: "skipped" as const,
+      fixId,
+      findingId: fixId.replace(/-agents$/, ""),
+      kind: "agents_file" as const,
+      ...(hash === undefined ? {} : { fixHash: hash }),
+      reason: "no budget left",
+    });
+    const experiments: CheckExperiments = {
+      schemaVersion: SCHEMA_VERSION,
+      checkId: NEW,
+      updatedAt: "2026-12-05T12:00:00.000Z",
+      experiments: [
+        skipped("a-agents", fixHash(current)),
+        // Run on an earlier version of b's fix.
+        skipped("b-agents", fixHash(proposed("b-agents", "Call POST /graphql."))),
+        // Saved before experiments carried a hash: taken at its word, as the CLI does.
+        skipped("legacy-agents"),
+        // Its fix is no longer in fixes.json.
+        skipped("gone-agents", "0123456789abcdef"),
+      ],
+    };
+    writeFileSync(join(dir, "fixes.json"), JSON.stringify(fixes));
+    writeFileSync(join(dir, "experiments.json"), JSON.stringify(experiments));
+    expect(readReport(out, NEW).outdatedExperiments).toEqual(["b-agents", "gone-agents"]);
   });
 
   it("still shows the rest when a file is damaged, and says which and what to do", () => {
