@@ -9,6 +9,7 @@ import type {
   ReportTask,
   RunClassification,
   RunDetail,
+  ShareBundle,
 } from "@shakedown-dev/schemas";
 
 // A small, valid report bundle for tests: two tasks, two models, two repeats.
@@ -628,4 +629,21 @@ export function laterBundle(): ReportBundle {
     fixes: null,
     experiments: null,
   });
+}
+
+/** A run the report links to whose files were gone when it was shared. */
+export const MISSING_RUN = "run-7";
+
+/** What `shakedown share` would upload for `bundle()`: the report, one run, and one left out. */
+export function shareBundle(report: ReportBundle = bundle()): ShareBundle {
+  return {
+    schemaVersion: 1,
+    kind: "shakedown-share",
+    createdAt: "2026-12-06T10:00:00.000Z",
+    shakedownVersion: "0.5.0",
+    report,
+    runs: [runDetail()],
+    omitted: { modelTraffic: true, unreadableRuns: [MISSING_RUN] },
+    redaction: { secret: 1, token: 0, header: 2, email: 3, path: 4 },
+  };
 }

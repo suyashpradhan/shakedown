@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ReportBundle, RunDetail } from "@shakedown-dev/schemas";
-import { bundle, laterBundle, runDetail } from "../src/testing/fixtures.js";
+import { bundle, laterBundle, runDetail, shareBundle } from "../src/testing/fixtures.js";
 
 // A made-up output folder for the smoke test (ADR 0055): the dashboard's own
 // test fixtures, written as the files `shakedown check` saves, so the real
@@ -12,6 +12,11 @@ export function writeOutput(dir: string): void {
   rmSync(dir, { recursive: true, force: true });
   for (const report of [bundle(), laterBundle()]) writeCheck(dir, report);
   writeRun(dir, runDetail());
+}
+
+/** Writes a share bundle of the first check, as `shakedown share --dry-run` would (ADR 0059). */
+export function writeShare(path: string): void {
+  json(path, shareBundle());
 }
 
 function writeCheck(dir: string, report: ReportBundle): void {

@@ -275,6 +275,7 @@ export {
 } from "./report/redact.js";
 export {
   buildShareBundle,
+  readShareBundle,
   type ShareOptions,
   shareRunIds,
   slimModelExchange,

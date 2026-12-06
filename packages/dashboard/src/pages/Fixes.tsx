@@ -4,7 +4,7 @@ import { useState } from "react";
 import { CopyButton } from "../components/CopyButton.js";
 import { DiffView } from "../components/DiffView.js";
 import { Filter } from "../components/Filter.js";
-import { Command, ExternalLink, Panel, Problems } from "../components/ui.js";
+import { Command, ExternalLink, LocalOnly, Panel, Problems } from "../components/ui.js";
 import { fixText } from "../model/filter.js";
 import {
   experimentForFix,
@@ -50,15 +50,21 @@ export function FixesPage({ bundle }: { bundle: ReportBundle }) {
           <p className="text-sm text-dim">
             {bundle.analysis === null ? (
               <>
-                Fixes are written from the check's findings, and it hasn't been analysed yet. Run{" "}
-                <Command>{`shakedown analyze ${bundle.checkId}`}</Command>
+                Fixes are written from the check's findings, and it hasn't been analysed yet.
+                <LocalOnly>
+                  {" "}
+                  Run <Command>{`shakedown analyze ${bundle.checkId}`}</Command>
+                </LocalOnly>
               </>
             ) : bundle.analysis.findings.length === 0 ? (
               "There are no findings, so there's nothing to fix."
             ) : (
               <>
-                No fixes written yet. To write them, run{" "}
-                <Command>{`shakedown fix --check ${bundle.checkId}`}</Command>
+                No fixes written yet.
+                <LocalOnly>
+                  {" "}
+                  To write them, run <Command>{`shakedown fix --check ${bundle.checkId}`}</Command>
+                </LocalOnly>
               </>
             )}
           </p>
@@ -236,15 +242,22 @@ function Measured({ bundle, fix }: { bundle: ReportBundle; fix: ProposedFix }) {
   if (experiment === undefined) {
     return (
       <span className="text-dim">
-        Not yet. To measure it: <Command>{verify}</Command>
+        Not yet.
+        <LocalOnly>
+          {" "}
+          To measure it: <Command>{verify}</Command>
+        </LocalOnly>
       </span>
     );
   }
   if (experiment.outdated) {
     return (
       <span className="text-accent">
-        Only an earlier version of this fix was measured. To measure this one:{" "}
-        <Command>{verify}</Command>
+        Only an earlier version of this fix was measured.
+        <LocalOnly>
+          {" "}
+          To measure this one: <Command>{verify}</Command>
+        </LocalOnly>
       </span>
     );
   }

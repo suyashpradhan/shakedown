@@ -12,7 +12,7 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { DiffView } from "../components/DiffView.js";
 import { Filter } from "../components/Filter.js";
-import { Command, ExternalLink, Panel } from "../components/ui.js";
+import { Command, ExternalLink, LocalOnly, Panel } from "../components/ui.js";
 import { duration, NONE, usd, when } from "../model/format.js";
 import { matchesFilter } from "../model/keys.js";
 import {
@@ -156,8 +156,11 @@ function Cause(props: {
       <Panel title="Why it failed">
         {bundle.analysis === null ? (
           <p className="text-sm text-dim">
-            Not explained yet. To explain it, run{" "}
-            <Command>{`shakedown analyze ${bundle.checkId}`}</Command>
+            Not explained yet.
+            <LocalOnly>
+              {" "}
+              To explain it, run <Command>{`shakedown analyze ${bundle.checkId}`}</Command>
+            </LocalOnly>
           </p>
         ) : (
           <p className="text-sm text-dim">The check's analysis didn't cover this run.</p>

@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
@@ -124,4 +124,34 @@ export function writeShareBundle(outDir: string, bundle: ShareBundle): WrittenSh
     bytes: Buffer.byteLength(text),
     gzipBytes: gzipSync(text).length,
   };
+}
+
+/**
+ * Reads a share bundle file back, as `shakedown view --share` shows it.
+ *
+ * @throws ShakedownError `INVALID_ARGUMENT` when there's no such file, or it
+ *   isn't a share bundle this version can read.
+ */
+export function readShareBundle(path: string): ShareBundle {
+  const hint = "Write one with: shakedown share --dry-run";
+  let value: unknown;
+  try {
+    value = JSON.parse(readFileSync(path, "utf8"));
+  } catch (cause) {
+    const missing = (cause as NodeJS.ErrnoException).code === "ENOENT";
+    throw new ShakedownError(
+      "INVALID_ARGUMENT",
+      missing ? `there's no file at ${path}` : `${path} isn't a share bundle: it isn't JSON`,
+      { hint, cause },
+    );
+  }
+  const parsed = ShareBundleSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new ShakedownError(
+      "INVALID_ARGUMENT",
+      `${path} isn't a share bundle this version of Shakedown can read`,
+      { hint, cause: parsed.error },
+    );
+  }
+  return parsed.data;
 }

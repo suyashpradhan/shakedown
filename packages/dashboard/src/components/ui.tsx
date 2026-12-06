@@ -1,6 +1,7 @@
 import type { ReportProblem } from "@shakedown-dev/schemas";
 import type { ReactNode } from "react";
 import { percent, webHref } from "../model/format.js";
+import { useShare } from "../source.js";
 
 // Small pieces every page uses. No inline styles anywhere: the server's
 // Content-Security-Policy forbids them, so sizes are SVG attributes.
@@ -84,6 +85,14 @@ export function Problems({ problems }: { problems: readonly ReportProblem[] }) {
 }
 
 /** A command to run, shown so it can be copied. */
+/**
+ * Shown only in the local dashboard. A hint to run a command means nothing to
+ * someone reading a shared report (ADR 0059).
+ */
+export function LocalOnly({ children }: { children: ReactNode }) {
+  return useShare() ? null : children;
+}
+
 export function Command({ children }: { children: string }) {
   return <code className="bg-line px-1.5 py-0.5 font-mono text-xs text-fg">{children}</code>;
 }

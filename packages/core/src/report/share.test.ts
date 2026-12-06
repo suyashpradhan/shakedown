@@ -14,7 +14,13 @@ import { exploringRun, manifest, meta, preview } from "../analyze/fixtures.test-
 import { writeTaskFolder } from "../generate/prove.js";
 import { RunStore } from "../run-store.js";
 import { Secret } from "../secrets.js";
-import { buildShareBundle, shareRunIds, slimModelExchange, writeShareBundle } from "./share.js";
+import {
+  buildShareBundle,
+  readShareBundle,
+  shareRunIds,
+  slimModelExchange,
+  writeShareBundle,
+} from "./share.js";
 
 const CHECK = "20261205-110000-esim-test-bb22";
 const RUN = "20261205-110000-price-index-r0-cccc";
@@ -261,5 +267,39 @@ describe("writeShareBundle", () => {
     expect(written.gzipBytes).toBe(gzipSync(text).length);
     expect(gunzipSync(gzipSync(text)).toString()).toBe(text);
     expect(statSync(written.path).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe("readShareBundle", () => {
+  it("reads back what writeShareBundle wrote", () => {
+    saveCheck([RUN]);
+    saveRun(RUN);
+    const bundle = build();
+    expect(readShareBundle(writeShareBundle(out, bundle).path)).toEqual(bundle);
+  });
+
+  it("says when there's no file, or it isn't a share bundle, and how to write one", () => {
+    const hint = "Write one with: shakedown share --dry-run";
+    const missing = join(out, "nope.json");
+    expect(() => readShareBundle(missing)).toThrow(
+      expect.objectContaining({
+        code: "INVALID_ARGUMENT",
+        message: `there's no file at ${missing}`,
+        hint,
+      }),
+    );
+    const text = join(out, "notes.txt");
+    writeFileSync(text, "hello");
+    expect(() => readShareBundle(text)).toThrow(
+      expect.objectContaining({ message: `${text} isn't a share bundle: it isn't JSON`, hint }),
+    );
+    const report = join(out, "report.json");
+    writeFileSync(report, JSON.stringify({ schemaVersion: 1, checkId: CHECK }));
+    expect(() => readShareBundle(report)).toThrow(
+      expect.objectContaining({
+        code: "INVALID_ARGUMENT",
+        message: `${report} isn't a share bundle this version of Shakedown can read`,
+      }),
+    );
   });
 });

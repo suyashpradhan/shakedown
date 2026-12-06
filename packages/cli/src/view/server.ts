@@ -25,6 +25,10 @@ import { jsonError } from "../json.js";
 //
 // Any other path is the dashboard: one of its built files, or index.html for
 // the dashboard's own routes (`/checks/<id>/tasks`), so a reload works.
+//
+// With `--share <file>` it shows one share bundle instead, as a share page
+// would (ADR 0059): no API, the bundle at /bundle.json, and index.html naming
+// it in a meta tag, which switches the dashboard to share mode.
 
 /** The server answers only on loopback. */
 export const VIEW_HOST = "127.0.0.1";
@@ -46,6 +50,13 @@ const SECURITY_HEADERS: Readonly<Record<string, string>> = {
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
     "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
+
+/** What the server shows: the checks in an output folder, or one share bundle's JSON. */
+export type ViewData = { outDir: string } | { share: string };
+
+/** Where a share bundle is served, and the meta tag that names it (the dashboard's `SHARE_META`). */
+export const SHARE_PATH = "/bundle.json";
+const SHARE_META = `<meta name="shakedown-share" content="${SHARE_PATH}" />`;
 
 /** Where `pnpm build` puts the dashboard: `cli/dist/dashboard`, beside `dist/view/`. */
 export const DASHBOARD_DIR = fileURLToPath(new URL("../dashboard/", import.meta.url));
@@ -93,11 +104,12 @@ export function loadDashboard(dir: string): Map<string, DashboardFile> | null {
  * Host headers to answer, which are known once the server has a port.
  */
 export function createViewApp(
-  outDir: string,
+  data: ViewData,
   hosts: () => readonly string[],
-  dashboard: ReadonlyMap<string, DashboardFile> | null = null,
+  files: ReadonlyMap<string, DashboardFile> | null = null,
 ): Hono {
   const app = new Hono();
+  const dashboard = files && "share" in data ? withShareMeta(files) : files;
 
   app.use("*", async (c, next) => {
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) c.header(name, value);
@@ -124,23 +136,33 @@ export function createViewApp(
     await next();
   });
 
-  app.get("/api/reports", (c) =>
-    c.json({ schemaVersion: SCHEMA_VERSION, reports: listReports(outDir) }),
-  );
-  app.get("/api/reports/:checkId", (c) => c.json(readReport(outDir, c.req.param("checkId"))));
-  app.get("/api/runs/:runId", (c) => c.json(readRunDetail(outDir, c.req.param("runId"))));
+  if ("outDir" in data) {
+    const { outDir } = data;
+    app.get("/api/reports", (c) =>
+      c.json({ schemaVersion: SCHEMA_VERSION, reports: listReports(outDir) }),
+    );
+    app.get("/api/reports/:checkId", (c) => c.json(readReport(outDir, c.req.param("checkId"))));
+    app.get("/api/runs/:runId", (c) => c.json(readRunDetail(outDir, c.req.param("runId"))));
+  } else {
+    // Nothing from `.shakedown/` is served: only the bundle, as a share page has.
+    const { share } = data;
+    app.get(SHARE_PATH, (c) => c.body(share, 200, { "Content-Type": "application/json" }));
+  }
   app.get("/api/*", (c) =>
     c.json(
       failure(
         new ShakedownError("INVALID_ARGUMENT", `no such endpoint: ${c.req.path}`, {
-          hint: "The API has /api/reports, /api/reports/<checkId> and /api/runs/<runId>.",
+          hint:
+            "outDir" in data
+              ? "The API has /api/reports, /api/reports/<checkId> and /api/runs/<runId>."
+              : `A shared report has no API: its data is ${SHARE_PATH}.`,
         }),
       ),
       404,
     ),
   );
   app.get("*", (c) => {
-    if (!dashboard) return c.html(PLACEHOLDER, c.req.path === "/" ? 200 : 404);
+    if (!dashboard) return c.html(placeholder(data), c.req.path === "/" ? 200 : 404);
     const file = dashboard.get(c.req.path);
     if (file) return c.body(file.body, 200, { "Content-Type": file.type });
     // A missing script or stylesheet must not get index.html in its place.
@@ -167,13 +189,33 @@ function failure(error: unknown) {
   return { schemaVersion: SCHEMA_VERSION, ok: false, error: jsonError(error) };
 }
 
+/**
+ * The dashboard's files with index.html naming the share bundle, which puts
+ * the dashboard in share mode.
+ */
+function withShareMeta(
+  files: ReadonlyMap<string, DashboardFile>,
+): ReadonlyMap<string, DashboardFile> {
+  const index = files.get("/index.html");
+  if (!index) return files;
+  const html = new TextDecoder().decode(index.body);
+  if (!html.includes("</head>")) {
+    throw new ShakedownError("INTERNAL", "the built dashboard's index.html has no </head>");
+  }
+  const body = new TextEncoder().encode(html.replace("</head>", `  ${SHARE_META}\n  </head>`));
+  return new Map([...files, ["/index.html", { ...index, body: new Uint8Array(body) }]]);
+}
+
 /** Only in a source checkout before `pnpm build`: the published package always has the dashboard. */
-const PLACEHOLDER = `<!doctype html>
+function placeholder(data: ViewData): string {
+  const where = "outDir" in data ? "/api/reports" : SHARE_PATH;
+  return `<!doctype html>
 <meta charset="utf-8">
 <title>Shakedown</title>
 <p>Shakedown's dashboard isn't built in this copy. Run <code>pnpm build</code>, then start <code>shakedown view</code> again.</p>
-<p>The data is here: <a href="/api/reports">/api/reports</a></p>
+<p>The data is here: <a href="${where}">${where}</a></p>
 `;
+}
 
 export interface ViewServer {
   url: string;
@@ -187,16 +229,17 @@ export interface ViewServer {
  *
  * @throws ShakedownError `INVALID_ARGUMENT` when the port is taken
  */
-export async function startViewServer(options: {
-  outDir: string;
-  port: number;
-  /** The built dashboard's folder. Default: the one built into this package. */
-  dashboardDir?: string;
-}): Promise<ViewServer> {
+export async function startViewServer(
+  options: ViewData & {
+    port: number;
+    /** The built dashboard's folder. Default: the one built into this package. */
+    dashboardDir?: string;
+  },
+): Promise<ViewServer> {
   let port = options.port;
   let address = "";
   const app = createViewApp(
-    options.outDir,
+    "share" in options ? { share: options.share } : { outDir: options.outDir },
     () => [`${VIEW_HOST}:${port}`, `localhost:${port}`],
     loadDashboard(options.dashboardDir ?? DASHBOARD_DIR),
   );
