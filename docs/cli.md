@@ -531,7 +531,7 @@ Exit codes:
 
 ### `shakedown view`
 
-Serves the dashboard on this machine and opens it in the browser ([ADR 0050](decisions/0050-report-bundle-and-view-server.md)). It reads every check under the output folder (`.shakedown/checks/`), with its runs, findings, fixes and experiments, and runs until Ctrl+C. Works without a config file; with one, it uses its `outDir`.
+Serves the dashboard on this machine and opens it in the browser ([ADR 0050](decisions/0050-report-bundle-and-view-server.md), [ADR 0051](decisions/0051-dashboard-shell.md)). It reads every check under the output folder (`.shakedown/checks/`), with its runs, findings, fixes and experiments, and runs until Ctrl+C. Works without a config file; with one, it uses its `outDir`.
 
 | Option | Description |
 |---|---|
@@ -547,7 +547,14 @@ Reading .shakedown · 5 checks · Ctrl+C to stop
 
 That's real output. The address is on stdout; the rest is on stderr. If no browser can be opened (a server, a container), it says so: open the address yourself.
 
-The dashboard pages arrive in the next steps of Phase 4. For now `/` is a placeholder, and the data is in the API.
+**The pages.** It opens on the newest check. The header's picker switches to any other saved check.
+
+| Page | Address | Shows |
+|---|---|---|
+| Overview | `/checks/<checkId>` | The Shakedown Score and what it counted (or why there's none, and the command to get one); pass rate and score by task and by model; the trend across checks of the same site; cost by stage, time and runs |
+| Tasks | `/checks/<checkId>/tasks` | Each task's prompt, limits, allowed hosts, the docs pages it was written from, its checks, the judge's rubric, pass rate and score |
+
+Run detail, Findings, Fixes, Experiments and Compare come in the next steps of Phase 4. Files of a check that couldn't be read are listed at the top of each page, and the rest still shows.
 
 **The API**: read-only JSON, the same data the dashboard shows. The shapes are in [report-format.md](report-format.md#report-bundle).
 
@@ -559,7 +566,7 @@ The dashboard pages arrive in the next steps of Phase 4. For now `/` is a placeh
 
 A check or run that isn't there gets 404, and a damaged file 500, each with the [JSON error](#json-output) and a hint.
 
-**Who can reach it.** Only this machine: it listens on 127.0.0.1. It answers only requests addressed to `127.0.0.1:<port>` or `localhost:<port>`, so a web page can't read it by pointing its own domain at your machine. It sends no CORS headers, accepts only GET, and tells the browser not to cache or frame anything.
+**Who can reach it.** Only this machine: it listens on 127.0.0.1. It answers only requests addressed to `127.0.0.1:<port>` or `localhost:<port>`, so a web page can't read it by pointing its own domain at your machine. It sends no CORS headers, accepts only GET, and tells the browser not to cache or frame anything. Its Content-Security-Policy lets the pages run only the dashboard's own scripts and styles and talk only to this server.
 
 Exit codes:
 

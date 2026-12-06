@@ -4489,3 +4489,125 @@ Also checked by hand: the real binary on the real `.shakedown`. It listed the 5 
 - **Headers for the rest.** `no-store` (no copies in caches), `X-Frame-Options: DENY` (no framing), `nosniff`, `Cross-Origin-Resource-Policy: same-origin`.
 - **What it doesn't stop:** other users' processes on the same machine. That needs a token, and is worth it when the data is sensitive. Here the files hold only placeholders for keys and are readable by their owner only, so it was offered as an option, not the default.
 - **Validate ids as ids**, not just as paths that happen to resolve. Taking the last part of a path is not a check.
+
+## Feature: the dashboard's shell, Overview and Tasks
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-4`
+**ADR:** [0051](decisions/0051-dashboard-shell.md)
+**New dependencies (dashboard only, bundled, not shipped as dependencies):** `react` and `react-dom` 19.3.1, `@tanstack/react-router` 1.170.46, `@tanstack/react-query` 5.108.4, `tailwindcss` and `@tailwindcss/vite` 4.3.5, `@vitejs/plugin-react` 6.3.1, `@types/react-dom` 19.3.0.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `dashboard/src/api.ts` | `fetchReports`, `fetchReport`, and `ApiError` carrying the API's hint |
+| `dashboard/src/router.tsx` | Routes `/`, `/checks/$checkId`, `/checks/$checkId/tasks`; the header, check picker and tabs; loading, errors, not found |
+| `dashboard/src/model/derive.ts` | `modelRows`, `taskRows`, `siteTrend`, `costLines`, `checkDurationMs`, `newestReadable` |
+| `dashboard/src/model/format.ts` | `percent`, `usd`, `duration`, `when`, `site`: a missing value is "—" |
+| `dashboard/src/pages/Overview.tsx` | Score, by task, by model, trend, cost and time |
+| `dashboard/src/pages/Tasks.tsx` | One card per task; `checkDetail` describes a check in a line |
+| `dashboard/src/components/` | `Panel`, `RateBar`, `Counts`, `Problems`, `Command`, `Trend` |
+| `dashboard/src/testing/` | A valid fixture bundle; `renderApp` and `renderPage` |
+| `cli/src/view/server.ts` | `loadDashboard`, the fallback route, the Content-Security-Policy |
+| Root `package.json` | `build` builds the dashboard after `tsc -b`; `test` and `shakedown` build first; `clean` removes it |
+| Tests | 28 in the dashboard (`derive`, `api`, `pages`), 5 more in `server.test.ts` |
+
+### Why it exists
+
+Phase 4's bar is that a stranger can run `check` and understand the dashboard without help. The Overview answers "how did my docs do?" and the Tasks page answers "what did the agents actually try?". The pages take the report bundle as props, so the hosted share pages in Phase 5 can render the same components from an uploaded file.
+
+### How it works
+
+**Opening the dashboard:**
+1. `shakedown view` reads the built files into memory once (`loadDashboard`).
+2. The browser asks for `/`. That isn't a file and has no extension, so it gets `index.html`, which loads `/assets/index-<hash>.js`.
+3. The router sees `/`. `Home` asks TanStack Query for `/api/reports`, then takes you to the newest readable check with `<Navigate replace>`.
+4. `/checks/<id>` renders `CheckLayout`. It fetches the bundle, shows the heading and tabs, and provides the bundle through a React context.
+5. The Overview route reads the bundle from that context and the list of checks from the cache. It passes both to `OverviewPage` as props.
+
+**The data layer stays thin.** Only `api.ts` knows about URLs, and only `router.tsx` knows about loading. A page is a function of its props. For Phase 5, `<OverviewPage bundle={uploaded} />` with no listing shows "Not available for a single shared check" instead of a trend.
+
+**Why only the same host in the trend.** Two checks of `open-meteo.com` can be compared, before and after a docs change. A Stripe check next to an Open-Meteo check is noise.
+
+**Why the CSP matters here.** Prompts, check patterns and (from 4.5) HTTP bodies and agent output are text an outside party influenced. React escapes text, so `<script>` in a prompt prints as text. The policy is for the day something slips through, such as a future `dangerouslySetInnerHTML` or a malicious `href`: no inline scripts run, and nothing can be sent anywhere but 127.0.0.1. It also blocks inline `style` attributes. That's why bar widths are SVG `width` attributes and not `style={{ width }}`.
+
+**What the five real checks look like.** All open with no console errors or CSP violations. None has a score, because they were analysed before the score existed, so each Overview says so and shows `shakedown analyze <checkId>`. The two Entur checks give a two-point trend of the pass rate, the only number those checks have.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect 916 tests passing and 16 skipped in 103 files.
+
+Free, against your saved checks:
+
+```bash
+node packages/cli/dist/bin.js view
+```
+
+Expect the browser to open on the newest check's Overview. Then:
+- Switch checks with the picker. The address changes.
+- Click a task name. The Tasks page opens scrolled to that task, with its border red.
+- Reload on the Tasks page. It still loads.
+- Open the browser's console. There are no errors and no CSP violations.
+
+Guards broken on purpose (21 of 21 caught; 3 first written in forms that didn't compile, then redone):
+
+| Break | Caught by |
+|---|---|
+| `server.ts`: no fallback to `index.html` | "serves its files, and index.html for its own pages so a reload works" |
+| `server.ts`: a missing asset gets `index.html` | "never answers a missing file with the page, …" |
+| `server.ts`: no CSP | "forbids inline scripts and styles, …" |
+| `server.ts`: `'unsafe-inline'` styles | the same test |
+| `server.ts`: files keyed without the leading `/` | "reads the built files, …" and two more |
+| `server.ts`: `dashboardDir` ignored | "listens on 127.0.0.1 on a free port, …" |
+| `derive.ts`: error runs count against the pass rate | both `modelRows` tests |
+| `derive.ts`: the trend mixes sites | `siteTrend`, and the Overview test |
+| `derive.ts`: the trend shows later checks | the same two |
+| `derive.ts`: the trend newest first | `siteTrend` |
+| `derive.ts`: the judge's cost shown when it was off | `costLines`, and the Overview test |
+| `derive.ts`: `/` opens an unreadable check | "picks the newest readable one", "lists why when no saved check can be read" |
+| `Overview.tsx`: `analyze` suggested when it won't help | "says how to get a score when there isn't one, and why" |
+| `Overview.tsx`: the trend ignores the listing | the Overview test, "says when a check is the first of its site" |
+| `Overview.tsx`: problems hidden | "lists files that couldn't be read, …" |
+| `Overview.tsx`: a healthy score in red | "shows a weak score in the accent colour, …" |
+| `Overview.tsx`: task links without the anchor | "links each task to its card on the Tasks page" |
+| `Tasks.tsx`: no anchor on task cards | "gives each task an anchor, …" |
+| `Tasks.tsx`: an unreadable task disappears | "still lists a task whose files couldn't be read, …" |
+| `api.ts`: the hint dropped | "turns the API's JSON error into an ApiError with its hint" |
+| `api.ts`: the check id not escaped | "fetches the list and a bundle, with the check id escaped" |
+
+Also checked by hand, in the in-app browser on the real `.shakedown`:
+- `/` went to the newest check;
+- the picker switched checks;
+- a task link scrolled to its card;
+- reloading `/checks/<id>/tasks` worked;
+- a missing `/assets/*.js` got 404;
+- the console was empty.
+
+`pnpm dev` in the dashboard reached the API through Vite's proxy.
+
+Not checked: opening the browser with `openBrowser` (still `--no-open`), and anything with a mouse beyond the above. Playwright comes in 4.8.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A source checkout run without building | "Shakedown's dashboard isn't built in this copy" | `pnpm build` |
+| `shakedown view` stopped while the tab is open | "Couldn't load this: can't reach shakedown view", with the hint to start it again | Start it again |
+| A check deleted while open | 404 with the API's hint | Pick another check |
+| A future change uses inline styles | The style silently doesn't apply; the console shows a CSP violation | Use a class or an SVG attribute |
+| Old analyses | No score, and the command to add one | `shakedown analyze <checkId>` |
+
+### Interview question
+
+**Q: Your single-page app is served by a local server, and its pages need real URLs that survive a reload. How do you serve it, and what can go wrong?**
+
+**Model answer:**
+- **Answer unknown paths with `index.html`.** The browser asks the server for `/checks/abc/tasks`; only the client-side router knows that route.
+- **But not for everything.** A request for a missing `/assets/old-hash.js` (after a rebuild, say) that gets HTML back fails as "Unexpected token '<'", far from the cause. Answer paths with a file extension that aren't files with 404.
+- **Keep the API apart.** `/api/*` must never fall through to HTML, or a typo in an endpoint looks like a working page.
+- **Don't join request paths onto the disk.** With a handful of built files, read them once into a map keyed by URL path and only ever look up. `..` then has nothing to escape from.
+- **Add a CSP.** The pages render text from untrusted sources. `script-src 'self'` without `'unsafe-inline'` means injected markup can't run code, and `connect-src 'self'` means it couldn't send data out anyway.
