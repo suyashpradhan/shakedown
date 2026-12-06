@@ -538,6 +538,7 @@ Serves the dashboard on this machine and opens it in the browser ([ADR 0050](dec
 | `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` here, if there is one |
 | `-p, --port <n>` | Port to listen on, 1–65535. Default: a free one |
 | `--no-open` | Don't open a browser; just print the address |
+| `--share <file>` | Show one share bundle as its share page would, instead of the saved checks. See [below](#previewing-a-share-page) |
 
 ```
 $ shakedown view
@@ -583,12 +584,29 @@ A check or run that isn't there gets 404, and a damaged file 500, each with the 
 
 **Who can reach it.** Only this machine: it listens on 127.0.0.1. It answers only requests addressed to `127.0.0.1:<port>` or `localhost:<port>`, so a web page can't read it by pointing its own domain at your machine. It sends no CORS headers, accepts only GET, and tells the browser not to cache or frame anything. Its Content-Security-Policy lets the pages run only the dashboard's own scripts and styles and talk only to this server.
 
+#### Previewing a share page
+
+`--share <file>` shows a share bundle, such as one written by `shakedown share --dry-run`, exactly as its share page will look ([ADR 0059](decisions/0059-dashboard-share-mode.md)):
+
+```
+$ shakedown view --share .shakedown/shares/20261204-182216-developer-entur-org-64a5.json --no-open
+Shared report preview: http://127.0.0.1:4802/
+Showing .shakedown/shares/20261204-182216-developer-entur-org-64a5.json as its share page would · nothing is uploaded · Ctrl+C to stop
+```
+
+That's real output (with `--port 4802`).
+
+- The page loads the bundle once, from `/bundle.json`, and every page and run from it. There's no API, so nothing else in `.shakedown/` is served.
+- A share page says it's a shared, redacted report and when it was made. It has no check picker, no Compare and no trend, and never tells the reader to run a `shakedown` command.
+- A run the report links to whose files were missing when it was shared says so.
+- No config is read: `--config` with `--share` is an error.
+
 Exit codes:
 
 | Code | When |
 |---|---|
 | 0 | Stopped with Ctrl+C |
-| 2 | A bad option or config, or the `--port` is taken |
+| 2 | A bad option or config, the `--port` is taken, or the `--share` file is missing or isn't a share bundle |
 
 ### `shakedown share [checkId]`
 
@@ -623,7 +641,7 @@ That's real output.
 
 If a known key's value is still there afterwards, it stops with an internal error and writes nothing.
 
-The file is readable JSON, only you can read it, and it's inside `.shakedown/`, which git ignores. A later preview replaces it. The upload will send the same bytes, compressed.
+The file is readable JSON, only you can read it, and it's inside `.shakedown/`, which git ignores. A later preview replaces it. The upload will send the same bytes, compressed. To see the page it makes: `shakedown view --share <file>`.
 
 With `--json`, stdout has `dryRun`, `path`, `bytes`, `gzipBytes`, `runs`, `omitted` and `redaction`.
 

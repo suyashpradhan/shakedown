@@ -103,6 +103,7 @@ pnpm install
 | `pnpm shakedown check <url>` | Write tasks from a docs site, run agents on them, explain the failures, propose fixes and measure them. Leaves `tasks/` alone ([cli.md](docs/cli.md)) |
 | `pnpm shakedown analyze` / `fix` / `verify` | Run one stage again on a saved check: explain the failures, write fixes, measure them ([cli.md](docs/cli.md)) |
 | `pnpm shakedown view` | Serve the dashboard for the checks in `.shakedown/` on `127.0.0.1` ([cli.md](docs/cli.md#shakedown-view)) |
+| `pnpm shakedown view --share <file>` | Show a share bundle as its share page will look, on `127.0.0.1` ([cli.md](docs/cli.md#previewing-a-share-page)) |
 | `pnpm shakedown share --dry-run` | Write a check's redacted share bundle to `.shakedown/shares/` and say what's in it; uploads nothing ([cli.md](docs/cli.md#shakedown-share-checkid)) |
 | `pnpm shakedown label` / `calibrate` | Label the judge's calibration set by hand, then measure the judge against the labels ([calibration.md](docs/calibration.md)) |
 | `pnpm changeset` | Describe a user-visible change for the next release |

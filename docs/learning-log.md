@@ -5353,3 +5353,100 @@ Guards broken on purpose, 19 of 19 caught:
 - **Cut to what the consumer uses.** The Run page already shows only method, URL, status and time for those calls, so the bundle keeps exactly those fields. It's the same schema with fewer fields filled, so the viewer needs no change.
 - **Smaller is also safer.** The dropped bodies are the agent's full prompts and the headers its session ids: the most private part of a run, and now never uploaded.
 - **Keep what the user previews identical to what's sent.** The preview file is the upload's bytes, before gzip. "What you saw is what went" is easy to promise when it's literally the same bytes.
+
+## Feature: the dashboard's share mode, and `shakedown view --share`
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-5`
+**ADR:** [0059](decisions/0059-dashboard-share-mode.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `dashboard/src/source.ts` | The data source: the local API, or one share bundle named by a meta tag. `shareSource`, `runFrom`, `shareBasepath`, `readSource`, `useShare` |
+| `dashboard/src/api.ts` | `fetchShare`, and an "unreachable" message that doesn't mention `shakedown view` on share pages |
+| `dashboard/src/router.tsx`, `main.tsx` | Queries go through the source; `basepath` for the share's folder; the share header, banner and Compare message |
+| `dashboard/src/components/ui.tsx` | `LocalOnly`: renders nothing on a share page. Wraps every "run `shakedown …`" hint on the pages |
+| `core/src/report/share.ts` | `readShareBundle`: reads a bundle file back, with the share schema |
+| `cli/src/view/server.ts`, `commands/view.ts` | `ViewData`: the output folder or one bundle. `view --share <file>` serves `/bundle.json` and an `index.html` with the meta tag, and no API |
+| Tests | `source.test.ts` (8), API (3), pages "share pages" (5), server and command (6), `readShareBundle` (2), Playwright `share.spec.ts` (3) |
+
+### Why it exists
+
+The share service (5.4) will show a shared check with the dashboard's own pages. Those pages fetched from `shakedown view`'s API; a share page has one file. They also told the reader to run commands on a machine the reader doesn't have.
+
+### How it works
+
+**One build, one tag.** Whoever serves a share page adds `<meta name="shakedown-share" content="/s/<id>/bundle.json">` to `index.html`. At start, `readSource(document)` finds it and builds a share source; without it, the local API as before. The service in 5.4 therefore only serves static files.
+
+**A source answers like the API.** The router asks the source for `reports()`, `report(id)` and `run(id)`. The share source fetches the bundle once (a memoized promise, dropped if it fails, so a retry fetches again) and answers from it, throwing the same `ApiError`s the API would: another check, a run left out because its files were missing (from `omitted.unreadableRuns`), or no such run. So `ErrorBox` and every page work unchanged.
+
+**Pages under the bundle's folder.** `/s/abc/bundle.json` → the router's `basepath` is `/s/abc`, so links are `/s/abc/checks/<id>/tasks`. Not hash routing: `#S5` already means "step 5" on the Run page.
+
+**What a reader doesn't need.** The header says "Shared report", with a line on when it was shared and what was redacted; no check picker, no Compare, no trend. Every command hint is wrapped in `LocalOnly`; the sentence before it still says the state. My first grep for hints missed four of them (the Overview's "next stage" line, two on Experiments, one more on Fixes). The test that renders every tab in every state as a share page found them.
+
+**Preview it locally.** `shakedown view --share <file>` serves exactly that: the bundle at `/bundle.json`, `index.html` with the tag, and no API, so nothing else in `.shakedown/` is reachable. It reads no config. The smoke test uses it.
+
+### How to test it manually
+
+```bash
+pnpm shakedown share --dry-run
+pnpm shakedown view --share .shakedown/shares/<checkId>.json
+```
+
+On the Entur bundle, in a browser:
+- it opens on the check with "Shared report" and the banner; no picker, no Compare;
+- "This check was analysed before the score existed." with no command after it;
+- Findings → a run at S21 lands on the step;
+- the network panel shows `/`, two assets and `/bundle.json`, and nothing else while moving between pages; the console has no errors.
+
+```bash
+pnpm test:e2e
+```
+
+9 passed (6 local, 3 share).
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+All pass except the Docker tests (Docker Desktop was stopped).
+
+Guards broken on purpose, 25 of 25 caught:
+
+| Break | Caught by |
+|---|---|
+| `readSource` ignores the tag | "reads the bundle the page names…" |
+| Basepath always `/` / router ignores it (2 breaks) | "is the bundle's folder…", "link within the share's folder" |
+| Bundle fetched per question / a failure kept (2) | "answers every question from one fetch…", "fetches again after a failure…" |
+| `report()` doesn't check the id / left-out run not explained (2) | the two `shareSource` error tests |
+| `LocalOnly` shows hints; Overview, Experiments, Fixes hint unwrapped (4) | "never tell the reader to run a shakedown command, in any state…" |
+| Picker and Compare shown / no banner / trend fed (3) | "say they're a shared, redacted report…" |
+| Compare open on share pages | "explain that Compare needs two checks" |
+| `fetchShare` takes any JSON / blames `shakedown view` (2) | the two `fetchShare` tests |
+| Server: no tag, tag not inserted, no `</head>` check, bundle elsewhere, wrong hint (5) | the four "a share bundle" server tests, and the `--share` command test |
+| `--config` allowed with `--share` | "--share refuses a file that isn't there…" |
+| `readShareBundle` skips the schema / calls a missing file bad JSON (2) | the `readShareBundle` tests and the command test |
+
+The full run also caught one I hadn't planned: the project's error-hints test failed because the `--share` with `--config` error had no hint.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A new page hint not wrapped in `LocalOnly` | A share page tells the reader to run a command | The "any state" test fails if the state is among those it renders; add new states to it |
+| Vite's `index.html` loses `</head>` | `view --share` stops with an internal error | The server test says so; insert the tag elsewhere |
+| A share service serves the bundle from another origin | CSP `connect-src 'self'` blocks it | Serve the bundle from the page's own origin (5.4) |
+| A huge bundle | A slow first page | Size limits come with the upload (5.4) |
+
+### Interview question
+
+**Q: You needed the same React app to run against a local API and against a static file on a CDN. How did you do it without two builds?**
+
+**Model answer:**
+- **Find the seam first.** The pages already took plain props; only one module fetched. So the switch is a data source with the same three questions (list, check, run), injected through React context.
+- **Let the server decide, at runtime.** The page that serves a share adds one meta tag naming the bundle. No tag, local API. One artifact to build, test and ship.
+- **Make the new source fail like the old one.** The share source throws the same error type with the same shape, so error screens, retries and pages needed no change.
+- **Fetch once, but don't cache failure.** A memoized promise that resets on rejection: one request for the whole session, and a flaky network doesn't stick.
+- **Test the absence, not just the presence.** "No command hint on a share page" was enforced by rendering every tab in every state and searching for a command. That test found hints a grep missed.
