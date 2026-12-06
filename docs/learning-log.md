@@ -4271,3 +4271,114 @@ Guards broken on purpose (14 of 14 caught):
 - **One exit path for errors.** The top-level catch prints `{ok: false, error}` with the same code and exit status. A script handles one format and can still branch on the exit code.
 - **Decide early.** Read `--json` from argv before parsing, so even a parse error is JSON. Stop at `--`, so an argument meant for something else isn't taken as the flag.
 - **Test by parsing.** Each `--json` test does `JSON.parse(stdout)`. Any stray byte fails it.
+
+## Feature: a live view of runs in the terminal
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-4`
+**ADR:** [0049](decisions/0049-live-view-of-runs.md)
+**New dependencies:** `ink` 8.0.0, `react` 19.3.1, `@types/react` 19.3.3 (dev). 39 packages in all; the biggest is `yoga-layout`, Ink's layout engine.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/src/opencode.ts` | `watchRunLimits` gains `onProgress`: after each tool call and model call, the calls and cost so far and the last tool call. `describeToolCall` turns a tool call into a few words |
+| `core/src/orchestrator.ts` | Two run events: `planned` (every run, before any starts) and `progress` (per run, from the agent) |
+| `cli/src/live/board.ts` | `LiveBoard`: run events in, lines of text out. Rows, marks, activity, totals. No terminal needed |
+| `cli/src/live/view.tsx` | `startLiveView`: Ink renders `<Static>` lines above, the board below, and redraws every second |
+| `cli/src/live/with-live-view.ts` | `withLiveView(ctx, work)`: turns the view on when there's a terminal, routes the context's output through it, stops it afterwards, even on an error |
+| `cli/src/context.ts` | `CliIo.live` (set when stderr is a terminal and `CI` isn't set), `CliContext.live`, `inCi` |
+| `cli/src/format.ts` | `painter`, `VERDICT_MARKS` and `duration`, shared by run lines, the summary and the board |
+| `cli/src/commands/{run,check,verify}.ts` | Each wraps its work in `withLiveView`. `printRunEvent` sends events to the board, and prints only runs that didn't pass |
+| Tests | 5 in `board.test.ts`, 7 in `view.test.ts`, 2 in `context.test.ts`, 3 more in `opencode.test.ts`, and the orchestrator's Docker test checks the new events |
+
+### Why it exists
+
+The spec asks for it, and the old output didn't scale:
+- **50 lines for 24 runs.** Two lines per run, interleaved two at a time. To know how a task was doing you had to find its lines.
+- **Nothing while an agent worked.** A run could take two minutes with no sign of life, then one line.
+
+### How it works
+
+**From OpenCode to the screen, for one tool call:**
+1. OpenCode prints `{"type":"tool_use", "part": {"tool":"bash", "state": {"input": {"command": "curl …"}}}}` on stdout in the sandbox.
+2. `sandbox.exec` streams it to `watchRunLimits`, which already reads every line for the step limit. It sees `"tool_use"` and calls `describeToolCall("bash", input)`, which gives `$ curl …`. Then it calls `onProgress`.
+3. The orchestrator passes it on as `{type: "progress", runId, modelCalls, costUsd, activity}`.
+4. `printRunEvent` sees `ctx.live` and calls `live.update(event)`.
+5. `LiveBoard.apply` finds the run by id, stores the activity and cost, and marks the entry as most recently touched.
+6. The view re-renders: the task's row shows the newest running run's activity, and the totals add up every entry's cost.
+
+**Why a pure board and a thin Ink layer.** The logic (which run's text a row shows, what counts as done, what the cost is) is ordinary code with ordinary tests. Ink only draws strings. Snapshot-testing Ink output would test Ink.
+
+**Why route output through the view.** Ink redraws by moving the cursor up over its last frame. A line written to the terminal by anyone else lands inside that frame and the next redraw garbles it. So while the view is on, the context's `stderr` (and `stdout`, when it's the same terminal) goes to `<Static>`, which prints above the frame. When stdout is a pipe, it's a different destination, so results still go there directly.
+
+**Why load Ink lazily.** `import("ink")` and React take about 150 ms. Measured: `shakedown --version` took 0.32 s with a static import and 0.19 s with the dynamic one.
+
+**Ctrl+C.** Ink is told not to handle it (`exitOnCtrlC: false`) and never puts stdin in raw mode, so SIGINT goes to the existing cleanup: the stop message prints above the board, containers go, exit 130.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect 866 tests passing and 16 skipped in 98 files.
+
+To see it. This one costs money, a few cents with the Open-Meteo example tasks and Haiku, and needs `OPENROUTER_API_KEY` in `.env`:
+
+```bash
+pnpm shakedown run --config examples/open-meteo/shakedown.config.ts -r 2
+```
+
+Expect a board on screen, a row per task with two dots each that fill in, the last command of each running agent, and a ticking total. Press Ctrl+C mid-run: "Stopping: …" appears above the board, and the exit code is 130.
+
+The same command piped shows the old line output:
+
+```bash
+pnpm shakedown run --config examples/open-meteo/shakedown.config.ts -r 2 2>&1 | cat
+```
+
+Guards broken on purpose (17 of 17 caught; one needed a new test):
+
+| Break | Caught by |
+|---|---|
+| `board.ts`: the row shows the oldest running run | "turns marks into results, shows what the newest running agent did, …" |
+| `board.ts`: the judge's cost isn't added | the same test |
+| `board.ts`: runs being judged aren't counted as running | the same test |
+| `board.ts`: arms share a row | "gives an experiment's arms a row each, …" |
+| `board.ts`: a run's position is off by one | the same test as the first, and "shows only runs that didn't pass as lines, …" |
+| `view.tsx`: a finished board isn't kept when the next starts | "keeps a finished board in the scrollback when the next set of runs starts" |
+| `view.tsx`: `stop()` doesn't wait for the last frame | Uncaught at first: a `PassThrough` takes writes at once. "returns from stop() only once the last frame is written, …" uses a stream that finishes writes 20 ms later |
+| `with-live-view.ts`: stdout goes around the view on a shared terminal | "sends stderr, and stdout when it's the same terminal, through the view", and the passes test |
+| `with-live-view.ts`: the view isn't stopped when the work throws | "still sends results to stdout when it's a pipe, and stops the view when the work throws" |
+| `run.ts`: passes are printed under the board too | "shows only runs that didn't pass as lines, since the board shows the passes" |
+| `context.ts`: `--json` sends results through the view | "keeps the live view on stderr with --json, but never sends results through it" |
+| `context.ts`: `CI=False` counts as CI | "reads CI as most CI services set it" |
+| `opencode.ts`: tool calls aren't reported | "reports each tool call and model call, …" |
+| `opencode.ts`: a long command isn't cut | "says what each tool did in a few words" |
+| `opencode.ts`: progress continues after a stop | "stops reporting once a limit stopped the run", and the step-limit test |
+| `orchestrator.ts`: no `planned` event | "runs each task in its own sandbox and saves a complete run for each" (Docker) |
+| `orchestrator.ts`: progress isn't passed on | the same test |
+
+Also checked by hand: the view with scripted events in a real pseudo-terminal (Python's `pty`), then SIGINT. The board redrew in place, the failed run's line and the stop message printed above it, the exit code was 130, and the cursor was shown again. Not checked: a real paid run with the view.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Something writes to the terminal around Ink | Garbled frames: board lines repeated or cut | Write through `ctx.io`, which `withLiveView` routes. A `console.log` in a command would do it |
+| OpenCode renames a tool or its input fields | Rows show the bare tool name, or `starting` | `describeToolCall` falls back to the name; update it from a captured run |
+| A very narrow terminal | Activity text cut short; task names cut at 40 characters | Expected: rows never wrap, because wrapped rows break the redraw |
+| CI that doesn't set `CI` | Ink runs, sees no TTY, and prints only the last frame | Unlikely: the view needs stderr to be a TTY, which CI logs aren't |
+
+### Interview question
+
+**Q: You're adding a live, redrawing progress view to a CLI that also has to work in pipes and CI, and has to clean up Docker containers on Ctrl+C. What do you watch out for?**
+
+**Model answer:**
+- **Only one writer to the terminal.** A redrawing view moves the cursor over its last frame, so any other write corrupts it. Route every other line through the view's "print above" area while it's on. Do it by swapping the context's output functions, not by editing each printer.
+- **Decide by stream, not by command.** Show it only when stderr is a TTY and it's not CI. Pipes and CI get one line per event: a log you can search beats a final frame.
+- **Keep results where scripts expect them.** Progress is stderr. If stdout is a pipe, results still go there. If it's the same terminal, they go through the view.
+- **Don't let the UI library own signals.** Ink can handle Ctrl+C itself; turn that off so the existing handler removes containers and exits 130.
+- **Make the logic testable without a terminal.** A pure board that turns events into lines, and a thin render layer. Then test the edges a terminal hides, like waiting for a slow stream to finish writing before printing the summary.
+- **Don't make every command pay for it.** Import the UI lazily; measure startup before and after.

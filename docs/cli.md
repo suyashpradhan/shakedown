@@ -77,6 +77,8 @@ Results: .shakedown/runs/
 
 Each finished run is one line on stdout: verdict, position, task, model, repeat, then time, model cost and run id. A run that didn't pass shows its first reason underneath; `verdict.json` in its folder has all of them, with each check's evidence. A line on stderr marks each run as it starts.
 
+That's the output in a pipe, a file or CI. In a terminal, progress is a [live view](#live-view) instead.
+
 Verdicts are `pass` (✓), `fail` (✗), `incomplete` (!, stopped by the time limit) and `error` (?, Shakedown's side failed, so the run measured nothing). The pass rate leaves `error` runs out.
 
 **With the judge on**, each run that passes its checks is read by the judge before its line is printed (stderr says `judging <runId>`). A criterion not met turns it into a fail, with the judge's reason first, and the summary adds the judge's cost. Illustrative output, not from a real run:
@@ -581,6 +583,27 @@ Scripts and CI can rely on these. Adding a code is allowed; changing what an exi
 | 2 | Usage or config error | Unknown command or option, missing argument, invalid `shakedown.config.ts` |
 | 3 | Environment error | Docker not running, image missing, required API key not set |
 | 70 | Internal error | A bug in Shakedown. The error and stack trace go to stderr with a link to report it |
+
+## Live view
+
+In a terminal, `run`, `check` and `verify` show the runs as a board on stderr, redrawn in place ([ADR 0049](decisions/0049-live-view-of-runs.md)). Illustrative, not a real run:
+
+```
+Running agents · 3 tasks · 9 runs
+  current-temperature-berlin  ✓✓●  $ curl -s "https://api.open-meteo.com/v1/forecast?latitude=52.52…
+  air-quality-pm25            ✓●·  fetch https://open-meteo.com/en/docs/air-quality-api
+  marine-wave-height          ✗··
+4 of 9 runs done · 2 running · 1m 05s · $0.0420
+```
+
+- **A row per task** (per task and arm when `verify` measures a fix), and **a mark per run**: `·` waiting, `●` running, `◐` being judged, then `✓` pass, `✗` fail, `!` incomplete, `?` error.
+- **The text after the marks** is the last tool call of the task's newest running agent: a command, a fetched URL, a file it edited.
+- **The last line**: runs done and going, time since these runs started, and cost so far, including agents still running.
+- **Above the board**, printed once: other progress (writing tasks, analysis, fixes), warnings, and each run that didn't pass, with its first reason. Passes show only as marks.
+
+It's shown only when stderr is a terminal and `CI` isn't set. Otherwise progress is one line per event, as above. When stdout is a pipe, it still gets every run's line as the runs finish.
+
+Ctrl+C works as without it: the stop message prints above the board, containers are removed, and the last board stays on screen.
 
 ## Output conventions
 
