@@ -110,6 +110,8 @@ export interface WrittenShare {
   bytes: number;
   /** Size of the same bytes gzipped: what the upload sends. */
   gzipBytes: number;
+  /** Those gzipped bytes: the file as written, so what's uploaded is what can be read. */
+  gzipped: Uint8Array;
 }
 
 /** Writes the bundle to `<outDir>/shares/<checkId>.json`, replacing an earlier one. */
@@ -119,11 +121,8 @@ export function writeShareBundle(outDir: string, bundle: ShareBundle): WrittenSh
   const path = join(dir, `${bundle.report.checkId}.json`);
   const text = `${JSON.stringify(bundle, null, 2)}\n`;
   writeAtomic(path, text);
-  return {
-    path,
-    bytes: Buffer.byteLength(text),
-    gzipBytes: gzipSync(text).length,
-  };
+  const gzipped = gzipSync(text);
+  return { path, bytes: Buffer.byteLength(text), gzipBytes: gzipped.length, gzipped };
 }
 
 /**

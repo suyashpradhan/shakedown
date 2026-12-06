@@ -1,13 +1,22 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import {
   type CheckSession,
   type LoadedConfig,
   SCHEMA_VERSION,
   ShakedownConfigSchema,
 } from "@shakedown-dev/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type CliDeps, defaultDeps } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
 import { run } from "../program.js";
@@ -46,7 +55,57 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(project, { recursive: true, force: true }));
 
-function harness() {
+/** One request the fake share service saw. */
+interface Seen {
+  method: string;
+  url: string;
+  headers: Headers;
+  body: Uint8Array | undefined;
+}
+
+const SHARE_ID = "abcdefghijklmnopqrstuvwxyz";
+const SERVER = "http://127.0.0.1:8799";
+const TOKEN = `sd_del_${"t".repeat(43)}`;
+
+/** A share service that answers every request with `answer`. */
+function fakeService(answer: (seen: Seen) => Response) {
+  const seen: Seen[] = [];
+  const fetch = async (input: string | URL | Request, init?: RequestInit) => {
+    const request: Seen = {
+      method: init?.method ?? "GET",
+      url: String(input),
+      headers: new Headers(init?.headers),
+      body: init?.body instanceof Uint8Array ? init.body : undefined,
+    };
+    seen.push(request);
+    return answer(request);
+  };
+  return { fetch, seen };
+}
+
+function created(listed = false): Response {
+  return Response.json(
+    {
+      schemaVersion: 1,
+      ok: true,
+      id: SHARE_ID,
+      url: `${SERVER}/s/${SHARE_ID}/`,
+      deleteToken: TOKEN,
+      listed,
+      bytes: 100,
+      packedBytes: 50,
+    },
+    { status: 201 },
+  );
+}
+
+function refused(status: number, code: string, message: string): Response {
+  return Response.json({ schemaVersion: 1, ok: false, error: { code, message } }, { status });
+}
+
+function harness(
+  options: { interactive?: boolean; answers?: string[]; answer?: (seen: Seen) => Response } = {},
+) {
   let out = "";
   let err = "";
   const loaded: LoadedConfig = {
@@ -58,8 +117,19 @@ function harness() {
     hash: "c".repeat(64),
   };
   const envDirs: string[] = [];
+  const questions: string[] = [];
+  const answers = [...(options.answers ?? [])];
+  const service = fakeService(options.answer ?? (() => created()));
   const deps: CliDeps = {
     ...defaultDeps,
+    fetch: service.fetch,
+    openPrompt: () => ({
+      ask: async (question) => {
+        questions.push(question);
+        return answers.shift();
+      },
+      close: () => {},
+    }),
     loadConfigOrDefaults: async () => ({ ...loaded, fromFile: false }),
     readEnvFile: (dir) => {
       envDirs.push(dir);
@@ -67,6 +137,7 @@ function harness() {
     },
   };
   const io = {
+    interactive: options.interactive ?? false,
     stdout: (t: string) => {
       out += t;
     },
@@ -74,7 +145,7 @@ function harness() {
       err += t;
     },
   };
-  return { deps, io, envDirs, out: () => out, err: () => err };
+  return { deps, io, envDirs, questions, seen: service.seen, out: () => out, err: () => err };
 }
 
 describe("shakedown share", () => {
@@ -115,13 +186,235 @@ describe("shakedown share", () => {
     });
     expect(json.gzipBytes).toBeLessThan(json.bytes);
   });
+});
 
-  it("refuses to run without --dry-run, and says how to see the bundle", async () => {
-    const h = harness();
-    expect(await run(["node", "shakedown", "share"], h.io, h.deps)).toBe(
+describe("shakedown share, uploading", () => {
+  const sharePath = () => join(project, ".shakedown", "shares", `${CHECK}.json`);
+  const savedPath = () => join(project, ".shakedown", "shares", "uploads", `${SHARE_ID}.json`);
+
+  it("needs a share service, and says so before building anything", async () => {
+    vi.stubEnv("SHAKEDOWN_SHARE_URL", "");
+    try {
+      const h = harness({ interactive: true, answers: ["y"] });
+      expect(await run(["node", "shakedown", "share"], h.io, h.deps)).toBe(
+        ExitCode.UsageOrConfigError,
+      );
+      expect(h.err()).toContain("no share service is set");
+      expect(h.err()).toContain("SHAKEDOWN_SHARE_URL");
+      expect(existsSync(sharePath())).toBe(false);
+      expect(h.seen).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("reads the service from SHAKEDOWN_SHARE_URL", async () => {
+    vi.stubEnv("SHAKEDOWN_SHARE_URL", SERVER);
+    try {
+      const h = harness();
+      expect(await run(["node", "shakedown", "share", "--yes"], h.io, h.deps)).toBe(
+        ExitCode.Success,
+      );
+      expect(h.seen[0]?.url).toBe(`${SERVER}/api/shares`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("won't upload without asking when there's no one to ask", async () => {
+    const h = harness({ interactive: false });
+    expect(await run(["node", "shakedown", "share", "--server", SERVER], h.io, h.deps)).toBe(
       ExitCode.UsageOrConfigError,
     );
-    expect(h.err()).toContain("uploading isn't available yet");
-    expect(h.err()).toContain("shakedown share --dry-run");
+    expect(h.err()).toContain("--yes");
+    expect(h.seen).toEqual([]);
+  });
+
+  it("asks first, and uploads nothing unless the answer is yes", async () => {
+    const h = harness({ interactive: true, answers: [""] });
+    expect(await run(["node", "shakedown", "share", "--server", SERVER], h.io, h.deps)).toBe(
+      ExitCode.Success,
+    );
+    expect(h.questions).toEqual([
+      `Upload it to ${SERVER}, unlisted: anyone with the link can read it? [y/N] `,
+    ]);
+    expect(h.seen).toEqual([]);
+    expect(h.out()).toContain("Nothing was uploaded.");
+    // The bundle is still written, to be read.
+    expect(existsSync(sharePath())).toBe(true);
+  });
+
+  it("on yes, uploads exactly the bundle file, gzipped, and prints the link and token", async () => {
+    const h = harness({ interactive: true, answers: ["y"] });
+    expect(await run(["node", "shakedown", "share", "--server", SERVER], h.io, h.deps)).toBe(
+      ExitCode.Success,
+    );
+    expect(h.seen).toHaveLength(1);
+    const [request] = h.seen;
+    expect(request?.method).toBe("POST");
+    expect(request?.url).toBe(`${SERVER}/api/shares`);
+    expect(request?.headers.get("content-type")).toBe("application/gzip");
+    expect(gunzipSync(request?.body ?? new Uint8Array()).toString("utf8")).toBe(
+      readFileSync(sharePath(), "utf8"),
+    );
+    expect(h.out()).toContain(`Shared: ${SERVER}/s/${SHARE_ID}/`);
+    expect(h.out()).toContain(`Delete token: ${TOKEN}`);
+    expect(h.out()).toContain(`shakedown unshare ${SHARE_ID}`);
+    expect(h.out()).not.toContain("Nothing was uploaded.");
+  });
+
+  it("saves the token where only this user can read it", async () => {
+    const h = harness({ interactive: true, answers: ["yes"] });
+    await run(["node", "shakedown", "share", "--server", SERVER], h.io, h.deps);
+    const saved = JSON.parse(readFileSync(savedPath(), "utf8"));
+    expect(saved).toMatchObject({
+      id: SHARE_ID,
+      deleteToken: TOKEN,
+      server: SERVER,
+      checkId: CHECK,
+      listed: false,
+    });
+    expect(statSync(savedPath()).mode & 0o777).toBe(0o600);
+  });
+
+  it("--public asks for a listed share; --json reports the link and token", async () => {
+    const h = harness({ answer: () => created(true) });
+    expect(
+      await run(
+        ["node", "shakedown", "share", "--server", SERVER, "--yes", "--public", "--json"],
+        h.io,
+        h.deps,
+      ),
+    ).toBe(ExitCode.Success);
+    expect(h.seen[0]?.url).toBe(`${SERVER}/api/shares?listed=true`);
+    expect(h.questions).toEqual([]);
+    expect(JSON.parse(h.out())).toMatchObject({
+      command: "share",
+      ok: true,
+      dryRun: false,
+      id: SHARE_ID,
+      url: `${SERVER}/s/${SHARE_ID}/`,
+      listed: true,
+      deleteToken: TOKEN,
+      savedTo: savedPath(),
+    });
+  });
+
+  it("--json never asks: it needs --yes", async () => {
+    const h = harness({ interactive: true, answers: ["y"] });
+    expect(
+      await run(["node", "shakedown", "share", "--server", SERVER, "--json"], h.io, h.deps),
+    ).toBe(ExitCode.UsageOrConfigError);
+    expect(h.questions).toEqual([]);
+    expect(h.seen).toEqual([]);
+  });
+
+  it("a refusal is an environment error with the service's message, and nothing is saved", async () => {
+    const h = harness({ answer: () => refused(429, "RATE_LIMITED", "too many uploads") });
+    expect(
+      await run(["node", "shakedown", "share", "--server", SERVER, "--yes"], h.io, h.deps),
+    ).toBe(ExitCode.EnvironmentError);
+    expect(h.err()).toContain("too many uploads (RATE_LIMITED)");
+    expect(h.err()).toContain("Wait a minute");
+    expect(existsSync(savedPath())).toBe(false);
+  });
+
+  it("refuses plain http to anywhere but this machine", async () => {
+    const h = harness();
+    expect(
+      await run(
+        ["node", "shakedown", "share", "--server", "http://share.example.com", "--yes"],
+        h.io,
+        h.deps,
+      ),
+    ).toBe(ExitCode.UsageOrConfigError);
+    expect(h.err()).toContain("must use https");
+    expect(h.seen).toEqual([]);
+  });
+});
+
+describe("shakedown unshare", () => {
+  const savedPath = () => join(project, ".shakedown", "shares", "uploads", `${SHARE_ID}.json`);
+  function saveRecord(server = SERVER) {
+    mkdirSync(join(project, ".shakedown", "shares", "uploads"), { recursive: true });
+    writeFileSync(
+      savedPath(),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: SHARE_ID,
+        url: `${server}/s/${SHARE_ID}/`,
+        server,
+        deleteToken: TOKEN,
+        listed: false,
+        checkId: CHECK,
+        uploadedAt: "2026-12-06T12:00:00.000Z",
+      }),
+    );
+  }
+
+  it("deletes with the saved token at the saved service, and forgets the record", async () => {
+    saveRecord();
+    const h = harness({ answer: () => new Response(null, { status: 204 }) });
+    expect(await run(["node", "shakedown", "unshare", SHARE_ID], h.io, h.deps)).toBe(
+      ExitCode.Success,
+    );
+    expect(h.seen).toHaveLength(1);
+    expect(h.seen[0]?.method).toBe("DELETE");
+    expect(h.seen[0]?.url).toBe(`${SERVER}/api/shares/${SHARE_ID}`);
+    expect(h.seen[0]?.headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(h.out()).toContain(`Deleted share ${SHARE_ID}.`);
+    expect(existsSync(savedPath())).toBe(false);
+  });
+
+  it("takes a link and --token when nothing is saved, asking the link's site", async () => {
+    const h = harness({ answer: () => new Response(null, { status: 204 }) });
+    const other = "https://share.example.com";
+    expect(
+      await run(
+        ["node", "shakedown", "unshare", `${other}/s/${SHARE_ID}/checks/x`, "--token", TOKEN],
+        h.io,
+        h.deps,
+      ),
+    ).toBe(ExitCode.Success);
+    expect(h.seen[0]?.url).toBe(`${other}/api/shares/${SHARE_ID}`);
+  });
+
+  it("a share that's already gone counts as deleted", async () => {
+    saveRecord();
+    const h = harness({ answer: () => refused(404, "NOT_FOUND", "no such share") });
+    expect(await run(["node", "shakedown", "unshare", SHARE_ID, "--json"], h.io, h.deps)).toBe(
+      ExitCode.Success,
+    );
+    expect(JSON.parse(h.out())).toMatchObject({ deleted: false, alreadyGone: true });
+    expect(existsSync(savedPath())).toBe(false);
+  });
+
+  it("a wrong token fails and keeps the record", async () => {
+    saveRecord();
+    const h = harness({
+      answer: () => refused(403, "WRONG_TOKEN", "that isn't this share's delete token"),
+    });
+    expect(await run(["node", "shakedown", "unshare", SHARE_ID], h.io, h.deps)).toBe(
+      ExitCode.EnvironmentError,
+    );
+    expect(h.err()).toContain("(WRONG_TOKEN)");
+    expect(existsSync(savedPath())).toBe(true);
+  });
+
+  it("without a saved or given token, says to pass --token and sends nothing", async () => {
+    const h = harness();
+    expect(
+      await run(["node", "shakedown", "unshare", SHARE_ID, "--server", SERVER], h.io, h.deps),
+    ).toBe(ExitCode.UsageOrConfigError);
+    expect(h.err()).toContain("--token");
+    expect(h.seen).toEqual([]);
+  });
+
+  it("refuses something that isn't a share id or link", async () => {
+    const h = harness();
+    expect(await run(["node", "shakedown", "unshare", "not-a-share"], h.io, h.deps)).toBe(
+      ExitCode.UsageOrConfigError,
+    );
+    expect(h.err()).toContain("not a share id or link");
   });
 });

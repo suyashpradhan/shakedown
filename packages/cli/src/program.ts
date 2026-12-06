@@ -9,6 +9,7 @@ import { registerGenerate } from "./commands/generate.js";
 import { registerReview } from "./commands/review.js";
 import { registerRun } from "./commands/run.js";
 import { registerShare } from "./commands/share.js";
+import { registerUnshare } from "./commands/unshare.js";
 import { registerVerify } from "./commands/verify.js";
 import { registerView } from "./commands/view.js";
 import {
@@ -67,6 +68,7 @@ export function createProgram(ctx: CliContext): Command {
   registerCalibrate(program, ctx);
   registerView(program, ctx);
   registerShare(program, ctx);
+  registerUnshare(program, ctx);
 
   return program;
 }

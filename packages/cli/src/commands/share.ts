@@ -5,9 +5,14 @@ import {
   DEFAULT_AGENT_MODEL,
   knownSecrets,
   type RedactionCounts,
+  resolveShareServer,
+  SHARE_URL_ENV,
   ShakedownError,
   type ShareBundle,
+  type ShareUploadResponse,
+  saveUpload,
   shareRunIds,
+  uploadShare,
   type WrittenShare,
   writeShareBundle,
 } from "@shakedown-dev/core";
@@ -18,29 +23,44 @@ import { painter } from "../format.js";
 import { JSON_OPTION, printJson } from "../json.js";
 import { displayPath } from "./run.js";
 
-// `shakedown share [checkId]` (ADR 0058). With --dry-run: build the redacted
-// share bundle, write it to .shakedown/shares/<checkId>.json and say what's in
-// it. Uploading arrives with the share service.
+// `shakedown share [checkId]` (ADRs 0058, 0061). Builds the redacted share
+// bundle, writes it to .shakedown/shares/<checkId>.json and says what's in it.
+// Without --dry-run it then asks, uploads those same bytes, and saves the
+// delete token for `shakedown unshare`.
 
 interface ShareOptions {
   config?: string;
   dryRun?: boolean;
+  yes?: boolean;
+  public?: boolean;
+  server?: string;
 }
 
 export function registerShare(program: Command, ctx: CliContext): void {
   program
     .command("share")
-    .description("build a check's redacted share bundle and show what it holds")
+    .description("upload a check's redacted report and runs, and print a link to it")
     .argument("[checkId]", "which check (default: the newest)")
     .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
     .option("--dry-run", "write the bundle locally and upload nothing")
+    .option("-y, --yes", "upload without asking first")
+    .option("--public", "also list the share in the public index (default: unlisted)")
+    .option("--server <url>", `the share service (default: $${SHARE_URL_ENV})`)
     .option(...JSON_OPTION)
     .action(async (id: string | undefined, options: ShareOptions) => {
       const { deps, io } = ctx;
-      if (options.dryRun !== true) {
-        throw new ShakedownError("INVALID_ARGUMENT", "uploading isn't available yet", {
-          hint: "Run `shakedown share --dry-run` to write the bundle and read exactly what it holds.",
-        });
+      const dryRun = options.dryRun === true;
+      const listed = options.public === true;
+      // Before the work of building the bundle: a missing address fails at once.
+      const server = dryRun ? undefined : resolveShareServer(options.server, process.env);
+      if (server !== undefined && options.yes !== true && io.interactive !== true) {
+        throw new ShakedownError(
+          "INVALID_ARGUMENT",
+          "won't upload without asking, and there's no one to ask",
+          {
+            hint: "Run it in a terminal, or pass --yes once you've read the bundle (`shakedown share --dry-run`).",
+          },
+        );
       }
       const loaded = await deps.loadConfigOrDefaults({
         ...(options.config === undefined ? {} : { configPath: options.config }),
@@ -57,22 +77,98 @@ export function registerShare(program: Command, ctx: CliContext): void {
         projectDir,
       });
       const written = writeShareBundle(outDir, bundle);
-      io.stdout(formatShare(bundle, written, io.color ?? false));
-      ctx.exitCode = ExitCode.Success;
-      printJson(ctx, "share", {
-        dryRun: true,
+      const color = io.color ?? false;
+      io.stdout(formatShare(bundle, written, color, server === undefined));
+      const summary = {
         path: written.path,
         bytes: written.bytes,
         gzipBytes: written.gzipBytes,
         runs: bundle.runs.length,
         omitted: bundle.omitted,
         redaction: bundle.redaction,
+      };
+      if (server === undefined) {
+        ctx.exitCode = ExitCode.Success;
+        printJson(ctx, "share", { dryRun: true, ...summary });
+        return;
+      }
+
+      if (options.yes !== true) {
+        const where = listed
+          ? "listed in the public index"
+          : "unlisted: anyone with the link can read it";
+        const prompt = deps.openPrompt();
+        let answer: string | undefined;
+        try {
+          answer = await prompt.ask(`Upload it to ${server.origin}, ${where}? [y/N] `);
+        } finally {
+          prompt.close();
+        }
+        if (!/^y(es)?$/i.test(answer?.trim() ?? "")) {
+          io.stdout("Nothing was uploaded.\n");
+          ctx.exitCode = ExitCode.Success;
+          return;
+        }
+      }
+
+      const uploaded = await uploadShare({
+        server,
+        gzipped: written.gzipped,
+        listed,
+        fetch: deps.fetch,
+      });
+      // Saved before anything is printed: a token that's lost can't delete the share.
+      const savedTo = saveUpload(outDir, {
+        schemaVersion: 1,
+        id: uploaded.id,
+        url: uploaded.url,
+        server: server.origin,
+        deleteToken: uploaded.deleteToken,
+        listed: uploaded.listed,
+        checkId,
+        uploadedAt: new Date().toISOString(),
+      });
+      io.stdout(formatUploaded(uploaded, savedTo, color));
+      ctx.exitCode = ExitCode.Success;
+      printJson(ctx, "share", {
+        dryRun: false,
+        ...summary,
+        id: uploaded.id,
+        url: uploaded.url,
+        listed: uploaded.listed,
+        deleteToken: uploaded.deleteToken,
+        savedTo,
+        packedBytes: uploaded.packedBytes,
       });
     });
 }
 
+/** The link, the token, and how to take the share down again. */
+export function formatUploaded(
+  uploaded: ShareUploadResponse,
+  savedTo: string,
+  color: boolean,
+): string {
+  const paint = painter(color);
+  return `${[
+    "",
+    `Shared: ${paint("bold", uploaded.url)}`,
+    uploaded.listed
+      ? "  Listed in the public index."
+      : "  Unlisted: it isn't in any index, but anyone with the link can read it.",
+    `Delete token: ${uploaded.deleteToken}`,
+    `  Saved in ${displayPath(savedTo, process.cwd())}. It's shown here once; keep it if you'll delete from another machine.`,
+    `To delete it: shakedown unshare ${uploaded.id}`,
+  ].join("\n")}\n`;
+}
+
 /** What the bundle holds, what was taken out, and where it is. */
-export function formatShare(bundle: ShareBundle, written: WrittenShare, color: boolean): string {
+export function formatShare(
+  bundle: ShareBundle,
+  written: WrittenShare,
+  color: boolean,
+  dryRun = true,
+): string {
   const paint = painter(color);
   const { report } = bundle;
   const own = report.check.runs.length;
@@ -94,9 +190,9 @@ export function formatShare(bundle: ShareBundle, written: WrittenShare, color: b
     );
   }
   lines.push(
-    `Wrote ${displayPath(written.path, process.cwd())}: read it to see exactly what would be uploaded.`,
-    paint("dim", "Nothing was uploaded."),
+    `Wrote ${displayPath(written.path, process.cwd())}: read it to see exactly what ${dryRun ? "would be" : "will be"} uploaded.`,
   );
+  if (dryRun) lines.push(paint("dim", "Nothing was uploaded."));
   return `${lines.join("\n")}\n`;
 }
 

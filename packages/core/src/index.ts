@@ -283,6 +283,21 @@ export {
   writeShareBundle,
 } from "./report/share.js";
 export {
+  type DeleteOptions,
+  deleteShare,
+  type Fetch,
+  readUpload,
+  removeUpload,
+  resolveShareServer,
+  type SavedUpload,
+  SavedUploadSchema,
+  SHARE_URL_ENV,
+  saveUpload,
+  shareIdFrom,
+  type UploadOptions,
+  uploadShare,
+} from "./report/share-client.js";
+export {
   newRunId,
   RUN_FILES,
   type RunFile,
