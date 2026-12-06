@@ -268,6 +268,12 @@ export {
 } from "./orchestrator.js";
 export { listReports, readReport, readRunDetail } from "./report/bundle.js";
 export {
+  createRedactor,
+  type RedactionKind,
+  type Redactor,
+  type RedactorOptions,
+} from "./report/redact.js";
+export {
   newRunId,
   RUN_FILES,
   type RunFile,
