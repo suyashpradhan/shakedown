@@ -5156,3 +5156,109 @@ Guards broken on purpose, 17 of 17 caught:
 - **Derive it from what's already on disk.** Each record in `fixes.json` and `experiments.json` carries its cost, and `check.json` records each stage's own figure. The difference is the later spend. Old checks get it too, with no migration.
 - **My first rule was wrong, and reading the writer showed it.** I compared timestamps with `check.endedAt`, but `check` stamps that before its own analysis and fixes run. A test with made-up timestamps would have passed. Reading `session.ts` is what caught it.
 - **Be honest about the limit.** A fix written again replaces its record, so its first cost is gone. The estimate can be too low, never too high or negative. The ADR says so, and a test pins the floor at zero.
+
+## Feature: the redactor
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-5`
+**ADR:** [0057](decisions/0057-redactor.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/report/redact.ts` | `createRedactor({ secrets, homeDir, projectDir })`: `text`, `value`, `counts`, `leaks` |
+| `core/src/report/redact.test.ts` | 29 tests: known values and their encodings, token shapes and ordinary text, headers, placeholders, emails, paths, nested values |
+| `core/src/index.ts` | Exports it |
+
+### Why it exists
+
+`shakedown share` (5.5) will upload a check and every run. Before anything leaves this machine, its strings pass through one function with one set of rules. That function has to be testable on its own, because "never put real secrets in uploads" is the spec's first rule.
+
+I ran it over the 119 runs on this machine first, to see what's really there:
+- **Model key:** 1,466 `Authorization` headers, all the sandbox placeholder. The proxy records before it swaps keys, so no real key is in the logs by design.
+- **Cookies:** 1,464 `set-cookie` values from the model provider.
+- **Emails:** 417 addresses.
+- **Home paths:** none.
+
+So the redactor is for what the design doesn't cover: an agent printing a key, a cookie, an old key, a path in an error.
+
+### How it works
+
+**One pass per string, in a fixed order.**
+1. Known key values first, with their URL and base64 forms. The longest goes first, so a key containing another is replaced whole.
+2. Token shapes.
+3. `Bearer`/`Basic` credentials.
+4. Emails.
+5. Paths: the project folder before the home folder, since it's inside it.
+
+**Structure is never touched.** `value()` walks any JSON value and rewrites strings, object keys included, so the redacted bundle still parses and renders. A sensitive header is decided by its key, so its whole value goes, whatever its shape.
+
+**Placeholders are kept on purpose.** A placeholder is random and reveals nothing. Keeping it shows that a key was sent, which is part of the story a run tells. Every rule checks for one before replacing.
+
+**`leaks()` is the backstop.** It looks for each known key value, in any form, in every string, keys included. 5.2 will refuse to write a bundle where it finds one. It walks strings rather than searching `JSON.stringify`, because JSON escapes quotes and backslashes, and a value containing them wouldn't match.
+
+**Test values look nothing like keys.** Token-shaped fixtures are joined from parts at runtime (`fake("sk_", "live_", …)`), so no string in the repository trips a secret scanner or looks real.
+
+### How to test it manually
+
+```bash
+pnpm vitest run packages/core/src/report/redact.test.ts
+```
+
+29 passed.
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+980 passed. The 23 failures are the same Docker tests as in 4.5–4.9, because Docker Desktop was stopped.
+
+To see it on your own runs, after a build:
+
+```bash
+node -e 'import("./packages/core/dist/index.js").then(({createRedactor})=>{const r=createRedactor({secrets:[],homeDir:require("os").homedir(),projectDir:process.cwd()});console.log(r.text(require("fs").readFileSync(process.argv[1],"utf8")).slice(0,2000));console.log(r.counts())})' .shakedown/runs/<runId>/http.jsonl
+```
+
+Guards broken on purpose, 21 of 21 caught:
+
+| Break | Caught by |
+|---|---|
+| No URL-encoded / no base64 form (2 breaks) | "catches a known value URL-encoded or in base64…" |
+| An empty value kept | "ignores an empty value instead of matching everywhere" |
+| Shorter value replaced first | "replaces a value that contains another key's value whole…" (**missed at first**: no test had one key inside another; added) |
+| Placeholders redacted as tokens | "leaves the sandbox's placeholders and a docs example's stand-ins alone" |
+| Docs stand-ins redacted | the same |
+| No Bearer/Basic rule | "keeps the scheme of a Bearer or Basic credential…" |
+| Stripe / JWT / private-key pattern gone (3 breaks) | the matching `it.each` case, "replaces a private key block whole" |
+| Emails kept | "replaces every email address" |
+| Home rewritten before the project | "rewrites the project folder to . and the rest of home to ~" |
+| Partial folder names rewritten | "only rewrites whole folder names" |
+| Trailing slash not trimmed | "handles Windows folders and a trailing slash" |
+| Header names matched with case | "replaces the value of a sensitive header, without regard to case" |
+| `set-cookie` not sensitive | the same |
+| A placeholder-only header redacted | "keeps an authorization header that only carries a placeholder" |
+| A placeholder plus something else kept | the same |
+| Object keys not redacted | "redacts every string in a nested value…", "reports a known value that is still there…" |
+| `leaks` misses object keys | "reports a known value that is still there…" |
+| The input mutated | "redacts every string in a nested value and keeps its shape…" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A secret in a shape no rule knows | It would be uploaded | 5.2's preview shows what leaves; add the shape to `TOKENS` with a test |
+| A token pattern too broad | Ordinary text replaced in a share page | The "ordinary text" test; tighten the pattern |
+| The placeholder format changes in the runner | Placeholders redacted, or worse, kept when they're not placeholders | `PLACEHOLDER` mirrors `makePlaceholder`; change both together |
+| A key's value is short or common | Ordinary words replaced with `[secret NAME]` | Accepted: a safe failure |
+
+### Interview question
+
+**Q: You're about to upload user data that may contain secrets. How do you design the redaction so you can trust it?**
+
+**Model answer:**
+- **Look at the real data first.** I scanned 119 runs before writing a rule. Keys were already placeholders by design, but cookies and emails weren't. That told me what the rules are for.
+- **Layer it.** Exact known values (with their encodings) are certain. Token shapes catch what you don't know. Header names catch credentials of any shape. Each layer covers a gap in the others.
+- **Rewrite strings, never structure.** The output still fits the schema, so the same viewer renders it, and nothing downstream needs to know redaction happened.
+- **Keep a hard check separate from the rules.** `leaks()` searches the result for known keys, in every form, and the upload refuses to proceed if it finds one. Rules can have bugs; the check is simple enough to trust.
+- **Test both directions.** Each pattern has a case it must catch and ordinary text it must leave alone. Then break each rule and watch a test fail. One of mine didn't at first: a key containing another key.

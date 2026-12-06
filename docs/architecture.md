@@ -92,7 +92,8 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Report bundle | core | A check's files joined into one object for the dashboard and, later, share pages; damaged files listed as problems; a run's full record apart ([ADR 0050](decisions/0050-report-bundle-and-view-server.md)) | 4 ✓ |
 | Local server | cli | `shakedown view`: a read-only JSON API with Hono on 127.0.0.1, a free port, answering only its own Host; opens the browser ([ADR 0050](decisions/0050-report-bundle-and-view-server.md)) | 4 ✓ |
 | Dashboard | dashboard | Pages that take a report bundle as props; one module fetches it. All seven pages done: Overview, Tasks, Run detail, Findings, Fixes, Experiments and Compare, with `j/k`, `/`, `?` and `1`–`5` ([ADR 0051](decisions/0051-dashboard-shell.md), [ADR 0052](decisions/0052-run-detail-page.md), [ADR 0053](decisions/0053-findings-fixes-experiments-pages.md), [ADR 0054](decisions/0054-compare-and-keyboard.md)) | 4 (in progress) |
-| Report bundler + redactor | core | Portable, secret-free report bundle | 5 |
+| Redactor | core | `createRedactor`: known key values (and their URL and base64 forms) → `[secret NAME]`, well-known token shapes → `[redacted token]`, emails → `[email]`, the project folder → `.` and home → `~`, sensitive header values → `[redacted]`; placeholders stay. `leaks()` is the last check for known keys ([ADR 0057](decisions/0057-redactor.md)) | 5 ✓ |
+| Share bundle | core | Portable, redacted report and runs for `shakedown share` | 5 |
 
 ## Data model
 

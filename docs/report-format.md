@@ -114,5 +114,18 @@ A run's full record is a separate object, `RunDetailSchema`: `runId`, `meta`, `v
 
 The list of checks is `ReportListingSchema`: `checkId`, and, when `check.json` reads, `startUrl`, `startedAt`, `models` (ids), `runs`, `passRate`, `score` (`null` when not analysed or saved before the score existed) and `costUsd` (the total). Otherwise `problem` says why.
 
-**Planned for Phase 5:** a portable file built from the bundle, with selected trajectories, after the redactor removes API keys, tokens, emails and local file paths. The user sees exactly what will be uploaded and confirms it first.
+**Planned for Phase 5:** a portable file built from the bundle and every run's record, after the redactor ([ADR 0057](decisions/0057-redactor.md)) has rewritten its strings. The user sees exactly what will be uploaded and confirms it first.
+
+**What redaction changes.** Strings only: the shapes above stay, so a redacted file parses with the same schemas.
+
+| Found | Becomes |
+|---|---|
+| A key Shakedown knows (model key, config `secrets`), also URL- or base64-encoded | `[secret NAME]` |
+| A well-known token shape (Stripe, OpenRouter/Anthropic/OpenAI, GitHub, AWS, Google, Slack, JWT, private key block) | `[redacted token]` |
+| The credential after `Bearer` or `Basic` | `Bearer [redacted token]` |
+| The value of `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`, `api-key`, `x-auth-token` | `[redacted]` |
+| An email address | `[email]` |
+| The project folder / the rest of the home folder | `.` / `~` |
+
+Kept: the sandbox's placeholders (`…shakedownPlaceholder<hex>`), alone or behind a scheme, and docs stand-ins like `YOUR_API_KEY`. A preview's `totalBytes` still describes the original text.
 
