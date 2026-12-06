@@ -51,7 +51,7 @@ schemas  ◄── runner ◄── core ◄── cli
 | `@shakedown-dev/runner` | public | Docker sandbox, proxy, agent adapters, cleanup | Skeleton |
 | `@shakedown-dev/core` | public, **the** API | Everything else; re-exports `schemas` | Skeleton (`SHAKEDOWN_VERSION`) |
 | `@shakedown-dev/cli` | public, `bin: shakedown` | Commands, prompts, output, exit codes. Thin: no domain logic | `--help`, `--version`, exit codes |
-| `@shakedown-dev/dashboard` | private, bundled into the CLI | Local web UI over the same data: React, Vite, TanStack Router and Query, Tailwind; built into `cli/dist/dashboard` | Overview, Tasks, Run detail, Findings, Fixes, Experiments ([ADR 0051](decisions/0051-dashboard-shell.md), [ADR 0052](decisions/0052-run-detail-page.md), [ADR 0053](decisions/0053-findings-fixes-experiments-pages.md)); its server and API are in the CLI ([ADR 0050](decisions/0050-report-bundle-and-view-server.md)) |
+| `@shakedown-dev/dashboard` | private, bundled into the CLI | Local web UI over the same data: React, Vite, TanStack Router and Query, Tailwind; built into `cli/dist/dashboard` | Overview, Tasks, Run detail, Findings, Fixes, Experiments, Compare; keyboard navigation ([ADR 0051](decisions/0051-dashboard-shell.md), [ADR 0052](decisions/0052-run-detail-page.md), [ADR 0053](decisions/0053-findings-fixes-experiments-pages.md), [ADR 0054](decisions/0054-compare-and-keyboard.md)); its server and API are in the CLI ([ADR 0050](decisions/0050-report-bundle-and-view-server.md)) |
 
 All four published packages share one version number ([ADR 0009](decisions/0009-versioning-with-changesets.md)).
 
@@ -91,7 +91,7 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Scoring | core | Shakedown Score, in code, saved in `analysis.json` and printed first by `analyze` and `check`: the average across tasks of how often agents passed, a pass after wrong requests counting ¾, with failures blamed on the task or the sandbox left out ([ADR 0047](decisions/0047-shakedown-score.md)) | 3 ✓ |
 | Report bundle | core | A check's files joined into one object for the dashboard and, later, share pages; damaged files listed as problems; a run's full record apart ([ADR 0050](decisions/0050-report-bundle-and-view-server.md)) | 4 ✓ |
 | Local server | cli | `shakedown view`: a read-only JSON API with Hono on 127.0.0.1, a free port, answering only its own Host; opens the browser ([ADR 0050](decisions/0050-report-bundle-and-view-server.md)) | 4 ✓ |
-| Dashboard | dashboard | Pages that take a report bundle as props; one module fetches it. Overview, Tasks, Run detail, Findings, Fixes and Experiments done; Compare to come ([ADR 0051](decisions/0051-dashboard-shell.md), [ADR 0052](decisions/0052-run-detail-page.md), [ADR 0053](decisions/0053-findings-fixes-experiments-pages.md)) | 4 (in progress) |
+| Dashboard | dashboard | Pages that take a report bundle as props; one module fetches it. All seven pages done: Overview, Tasks, Run detail, Findings, Fixes, Experiments and Compare, with `j/k`, `/`, `?` and `1`–`5` ([ADR 0051](decisions/0051-dashboard-shell.md), [ADR 0052](decisions/0052-run-detail-page.md), [ADR 0053](decisions/0053-findings-fixes-experiments-pages.md), [ADR 0054](decisions/0054-compare-and-keyboard.md)) | 4 (in progress) |
 | Report bundler + redactor | core | Portable, secret-free report bundle | 5 |
 
 ## Data model

@@ -531,7 +531,7 @@ Exit codes:
 
 ### `shakedown view`
 
-Serves the dashboard on this machine and opens it in the browser ([ADR 0050](decisions/0050-report-bundle-and-view-server.md), [ADR 0051](decisions/0051-dashboard-shell.md), [ADR 0052](decisions/0052-run-detail-page.md), [ADR 0053](decisions/0053-findings-fixes-experiments-pages.md)). It reads every check under the output folder (`.shakedown/checks/`), with its runs, findings, fixes and experiments, and runs until Ctrl+C. Works without a config file; with one, it uses its `outDir`.
+Serves the dashboard on this machine and opens it in the browser ([ADR 0050](decisions/0050-report-bundle-and-view-server.md), [ADR 0051](decisions/0051-dashboard-shell.md), [ADR 0052](decisions/0052-run-detail-page.md), [ADR 0053](decisions/0053-findings-fixes-experiments-pages.md), [ADR 0054](decisions/0054-compare-and-keyboard.md)). It reads every check under the output folder (`.shakedown/checks/`), with its runs, findings, fixes and experiments, and runs until Ctrl+C. Works without a config file; with one, it uses its `outDir`.
 
 | Option | Description |
 |---|---|
@@ -557,8 +557,19 @@ That's real output. The address is on stdout; the rest is on stderr. If no brows
 | Findings | `/checks/<checkId>/findings` | Why runs failed, grouped by category, with task defects and sandbox trouble apart. Each finding's tasks, root causes and runs (linked at their failure step), and its fix |
 | Fixes | `/checks/<checkId>/fixes` | Each fix's change (a docs patch's diff, an `AGENTS.md`, an error message), why, what it cites, and whether it was measured. **Copy patch** and **Copy as GitHub issue** put the change, or an issue in markdown, on the clipboard |
 | Experiments | `/checks/<checkId>/experiments` | Each measured fix: passes without and with it, the lift with its 95% interval, whether it holds, per task, and every run. An experiment on an earlier version of a fix is marked |
+| Compare | `/compare?a=<checkId>&b=<checkId>` | Two checks side by side, from the header: score, pass rate, runs, docs read, cost and time; each model; each task both ran word for word (a task whose prompt, checks or limits changed is listed, not compared); failed runs by cause. Notes say what differs (site, models, repeats, judge, tasks). Without ids it opens on the newest check and the one of the same site before it |
 
-Compare comes in the next step of Phase 4. Files of a check that couldn't be read are listed at the top of each page, and the rest still shows.
+Files of a check that couldn't be read are listed at the top of each page, and the rest still shows.
+
+**The keyboard.** Press `?` on any page for this list. Keys typed into a field are left alone.
+
+| Key | Does |
+|---|---|
+| `j` / `k` | Next / previous item: a task, finding, fix, experiment or step |
+| `Enter` | Open the selected item: a task's first run, a finding's first run at its failure step, a fix's experiment, an experiment's fix |
+| `/` | Filter this page's list: every word must appear. `Esc` clears it |
+| `1`–`5` | Overview, Tasks, Findings, Fixes, Experiments |
+| `?` | Show or hide the shortcuts |
 
 **The API**: read-only JSON, the same data the dashboard shows. The shapes are in [report-format.md](report-format.md#report-bundle).
 

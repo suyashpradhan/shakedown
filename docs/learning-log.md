@@ -4834,3 +4834,128 @@ Guards broken on purpose (19 of 19 caught; 1 missed at first and its test tighte
 - **Don't duplicate a rule that has to match byte for byte.** A second implementation of canonical JSON + SHA-256 in the browser would work until someone changed one copy. Then the UI would silently claim a lift for a fix that was never measured.
 - **Put the answer in the payload, not behind another endpoint.** The same bundle becomes a shared file in Phase 5. A static page can't ask a server, so the answer has to travel with the data.
 - **Show stale results, marked.** Hiding an outdated experiment loses information. Showing it as current is wrong. Showing it under a warning, with the command to measure again, is honest and actionable.
+
+## Feature: the Compare page and keyboard navigation
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-4`
+**ADR:** [0054](decisions/0054-compare-and-keyboard.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `dashboard/src/model/compare.ts` | `headline`, `modelPairs`, `taskMatches`, `sameTask`, `categoryPairs`, `differences`, `defaultPair` |
+| `dashboard/src/pages/Compare.tsx` | Two checks side by side: at a glance, by model, by task, failed runs by cause |
+| `dashboard/src/model/keys.ts` | `keyAction` (a key press → what it does), `TABS`, `SHORTCUTS`, `matchesFilter` |
+| `dashboard/src/model/filter.ts` | What each page's filter searches: `taskText`, `findingText`, `fixText` (and `stepText` in `run.ts`) |
+| `dashboard/src/components/Keyboard.tsx` | One `keydown` listener in the app's root, and the `?` overlay |
+| `dashboard/src/components/Filter.tsx` | The box `/` focuses, with "2 of 6 tasks" |
+| Pages | `data-nav` on each item, `data-nav-open` on its main link, a filter on Tasks, Findings, Fixes and a run's steps |
+| `dashboard/src/router.tsx` | `/compare` with its picker and default pair; a Compare link in the header; tabs from `TABS` |
+| Tests | 29 more in the dashboard: `compare.test.ts`, `keys.test.ts`, `filter.test.ts`, Compare and keyboard page tests |
+
+### Why it exists
+
+Shakedown's promise is "prove the fix". Experiments prove one fix on the tasks it was written from. Compare answers the wider question: is the whole check better than last time, after a docs change or with other models? The keyboard is for the reader who goes through forty findings: j, j, Enter, Back.
+
+### How it works
+
+**Compare is honest about what it compares.** Tasks are generated for each check, so two checks of one site can hold a task with the same id and a different prompt. `taskMatches` puts each task in one of four groups:
+- `same`: the same id, prompt and manifest;
+- `changed`: the same id, but something differs;
+- `only_a` and `only_b`: in one check only.
+
+Only `same` tasks get a change column. The manifests are compared as JSON with sorted keys (`canonical`), so key order can't split equal tasks. `differences` writes the caveats as sentences above the tables, for example "1 of 3 tasks are the same in both".
+
+**The default pair.** `/compare` alone redirects to `?a=…&b=…`. B is the newest readable check, and A is the one of the same site before it, falling back to the next newest. So the most likely question, "did my last change help?", needs no clicks, and the address can be shared.
+
+**The keyboard is a pure function plus one listener.** `keyAction` turns a key press into an action, or null. It ignores keys in fields, keys with modifiers, and Enter on a link or button, where the browser already does the right thing. All of that is tested without a browser. `Keyboard` acts on the answer: it moves focus over visible `[data-nav]` elements, clicks the selected item's `[data-nav-open]`, focuses `[data-filter]`, or navigates to a tab. Pages only add attributes, so they stay props only for the share page.
+
+**The bug the browser found.** At first, Enter clicked the item's `data-nav-open` link, or else its first link. On a task card the first link is the docs page the task was written from, which opens a new tab. The HTML tests passed, because nothing in them presses Enter. Now Enter follows only a marked link, and the Tasks, Experiments and Overview items mark theirs; the tests check each page's marked link.
+
+**A second thing the browser taught.** The view server reads `index.html` when it starts. After a rebuild, the old server kept serving the old bundle name, so the first Enter check ran old code. Restart `view` after `pnpm build`.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect all 105 dashboard tests to pass. Docker Desktop was stopped again: 928 passed, and the 23 failures were the same Docker tests as in 4.5, all "cannot reach the Docker engine".
+
+Free, against your saved checks:
+
+```bash
+node packages/cli/dist/bin.js view
+```
+
+- Click **Compare** in the header. It opens on your two Entur checks: Haiku 100% against nano and Mistral 0%, all six tasks the same in both (−100 pts each), and a note that the models differ.
+- Click **Swap**. The changes flip sign, and the drops show in red.
+- Open the small-models check's **Tasks**. Press `/`, type `quays`: "2 of 6 tasks". Press Esc to clear it.
+- Press `j`, then Enter: the first task's first run opens. Press `/` and type `graphql`: "9 of 35 steps". Back returns to Tasks.
+- Press `3` for Findings, then `?` for the shortcuts. Esc closes them.
+
+Guards broken on purpose (33 of 33 caught; 2 missed at first and their tests tightened; 1 pattern fixed after the formatter rewrapped the line):
+
+| Break | Caught by |
+|---|---|
+| A change computed as A minus B | "pairs the headline numbers, B minus A" |
+| `sameTask` ignores the prompt | "matches tasks by id and content…", "sees the same task whatever order…" |
+| `sameTask` ignores the manifest | "sees the same task whatever order…" |
+| Manifest keys not sorted | the same |
+| A task with unreadable files counted as the same | "counts a task whose files couldn't be read as changed…" |
+| `only_a` and `only_b` swapped | "matches tasks by id and content…" |
+| Causes counted by finding, not by run | "counts failed runs by cause in each check" |
+| No note when the models differ | "says what makes the comparison less than like for like" |
+| No note when the judge differs | the same |
+| The default pair ignores the site | "opens on the newest check and the one of the same site before it" |
+| The default pair picks an unreadable check | the same, and "explains what's missing…" |
+| A worse change not in red | "shows a change the wrong way in the accent colour" |
+| A model a check didn't run shown as "—" | "lines up the headline numbers, the models and the causes…" |
+| Changed tasks compared anyway | "compares a task only when both checks ran it word for word" (**missed at first**: a second check inside the table hid the break. The type guard now does the narrowing, and the test checks the changed task has no row) |
+| The compare route not registered | "is reached from the header…" |
+| Enter taken on a link | "leaves Enter on a link or button alone…" |
+| Keys taken in a field | "never takes a key typed into a field" |
+| Keys taken with Ctrl, Cmd or Alt | "never takes the browser's own shortcuts" |
+| `1` opens the second tab | "maps each shortcut" |
+| The filter needs any word, not every word | "needs every word, in any order and case" |
+| The task filter skips the prompt | "finds a task by its title, id, prompt…" |
+| The finding filter skips root causes | "finds a finding by…root cause" (**missed at first**: the test's words were also in the title) |
+| The fix filter skips the rationale | "finds a fix by its summary…" |
+| `stepText` drops the shell command | "finds a step by what it said, ran or called" |
+| Task cards not navigable | "marks each page's items for j and k…" |
+| Enter on a finding opens its second run | the same |
+| No Enter target on a fix, task, experiment or Overview row (4 breaks) | the same |
+| Overview rows not navigable | the same |
+| No filter on a run's steps | "gives each list a filter box…" |
+| The filter box not marked for `/` | the same |
+
+The listener, focus and overlay only run in a browser, so I checked them by hand in the in-app browser on the real `.shakedown`:
+- `/compare` redirected to the Entur pair;
+- j/k moved between task cards;
+- `/` focused the filter, and typing in it wasn't taken as shortcuts;
+- Enter opened a run;
+- `?` showed the overlay and took focus, j did nothing while it was open, and Esc closed it;
+- `3` went to Findings;
+- the console stayed empty.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A page adds an item without `data-nav-open` | Enter does nothing on it | Mark its main link; the page test lists each page's |
+| Another component handles a key and doesn't `preventDefault` | The key does two things | Call `preventDefault`; `Keyboard` skips handled events |
+| Checks of one site fetched weeks apart | Compare shows a change the docs didn't cause | The notes say what Shakedown knows differs; page content over time isn't one of them |
+| `view` left running across a rebuild | Old behaviour after a rebuild | Restart `shakedown view` |
+
+### Interview question
+
+**Q: You're asked for a "compare two runs" view. Two runs of an LLM benchmark rarely have the same inputs. How do you keep the view from lying?**
+
+**Model answer:**
+- **Decide what "the same" means, and check it.** Here a task matches by id and content: prompt and manifest, compared as canonical JSON. Matching by id alone would show the effect of a reworded task as a docs improvement.
+- **Compare only like with like, but don't hide the rest.** Changed and one-sided tasks are listed with their numbers, under a heading that says they aren't compared. The reader sees everything and is told what's comparable.
+- **Say the caveats in words, next to the numbers.** Different models, repeats or judge, and how many tasks match. A chart doesn't carry "1 of 3 tasks are the same"; a sentence does.
+- **Colour by meaning, not by sign.** Red for a change the wrong way. Runs, cost and time have no "wrong way", so they stay grey.
+- **Make the common question free.** The default pair is "this check and the previous one of the same site", in a shareable address.
