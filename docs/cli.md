@@ -618,7 +618,7 @@ Builds a check's share bundle: its report and every run it links to, redacted ([
 | `-c, --config <path>` | Config file to use, for its `outDir`, its keys and the folder its `.env` is in. Default: `shakedown.config.ts` here, if there is one |
 | `--dry-run` | Write the bundle to `.shakedown/shares/<checkId>.json`, say what's in it, and upload nothing |
 | `-y, --yes` | Upload without asking. Required with no terminal (CI, a pipe) and with `--json` |
-| `--public` | Also list the share in the public index. Default: unlisted |
+| `--public` | Also submit it to the public index, where it's listed once reviewed, and only if the check has a Shakedown Score (it warns if not). Default: unlisted |
 | `--server <url>` | The share service. Default: `$SHAKEDOWN_SHARE_URL`. Must be https, except to this machine |
 
 ```

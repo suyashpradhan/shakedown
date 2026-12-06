@@ -19,7 +19,7 @@ At the start of Phase 5 the user chose to keep the share service (upload API, st
 | `GET /s/<id>/` | The share page: this repository's dashboard, its `index.html` naming `/s/<id>/bundle.json` |
 | `GET /s/<id>/bundle.json` | The bundle as uploaded, `Content-Encoding: gzip` |
 
-Unlisted is the default. `listed=true` opts in to the public index (step 5.6).
+Unlisted is the default. `listed=true` submits the share to the public index. It's shown there only once the maintainer approves it, and only if its check has a Shakedown Score (added 2026-12-06 with the index; the service's ADR 0003).
 
 ### Errors
 

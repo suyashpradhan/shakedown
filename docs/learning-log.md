@@ -5553,3 +5553,31 @@ Answer `y`, open the link, then run the `shakedown unshare <id>` it prints. The 
 - **The contract says `201`.** A different success most likely means something else answered: a captive portal, a proxy, or the wrong service at that address.
 - **Accepting it would be worse than failing.** The CLI would hand the user a link and a token for a share that may not exist, and the token might be someone else's made-up value.
 - **It's one of three checks on the answer:** status, shape and origin. Each is cheap, and together they make "Shared: <link>" a statement the CLI can stand behind.
+
+## Feature: the public index (in the private `shakedown-cloud` repo)
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-5` (here: the CLI's wording and warning, and docs)
+**ADR:** the service's ADR 0003; [ADR 0060](decisions/0060-share-api.md) amended for `listed=true`.
+
+### What we built
+
+The share service now has the spec's public index:
+- `/` ranks each tested site by the Shakedown Score of its newest approved check;
+- `/sites/<host>` lists every approved check of that site.
+
+`shakedown share --public` submits a share to it. The maintainer approves or rejects each one, and only scored checks are shown. Here, the CLI now says the share waits for review, and warns when the check has no score.
+
+### What it taught
+
+- **A test can pass for the wrong reason.** The first ranking test put the best score on the newest check, so ranking by date passed too. Breaking the code on purpose found it.
+- **Caching is part of a deploy.** A five-minute stylesheet cache hid a CSS fix in the browser. Naming the file by its content means it can be cached forever and still change at once.
+- **The checks in this repo had no saved score:** their analyses predate ADR 0047. `shakedown analyze` would add one, but rerunning it overwrites the saved classifications.
+
+### Interview question
+
+**Q: Anyone can upload. Why is the public index reviewed by hand instead of filtered automatically?**
+
+**Model answer:**
+- **What's at stake is the project's name.** The index is a page the project publishes. One spam or abusive entry costs more trust than a day's wait costs a submitter.
+- **Volume is low at launch.** Hand review is a two-command job (`pnpm review`, then `approve`), with the report one click away.
+- **Nothing is lost by waiting.** The share's link works at once; only its place on the index waits. Automatic filters can come once real submissions show what to filter.
