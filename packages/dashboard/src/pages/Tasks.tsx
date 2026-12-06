@@ -1,0 +1,159 @@
+import type { CheckSpec, ReportBundle } from "@shakedown-dev/schemas";
+import { Counts, Problems, RateBar, WEAK } from "../components/ui.js";
+import { type TaskRow, taskRows } from "../model/derive.js";
+import { NONE, percent } from "../model/format.js";
+
+/** Every task the check ran: its prompt, its checks, how often agents passed it. */
+export function TasksPage({ bundle }: { bundle: ReportBundle }) {
+  const rows = taskRows(bundle);
+  return (
+    <div className="space-y-4">
+      <Problems problems={bundle.problems} />
+      {rows.length === 0 ? <p className="text-sm text-dim">No task ran.</p> : null}
+      {rows.map((row) => (
+        <TaskCard key={row.taskId} row={row} />
+      ))}
+    </div>
+  );
+}
+
+function TaskCard({ row }: { row: TaskRow }) {
+  const manifest = row.task?.manifest;
+  return (
+    <article
+      id={row.taskId}
+      className="scroll-mt-4 border border-line bg-panel target:border-accent"
+    >
+      <header className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-b border-line px-3 py-2">
+        <h2 className="font-medium">{row.title}</h2>
+        <span className="font-mono text-xs text-dim">{row.taskId}</span>
+        {row.difficulty ? (
+          <span className="border border-line px-1.5 font-mono text-xs text-dim">
+            {row.difficulty}
+          </span>
+        ) : null}
+        <span className="ml-auto whitespace-nowrap font-mono text-sm">
+          <RateBar rate={row.passRate} width={80} />{" "}
+          <span
+            className={row.passRate !== null && row.passRate < WEAK ? "text-accent" : undefined}
+          >
+            {percent(row.passRate)}
+          </span>{" "}
+          <Counts {...row} />
+        </span>
+      </header>
+
+      <div className="grid gap-4 p-3 lg:grid-cols-2">
+        <div className="space-y-3">
+          {row.task ? (
+            <details open>
+              <summary className="cursor-pointer font-mono text-xs uppercase tracking-wider text-dim">
+                Prompt
+              </summary>
+              <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words border border-line bg-bg p-2 font-mono text-xs">
+                {row.task.prompt}
+              </pre>
+            </details>
+          ) : (
+            <p className="text-sm text-accent">
+              This task's files couldn't be read; the numbers are from the check.
+            </p>
+          )}
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 font-mono text-xs">
+            <dt className="text-dim">Docs pages read</dt>
+            <dd>
+              {row.docsPagesRead === null ? NONE : row.docsPagesRead.toFixed(1)} per run on average
+            </dd>
+            {row.passedWithoutDocs > 0 ? (
+              <>
+                <dt className="text-dim">Passed without docs</dt>
+                <dd>{row.passedWithoutDocs}: the model may already know this API</dd>
+              </>
+            ) : null}
+            {manifest ? (
+              <>
+                <dt className="text-dim">Limits</dt>
+                <dd>
+                  {manifest.timeoutSec}s, {manifest.maxSteps} steps
+                </dd>
+                <dt className="text-dim">Hosts allowed</dt>
+                <dd>{manifest.hosts.length > 0 ? manifest.hosts.join(", ") : "docs site only"}</dd>
+              </>
+            ) : null}
+            <dt className="text-dim">Score</dt>
+            <dd>{row.score ?? NONE}</dd>
+          </dl>
+          {manifest && manifest.docsPages.length > 0 ? (
+            <div>
+              <h3 className="font-mono text-xs uppercase tracking-wider text-dim">Written from</h3>
+              <ul className="mt-1 space-y-0.5 font-mono text-xs">
+                {manifest.docsPages.map((url) => (
+                  <li key={url} className="truncate">
+                    <a
+                      href={url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="hover:text-accent"
+                    >
+                      {url}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+
+        {manifest ? (
+          <div className="space-y-3">
+            <div>
+              <h3 className="font-mono text-xs uppercase tracking-wider text-dim">
+                Checks ({manifest.checks.length})
+              </h3>
+              <ul className="mt-1 divide-y divide-line">
+                {manifest.checks.map((c) => (
+                  <li key={c.id} className="py-1.5">
+                    <p className="text-sm">{c.description}</p>
+                    <p className="font-mono text-xs text-dim">
+                      {c.id} · {checkDetail(c)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            {manifest.rubric.length > 0 ? (
+              <div>
+                <h3 className="font-mono text-xs uppercase tracking-wider text-dim">
+                  Judge's rubric
+                </h3>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-sm">
+                  {manifest.rubric.map((r) => (
+                    <li key={r.id}>{r.criterion}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </article>
+  );
+}
+
+/** What a check looks at, in a line. */
+export function checkDetail(check: CheckSpec): string {
+  switch (check.type) {
+    case "fileExists":
+      return `file ${check.path} exists`;
+    case "fileContains":
+      return `${check.path} contains ${check.regex ? `/${check.pattern}/` : `"${check.pattern}"`}`;
+    case "commandSucceeds":
+      return `$ ${check.command} succeeds`;
+    case "commandOutputMatches":
+      return `$ ${check.command} prints /${check.pattern}/`;
+    case "httpRequestMade":
+      return `request to ${[check.method, check.host + (check.pathPattern ? ` /${check.pathPattern}/` : "")].filter(Boolean).join(" ")}${check.status ? ` answered ${check.status}` : ""}`;
+    case "noHttpErrorsFrom":
+      return `no HTTP errors from ${check.host}`;
+  }
+}

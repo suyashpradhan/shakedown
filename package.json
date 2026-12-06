@@ -9,10 +9,10 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "build": "tsc -b",
-    "clean": "tsc -b --clean",
-    "test": "tsc -b && vitest run",
-    "shakedown": "tsc -b && node packages/cli/dist/bin.js",
+    "build": "tsc -b && pnpm -s --filter @shakedown-dev/dashboard build",
+    "clean": "tsc -b --clean && node -e \"require('node:fs').rmSync('packages/cli/dist/dashboard', { recursive: true, force: true })\"",
+    "test": "pnpm -s build && vitest run",
+    "shakedown": "pnpm -s build && node packages/cli/dist/bin.js",
     "test:watch": "vitest",
     "check": "biome check .",
     "check:fix": "biome check --write .",

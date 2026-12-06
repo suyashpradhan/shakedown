@@ -1,4 +1,7 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import { extname, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import {
   listReports,
@@ -12,13 +15,16 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { jsonError } from "../json.js";
 
 // The local server behind `shakedown view` (ADR 0050): a read-only JSON API
-// over the files in `.shakedown/`, on 127.0.0.1 only. The dashboard (step 4.4)
-// is served from here too.
+// over the files in `.shakedown/`, on 127.0.0.1 only, and the dashboard's
+// built files (ADR 0051).
 //
 // The API:
 //   GET /api/reports              every check, newest first
 //   GET /api/reports/:checkId     one check's report bundle
 //   GET /api/runs/:runId          everything saved for one run
+//
+// Any other path is the dashboard: one of its built files, or index.html for
+// the dashboard's own routes (`/checks/<id>/tasks`), so a reload works.
 
 /** The server answers only on loopback. */
 export const VIEW_HOST = "127.0.0.1";
@@ -33,13 +39,64 @@ const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
+  // The pages show text from recorded traffic and agent output. React escapes
+  // it, and this stops anything that slipped through from running: scripts and
+  // styles only from our own files, no inline ones, no requests elsewhere.
+  "Content-Security-Policy":
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+    "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
+
+/** Where `pnpm build` puts the dashboard: `cli/dist/dashboard`, beside `dist/view/`. */
+export const DASHBOARD_DIR = fileURLToPath(new URL("../dashboard/", import.meta.url));
+
+/** A built file of the dashboard, read once at start. */
+export interface DashboardFile {
+  body: Uint8Array<ArrayBuffer>;
+  type: string;
+}
+
+const CONTENT_TYPES: Readonly<Record<string, string>> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".json": "application/json",
+};
+
+/**
+ * Reads every file of the built dashboard into memory, keyed by its URL path
+ * (`/index.html`, `/assets/index-<hash>.js`). Only these exact paths are ever
+ * served, so no request path is joined onto the disk. Null when it isn't built.
+ */
+export function loadDashboard(dir: string): Map<string, DashboardFile> | null {
+  if (!existsSync(join(dir, "index.html"))) return null;
+  const files = new Map<string, DashboardFile>();
+  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    const type = CONTENT_TYPES[extname(entry.name)];
+    if (!type) continue;
+    files.set(`/${relative(dir, path).split(sep).join("/")}`, {
+      body: new Uint8Array(readFileSync(path)),
+      type,
+    });
+  }
+  return files;
+}
 
 /**
  * The app, without a socket: tests call `app.request()`. `hosts()` gives the
  * Host headers to answer, which are known once the server has a port.
  */
-export function createViewApp(outDir: string, hosts: () => readonly string[]): Hono {
+export function createViewApp(
+  outDir: string,
+  hosts: () => readonly string[],
+  dashboard: ReadonlyMap<string, DashboardFile> | null = null,
+): Hono {
   const app = new Hono();
 
   app.use("*", async (c, next) => {
@@ -82,7 +139,16 @@ export function createViewApp(outDir: string, hosts: () => readonly string[]): H
       404,
     ),
   );
-  app.get("/", (c) => c.html(PLACEHOLDER));
+  app.get("*", (c) => {
+    if (!dashboard) return c.html(PLACEHOLDER, c.req.path === "/" ? 200 : 404);
+    const file = dashboard.get(c.req.path);
+    if (file) return c.body(file.body, 200, { "Content-Type": file.type });
+    // A missing script or stylesheet must not get index.html in its place.
+    if (extname(c.req.path) !== "") return c.text("Not found\n", 404);
+    const index = dashboard.get("/index.html");
+    if (!index) return c.text("Not found\n", 404);
+    return c.body(index.body, 200, { "Content-Type": index.type });
+  });
 
   app.onError((error, c) => c.json(failure(error), statusFor(error)));
   return app;
@@ -98,12 +164,12 @@ function failure(error: unknown) {
   return { schemaVersion: SCHEMA_VERSION, ok: false, error: jsonError(error) };
 }
 
+/** Only in a source checkout before `pnpm build`: the published package always has the dashboard. */
 const PLACEHOLDER = `<!doctype html>
 <meta charset="utf-8">
 <title>Shakedown</title>
-<body style="background:#111;color:#ddd;font:14px/1.5 ui-monospace,monospace;padding:2rem">
-<p>Shakedown's dashboard isn't built into this copy yet.</p>
-<p>The data is here: <a style="color:#f55" href="/api/reports">/api/reports</a></p>
+<p>Shakedown's dashboard isn't built in this copy. Run <code>pnpm build</code>, then start <code>shakedown view</code> again.</p>
+<p>The data is here: <a href="/api/reports">/api/reports</a></p>
 `;
 
 export interface ViewServer {
@@ -121,10 +187,16 @@ export interface ViewServer {
 export async function startViewServer(options: {
   outDir: string;
   port: number;
+  /** The built dashboard's folder. Default: the one built into this package. */
+  dashboardDir?: string;
 }): Promise<ViewServer> {
   let port = options.port;
   let address = "";
-  const app = createViewApp(options.outDir, () => [`${VIEW_HOST}:${port}`, `localhost:${port}`]);
+  const app = createViewApp(
+    options.outDir,
+    () => [`${VIEW_HOST}:${port}`, `localhost:${port}`],
+    loadDashboard(options.dashboardDir ?? DASHBOARD_DIR),
+  );
   const server = serve({ fetch: app.fetch, hostname: VIEW_HOST, port: options.port });
   await new Promise<void>((resolve, reject) => {
     server.once("listening", () => {

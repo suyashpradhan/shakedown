@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type CliDeps, defaultDeps } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
 import { run } from "../program.js";
-import { createViewApp, startViewServer } from "./server.js";
+import { createViewApp, loadDashboard, startViewServer } from "./server.js";
 
 const HOST = "127.0.0.1:4000";
 const CHECK = "20261205-110000-esim-test-bb22";
@@ -83,9 +83,77 @@ describe("the view API", () => {
   });
 });
 
+describe("the dashboard's files", () => {
+  /** A built dashboard as Vite lays it out. */
+  function built(): string {
+    const dir = join(out, "dashboard");
+    mkdirSync(join(dir, "assets"), { recursive: true });
+    writeFileSync(join(dir, "index.html"), '<!doctype html><script src="/assets/app-1a2b.js"></script>');
+    writeFileSync(join(dir, "assets", "app-1a2b.js"), "console.log(1)");
+    writeFileSync(join(dir, "assets", "notes.txt"), "not served");
+    return dir;
+  }
+
+  function withDashboard(path: string) {
+    const files = loadDashboard(built());
+    return createViewApp(out, () => [HOST], files).request(`http://${HOST}${path}`, {
+      headers: { host: HOST },
+    });
+  }
+
+  it("reads the built files, keyed by the path they're served at", () => {
+    expect([...(loadDashboard(built())?.keys() ?? [])].sort()).toEqual([
+      "/assets/app-1a2b.js",
+      "/index.html",
+    ]);
+    expect(loadDashboard(join(out, "nowhere"))).toBeNull();
+  });
+
+  it("serves its files, and index.html for its own pages so a reload works", async () => {
+    const script = await withDashboard("/assets/app-1a2b.js");
+    expect(script.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    expect(await script.text()).toBe("console.log(1)");
+    for (const page of ["/", "/checks/20261205-110000-esim-test-bb22/tasks"]) {
+      const res = await withDashboard(page);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      expect(await res.text()).toContain("/assets/app-1a2b.js");
+    }
+  });
+
+  it("never answers a missing file with the page, nor reads past its own files", async () => {
+    // A missing script that got index.html would fail in the browser with a confusing error.
+    expect((await withDashboard("/assets/app-old.js")).status).toBe(404);
+    expect((await withDashboard("/assets/notes.txt")).status).toBe(404);
+    expect((await withDashboard("/assets/..%2F..%2Fcheck.json")).status).toBe(404);
+    expect((await withDashboard("/api/nothing")).headers.get("content-type")).toMatch(/json/);
+  });
+
+  it("forbids inline scripts and styles, and requests to other sites", async () => {
+    const csp = (await withDashboard("/")).headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("script-src 'self';");
+    expect(csp).toContain("style-src 'self';");
+    expect(csp).toContain("connect-src 'self'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).not.toContain("unsafe-inline");
+  });
+
+  it("says how to build it when this copy has none", async () => {
+    const home = await get("/");
+    expect(home.status).toBe(200);
+    expect(await home.text()).toContain("Run <code>pnpm build</code>");
+    expect((await get("/checks/x")).status).toBe(404);
+  });
+});
+
 describe("startViewServer", () => {
   it("listens on 127.0.0.1 on a free port, answers its own address, and closes", async () => {
-    const server = await startViewServer({ outDir: out, port: 0 });
+    const dashboardDir = join(out, "dashboard");
+    mkdirSync(dashboardDir);
+    writeFileSync(join(dashboardDir, "index.html"), "<title>the dashboard</title>");
+    const server = await startViewServer({ outDir: out, port: 0, dashboardDir });
+    expect(await (await fetch(server.url)).text()).toBe("<title>the dashboard</title>");
     expect(server.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
     // Bound to loopback only: not reachable from another machine on the network.
     expect(server.address).toBe("127.0.0.1");

@@ -15,7 +15,7 @@ export default defineConfig({
     projects: packages.map((name) => ({
       test: {
         name,
-        include: [`packages/${name}/src/**/*.test.ts`],
+        include: [`packages/${name}/src/**/*.test.{ts,tsx}`],
       },
     })),
   },
