@@ -5450,3 +5450,27 @@ The full run also caught one I hadn't planned: the project's error-hints test fa
 - **Make the new source fail like the old one.** The share source throws the same error type with the same shape, so error screens, retries and pages needed no change.
 - **Fetch once, but don't cache failure.** A memoized promise that resets on rejection: one request for the whole session, and a flaky network doesn't stick.
 - **Test the absence, not just the presence.** "No command hint on a share page" was enforced by rendering every tab in every state and searching for a command. That test found hints a grep missed.
+
+## Feature: the share service (in the private `shakedown-cloud` repo)
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-5` (this repo: docs only)
+**ADR:** [0060](decisions/0060-share-api.md), the API contract. The service's own ADRs and its full learning-log entry live in `shakedown-cloud`.
+**New dependencies here:** none.
+
+### What we built
+
+The share service: a Cloudflare Worker over R2 that accepts a gzipped share bundle, validates it with this repo's schema (copied in by a sync script pinned to a commit), stores it, and answers with a link and a delete token. Share pages are this repo's dashboard in share mode; the Worker only adds the meta tag. 25 tests there, 26 of 26 guard breaks caught, and the whole flow checked locally in workerd with the real Entur bundle, including the page under `/s/<id>/` in a browser.
+
+### What it taught
+
+- **Measure the platform, not just the code.** Validating the 4 MB Entur bundle takes about 30 ms of CPU, three times the Workers free plan's per-request limit, and about five times its size in memory. So uploads need Workers Paid, and the unpacked cap is 16 MiB, not 50 MB.
+- **The contract belongs with the open side.** The CLI is open source and the service private, so the API is recorded here (ADR 0060) and the service links to it.
+
+### Interview question
+
+**Q: Why put the share service in a private repo when everything else is open source?**
+
+**Model answer:**
+- **What's open is what users run or read:** the CLI, the bundle format, the redactor, and the pages that show their data. Anyone can check what leaves their machine and how it's displayed.
+- **What's private is operations:** limits, abuse handling, deployment config. Keeping them apart means changing a rate limit doesn't need a public release.
+- **The seam is a documented contract** (endpoints, errors, limits) kept in the public repo, with the service validating against a schema copied from a known public commit. Neither side can drift silently.
