@@ -30,7 +30,7 @@ Shakedown is four packages (`core`, `runner`, `cli`, `dashboard`) that share one
 
 ### How it works
 
-**pnpm workspaces.** pnpm reads `pnpm-workspace.yaml` and treats each matching folder as a package. When one package depends on another with `"@shakedown-dev/core": "workspace:*"`, pnpm symlinks the local folder instead of downloading from npm. At publish time, `workspace:*` is rewritten to the real version number.
+**pnpm workspaces.** pnpm reads `pnpm-workspace.yaml` and treats each matching folder as a package. When one package depends on another with `"@shakedownhq/core": "workspace:*"`, pnpm symlinks the local folder instead of downloading from npm. At publish time, `workspace:*` is rewritten to the real version number.
 
 **Why pnpm instead of npm workspaces.** npm hoists all dependencies into the root `node_modules`. So `packages/cli` could `import "zod"` even if only `core` declares zod. That works locally and then breaks for users after publish. pnpm puts each package's dependencies in its own folder, `node_modules/.pnpm/<name>@<version>/`, and symlinks only *declared* dependencies into that package. Undeclared imports fail immediately on your machine.
 
@@ -192,13 +192,13 @@ Arrows point at what a package depends on. Nothing points back up. That gives a 
 
 **Three separate mechanisms enforce it, and I tested each:**
 
-1. **pnpm's strict `node_modules`.** A package can only import what its own `package.json` declares. Adding `import … from "@shakedown-dev/core"` to `runner` fails with `TS2307: Cannot find module`, because pnpm never linked `core` into `runner/node_modules`.
+1. **pnpm's strict `node_modules`.** A package can only import what its own `package.json` declares. Adding `import … from "@shakedownhq/core"` to `runner` fails with `TS2307: Cannot find module`, because pnpm never linked `core` into `runner/node_modules`.
 2. **TypeScript project references.** Each package's `tsconfig.json` lists the packages it builds on. If someone adds a reference that closes a loop, `tsc -b` refuses with `TS6202: Project references may not form a circular graph`.
 3. **`types: []` in `schemas`.** The base config gives every package Node's type definitions. `schemas` turns them off. Writing `import { readFileSync } from "node:fs"` there fails to compile, so the package stays usable in a browser.
 
 **How `tsc -b` works.** "Build mode" treats each tsconfig as a project. It reads the `references`, sorts the projects so dependencies come first, and compiles each one into its `dist/`. It also writes a `tsconfig.tsbuildinfo`: a record of the inputs and output signatures from last time. On the next build, any project whose inputs haven't changed is skipped. That's why a no-change rebuild took 0.09s.
 
-**How packages find each other.** `"@shakedown-dev/schemas": "workspace:*"` makes pnpm symlink `packages/core/node_modules/@shakedown-dev/schemas → ../../../schemas`. Node and TypeScript then read that package's `exports` field, which points at `dist/index.js` and `dist/index.d.ts`. So a package needs building before others can use it, and that's exactly what `tsc -b`'s ordering guarantees. On publish, pnpm rewrites `workspace:*` to the real version number.
+**How packages find each other.** `"@shakedownhq/schemas": "workspace:*"` makes pnpm symlink `packages/core/node_modules/@shakedownhq/schemas → ../../../schemas`. Node and TypeScript then read that package's `exports` field, which points at `dist/index.js` and `dist/index.d.ts`. So a package needs building before others can use it, and that's exactly what `tsc -b`'s ordering guarantees. On publish, pnpm rewrites `workspace:*` to the real version number.
 
 **Reading our own version at runtime.** `core/src/version.ts` reads `../package.json` relative to `import.meta.url` (the URL of the running file). The compiled file sits at `core/dist/version.js`, so `../package.json` is `core/package.json`, both in this repo and inside a user's `node_modules`. The parsed JSON is typed `unknown` and narrowed with checks before use, because `JSON.parse` returns `any`. Biome's `noExplicitAny` doesn't catch that implicit `any`, so we have to handle it ourselves.
 
@@ -232,7 +232,7 @@ It lists only `dist/*`, `src/*` and `package.json`. No tsconfig, no tsbuildinfo.
 
 To see the guards fire, try each of these, then undo it:
 - add `import "node:fs";` to `packages/schemas/src/index.ts`
-- add `export * from "@shakedown-dev/core";` to `packages/runner/src/index.ts`
+- add `export * from "@shakedownhq/core";` to `packages/runner/src/index.ts`
 
 `pnpm build` fails for both.
 
@@ -280,7 +280,7 @@ To see the guards fire, try each of these, then undo it:
 
 **Vitest runs TypeScript without compiling it first.** It's built on Vite, which strips the types from each `.ts` file as it loads it. Stripping isn't checking: a test with a type error would still run. That's why our `tsc -b` build includes test files. `pnpm test` is `tsc -b && vitest run`, so a type error anywhere stops the run before any test executes.
 
-**Why build first.** `cli`'s test imports `@shakedown-dev/core`, which resolves to `packages/core/dist/index.js` (the `exports` field, ADR 0006). If `dist/` were stale, we'd be testing yesterday's code. `tsc -b` is incremental, so building first costs about 0.1s when nothing changed. The other option was a custom `exports` condition pointing tests at `src/`. It's faster in watch mode but has more edge cases. We chose the boring option.
+**Why build first.** `cli`'s test imports `@shakedownhq/core`, which resolves to `packages/core/dist/index.js` (the `exports` field, ADR 0006). If `dist/` were stale, we'd be testing yesterday's code. `tsc -b` is incremental, so building first costs about 0.1s when nothing changed. The other option was a custom `exports` condition pointing tests at `src/`. It's faster in watch mode but has more edge cases. We chose the boring option.
 
 **Projects.** The root config defines four projects, one per package, each with an explicit `include` glob. The glob is required, not just tidy. I read Vitest 5's built-in defaults in `node_modules/vitest`: the default `exclude` is only `**/node_modules/**` and `**/.git/**`. Because our tests compile into `dist/`, a default config would also run `dist/*.test.js`, and every test would run twice. Projects also label each result with its package (`|runner|` in failure output), and `pnpm test --project core` runs one package.
 
@@ -338,7 +338,7 @@ To see a type error stop the run, add `const n: number = "x";` to any test file 
 | `program.test.ts`, `bin.test.ts` | 9 CLI tests: 7 in-process, 2 that spawn the real binary |
 | root `pnpm shakedown` | `tsc -b && node packages/cli/dist/bin.js`, so it always runs fresh code |
 
-New dependency: `commander@15.1.0` in `@shakedown-dev/cli` only.
+New dependency: `commander@15.1.0` in `@shakedownhq/cli` only.
 
 Behavior:
 
@@ -362,11 +362,11 @@ It's the front door, and the spec asks for honest output, great errors and docum
 
 **Dependency injection for output.** `createProgram(io)` takes `{ stdout, stderr }` functions and passes them to commander's `configureOutput`. In production they write to the real streams; in tests they append to strings. That's why 7 of the 9 tests run as plain function calls, with no process spawning.
 
-**Why still spawn a real process in two tests.** In-process tests can't prove that the shebang works, that `@shakedown-dev/core` resolves through the workspace symlink from compiled JavaScript, or that the OS really sees exit status 2. `spawnSync(process.execPath, [bin, …])` checks exactly that.
+**Why still spawn a real process in two tests.** In-process tests can't prove that the shebang works, that `@shakedownhq/core` resolves through the workspace symlink from compiled JavaScript, or that the OS really sees exit status 2. `spawnSync(process.execPath, [bin, …])` checks exactly that.
 
 **The unknown-command fix.** With no subcommands defined, commander reports `shakedown frobnicate` as "too many arguments. Expected 0 arguments but got 1". That's accurate, but it doesn't tell the user what went wrong. The root action now sees leftover words and calls `program.error("error: unknown command 'frobnicate'")` with exit code 2. Once real subcommands exist, commander matches them before the root action runs, so this only fires for words that aren't commands.
 
-**Why the exit codes live in the CLI package, not `core`.** Exit codes only make sense for a process. A library caller of `@shakedown-dev/core` gets a typed error or a report object, not a number. When core's typed errors arrive in Phase 1, they'll carry a category, and `run()` will map categories to codes in one place.
+**Why the exit codes live in the CLI package, not `core`.** Exit codes only make sense for a process. A library caller of `@shakedownhq/core` gets a typed error or a report object, not a number. When core's typed errors arrive in Phase 1, they'll carry a category, and `run()` will map categories to codes in one place.
 
 ### How to test it manually
 
@@ -432,7 +432,7 @@ From 20 December we release often, and from v0.1.0 users rely on semver: a minor
 1. In a PR that changes behavior, run `pnpm changeset`. It asks which packages changed and how (patch/minor/major), and for a one-line summary. It writes something like `.changeset/dull-rules-build.md`:
    ```md
    ---
-   "@shakedown-dev/core": minor
+   "@shakedownhq/core": minor
    ---
 
    Add the shakedown CLI entry point
@@ -442,11 +442,11 @@ From 20 December we release often, and from v0.1.0 users rely on semver: a minor
 
 **Fixed group.** We said all four packages move together. A `minor` change to `core` alone therefore bumps `schemas`, `runner`, `core` and `cli` to the same new version. I verified this in a scratch copy of the repo: everything went from `0.0.0` to `0.1.0`, and the dashboard stayed at `0.0.0`.
 
-**`workspace:*` at publish time.** Inside the repo, packages depend on each other with `workspace:*` ("whatever is in this repo"). That isn't a real version, so npm can't install it. When pnpm packs a package for publishing, it rewrites `workspace:*` to the exact current version. I checked the packed `core` tarball: its dependencies became `"@shakedown-dev/schemas": "0.1.0"` and `"@shakedown-dev/runner": "0.1.0"`.
+**`workspace:*` at publish time.** Inside the repo, packages depend on each other with `workspace:*` ("whatever is in this repo"). That isn't a real version, so npm can't install it. When pnpm packs a package for publishing, it rewrites `workspace:*` to the exact current version. I checked the packed `core` tarball: its dependencies became `"@shakedownhq/schemas": "0.1.0"` and `"@shakedownhq/runner": "0.1.0"`.
 
 **Why I wrote the config by hand.** `changeset init` asks questions interactively and has no non-interactive mode, so it can't run in this environment. I wrote `config.json` from the JSON schema and defaults inside the installed `@changesets/config` package. Reading them showed two things that changed the config:
 
-- `fixed` accepts glob patterns. We still list names explicitly, so the private dashboard isn't caught by `@shakedown-dev/*`.
+- `fixed` accepts glob patterns. We still list names explicitly, so the private dashboard isn't caught by `@shakedownhq/*`.
 - The `format: "auto"` default only knows Prettier, oxfmt and Deno, not Biome. So we set `format: false` rather than leave the behavior to detection.
 
 ### How to test it manually
@@ -454,7 +454,7 @@ From 20 December we release often, and from v0.1.0 users rely on semver: a minor
 `pnpm changeset status` won't work until `main` has its first commit. It fails with *Failed to find where HEAD diverged from "main"* because it compares your branch to `main`. After Phase 0 merges, try it in a scratch branch:
 
 ```bash
-pnpm changeset --minor @shakedown-dev/core -m "Try a release"
+pnpm changeset --minor @shakedownhq/core -m "Try a release"
 ```
 
 ```bash
@@ -665,7 +665,7 @@ Tests: 20 passing (5 files).
 
 **Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
 **ADRs:** [0013](decisions/0013-data-schemas-with-zod.md), [0014](decisions/0014-typed-errors.md)
-**New dependency:** `zod@4.6.7` in `@shakedown-dev/schemas` (approved before install)
+**New dependency:** `zod@4.6.7` in `@shakedownhq/schemas` (approved before install)
 
 ### What we built
 
@@ -5617,3 +5617,60 @@ Also checked, nothing to fix: every link a shared page builds from uploaded data
 - **Over-redacting has a cost.** A base URL is in every request the agent made. Replacing it turned URLs into `https://[secret BASE_URL]/…`, which isn't a URL: the bundle failed its own schema and sharing broke.
 - **So addresses are exempt, narrowly.** Only a lower-case hostname, or an http(s) URL with nothing that can hide a token: no credentials, query or fragment, and no long path segment. Webhook URLs keep their secret in the path, so they stay redacted.
 - **Failures explain themselves.** If a replacement still breaks a field, the error names the field and the key, so the user can act. Leaking was never the risk here: `leaks()` still runs on what's kept.
+
+## Step 6.1: the `@shakedownhq` npm scope
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-6` · **ADR:** [0062](decisions/0062-npm-scope.md)
+
+### What we built
+
+- **A rename to `@shakedownhq`.** Every package and every reference moved there, in 200 files.
+- **A test that keeps the old name out.** It checks package names, the Changesets group, dependencies, and every code and docs file.
+- **A `pnpm clean` that really cleans.** It now deletes whole `dist/` folders.
+
+### Why
+
+Before publishing, I checked npm. Another account owns `@shakedown-dev` and has published `@shakedown-dev/cli`. So our docs would have told people to run a stranger's package. The lesson: **check that a name is free on the registry at the start, not at release.**
+
+### How it works
+
+- **The rename itself was mechanical:** `sed` over tracked files, then `pnpm install` to relink the workspace.
+- **The test builds the old scope from two strings,** so the test file doesn't match itself.
+- **The clean build turned up a second problem.** Old dist files still contained the old scope. `tsc -b --clean` deletes only what current sources produce. So `check-session/check.js`, whose source was deleted on 4 December, had sat in `dist/` ever since. It would have been published, because the packages publish `dist`.
+
+### Manual test
+
+```bash
+pnpm clean && pnpm build
+grep -rl "shakedown-dev" packages/*/dist   # prints nothing
+```
+
+### Guards
+
+7/7 caught by `package-names.test.ts`:
+- a package renamed back;
+- the CLI left out of the Changesets group;
+- the private dashboard added to it;
+- a dependency on the old scope;
+- the old scope in the README, an example, or source.
+
+The clean fix was checked by hand: before it, a stale `check.js` survived `pnpm clean`; after it, it doesn't.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| `@shakedownhq` turns out to be taken when the org is created | Can't create the org | Pick another scope; the test and one `sed` move everything |
+| A new file names the old scope | `package-names.test.ts` fails | Rename it |
+
+### Interview question
+
+**Q: Your package names were already in 200 files when you found the scope was taken. How did you make the rename safe?**
+
+**Model answer:**
+- **Mechanical, then proven.**
+  - The rename was one `sed` over tracked files.
+  - The proof is a clean build and the full suite.
+  - A config test also loads `import { defineConfig } from "@shakedownhq/core"` the way users will write it.
+- **A test keeps it renamed.** It fails if any code, docs or settings file names the old scope. That matters more than usual here, because the old name is someone else's package: a leftover would install their code.
+- **The clean build found a second bug.** Stale build output would have shipped. So "clean" now deletes whole `dist/` folders, not only the files the current sources produce.
