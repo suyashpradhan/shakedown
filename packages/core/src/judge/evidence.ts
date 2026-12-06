@@ -69,6 +69,7 @@ export function buildEvidence(input: EvidenceInput): Evidence {
   const steps = keepEnds(stepLines, EVIDENCE_LIMITS.steps, citations, "steps");
 
   // The agent's model traffic is its own business; the product's requests are the evidence.
+  // The dashboard's Run detail page numbers them the same way (dashboard/src/model/run.ts).
   const requests = input.http
     .filter((h) => h.category !== "llm")
     .map((h, i) => ({ id: `H${i + 1}`, line: httpLine(h) }));

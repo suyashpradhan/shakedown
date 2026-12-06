@@ -531,7 +531,7 @@ Exit codes:
 
 ### `shakedown view`
 
-Serves the dashboard on this machine and opens it in the browser ([ADR 0050](decisions/0050-report-bundle-and-view-server.md), [ADR 0051](decisions/0051-dashboard-shell.md)). It reads every check under the output folder (`.shakedown/checks/`), with its runs, findings, fixes and experiments, and runs until Ctrl+C. Works without a config file; with one, it uses its `outDir`.
+Serves the dashboard on this machine and opens it in the browser ([ADR 0050](decisions/0050-report-bundle-and-view-server.md), [ADR 0051](decisions/0051-dashboard-shell.md), [ADR 0052](decisions/0052-run-detail-page.md)). It reads every check under the output folder (`.shakedown/checks/`), with its runs, findings, fixes and experiments, and runs until Ctrl+C. Works without a config file; with one, it uses its `outDir`.
 
 | Option | Description |
 |---|---|
@@ -552,9 +552,10 @@ That's real output. The address is on stdout; the rest is on stderr. If no brows
 | Page | Address | Shows |
 |---|---|---|
 | Overview | `/checks/<checkId>` | The Shakedown Score and what it counted (or why there's none, and the command to get one); pass rate and score by task and by model; the trend across checks of the same site; cost by stage, time and runs |
-| Tasks | `/checks/<checkId>/tasks` | Each task's prompt, limits, allowed hosts, the docs pages it was written from, its checks, the judge's rubric, pass rate and score |
+| Tasks | `/checks/<checkId>/tasks` | Each task's prompt, limits, allowed hosts, the docs pages it was written from, its checks, the judge's rubric, pass rate and score, and its runs |
+| Run detail | `/checks/<checkId>/runs/<runId>` | Why the run failed (when analysed), each check's result and evidence, the judge's answers, every step, the requests to the product numbered as the judge cites them (`H1`, `H2`…), and the diff. `S5` or `H1` in an explanation links to that step or request |
 
-Run detail, Findings, Fixes, Experiments and Compare come in the next steps of Phase 4. Files of a check that couldn't be read are listed at the top of each page, and the rest still shows.
+Findings, Fixes, Experiments and Compare come in the next steps of Phase 4. Files of a check that couldn't be read are listed at the top of each page, and the rest still shows.
 
 **The API**: read-only JSON, the same data the dashboard shows. The shapes are in [report-format.md](report-format.md#report-bundle).
 

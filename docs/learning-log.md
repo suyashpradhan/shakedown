@@ -4611,3 +4611,119 @@ Not checked: opening the browser with `openBrowser` (still `--no-open`), and any
 - **Keep the API apart.** `/api/*` must never fall through to HTML, or a typo in an endpoint looks like a working page.
 - **Don't join request paths onto the disk.** With a handful of built files, read them once into a map keyed by URL path and only ever look up. `..` then has nothing to escape from.
 - **Add a CSP.** The pages render text from untrusted sources. `script-src 'self'` without `'unsafe-inline'` means injected markup can't run code, and `connect-src 'self'` means it couldn't send data out anyway.
+
+## Feature: the Run detail page
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-4`
+**ADR:** [0052](decisions/0052-run-detail-page.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `dashboard/src/pages/Run.tsx` | `RunPage({ bundle, run })`: header, why it failed, checks, judge, steps, requests, diff |
+| `dashboard/src/model/run.ts` | `timeline`, `usage`, `requests` (the judge's `H` numbering), `exchangeFailed`, `citationAnchor`, `classificationOf`, `runsOfTask`, `diffLines`, `offset`, `categoryLabel` |
+| `dashboard/src/model/format.ts` | `webHref`: a link only for `http(s)` addresses |
+| `dashboard/src/router.tsx` | `/checks/$checkId/runs/$runId`, loading the run with `runQuery` |
+| `dashboard/src/pages/Tasks.tsx` | Each task card lists its runs, linking to each |
+| `dashboard/src/api.ts` | `fetchRun(runId)` |
+| `dashboard/src/testing/` | `runDetail()` (one of every kind of step and request), `judgedRun()`, `CLASSIFICATION`; `renderApp` can preload a run |
+| Tests | 26 more in the dashboard (`run.test.ts`, the Run detail and Tasks tests, `fetchRun` escaping) |
+
+### Why it exists
+
+A finding is a claim: "the agent guessed the wrong host". The Run detail page is where you check it: the request to the wrong host is there, numbered as the judge and the classifier cite it, and their `S12` or `H3` is a link to it. Without this page the analysis is something you have to take on trust.
+
+### How it works
+
+**Opening a run:**
+1. On the Tasks page, a task card lists its runs. Clicking one goes to `/checks/<checkId>/runs/<runId>`.
+2. `CheckLayout` already has the bundle (tasks, analysis). The run route fetches `/api/runs/<runId>` with TanStack Query.
+3. `RunPage` gets both as props. It finds the run's explanation in `bundle.analysis.classifications` and the check descriptions in the task's manifest.
+
+**Numbering requests the judge's way.** `judge/evidence.ts` numbers requests `H1, H2…` after dropping the agent's calls to its model provider. `requests()` splits them the same way. If the two ever disagree, a rationale's `H3` points at the wrong request. There's no test across both packages (the dashboard can't import core), so the rule is written in both places and tested on the dashboard side.
+
+**Citations link only to what exists.** `citationAnchor("S4", run)` is undefined when step 4 is a `usage` line (not shown) or missing. A model can cite things that aren't there; a link to nothing would look like evidence.
+
+**Steps by index, not time.** Real trajectories have steps stamped a few milliseconds out of order (S3 at :36.543, S4 at :36.508). The index is the order the adapter saw them.
+
+**Model calls folded away.** On the real Entur run, 14 model calls and 9 product requests. The model calls are one closed line, with no bodies: each body is the agent's whole conversation so far, 50–110 KB.
+
+**One field from a model becomes a link.** The classifier's `docsPage` is any string in the schema. `webHref` makes it a link only for `http://` and `https://`, so a `javascript:` answer stays text. Task `docsPages` were already `z.httpUrl()`.
+
+**Headers are safe to show.** The proxy records each request before swapping a placeholder for the real key, so the recorded `Authorization` is `Bearer sk-or-shakedownPlaceholder…`. The run store also refuses to write a file containing a secret's value.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect all 54 dashboard tests to pass. Docker Desktop must be running for the sandbox tests. On 6 December it was stopped: 876 passed, and the 23 failures were all Docker tests with "cannot reach the Docker engine". The full run with Docker is still to do.
+
+Free, against your saved checks:
+
+```bash
+node packages/cli/dist/bin.js view
+```
+
+- Open a check's Tasks page. Under each task, its runs. Click a failed one.
+- If the check was analysed, "Why it failed" is at the top. Click the failure step: the page scrolls to it, highlighted, with a red edge.
+- Open a request under "Requests" to see its headers and bodies. Open the model provider line to see one row per call.
+- The browser console shows no errors.
+
+Guards broken on purpose (20 of 20 caught; 2 missed at first and the tests tightened, see below):
+
+| Break | Caught by |
+|---|---|
+| `timeline` keeps usage lines | "follows the steps by index…", "shows every kind of step" |
+| `timeline` not sorted | "follows the steps by index…" |
+| `usage`: cost 0 when none reported | "has no cost when no step reported one" |
+| `requests`: model calls numbered too | "numbers the requests… as the judge does", `citationAnchor` |
+| `requests`: model calls counted as product | the same two |
+| `exchangeFailed` ignores `blocked` | "calls a request failed when it was refused…" (**missed at first**: the blocked fixture had no response, so it failed anyway. Now a blocked request with a 200 must still count as failed) |
+| `citationAnchor` accepts usage steps | `citationAnchor` |
+| `citationAnchor` with no upper bound for `H` | `citationAnchor` |
+| `offset` can go negative | "times the run and each step from its start" |
+| `diffLines`: hunks read as context | "reads a diff line by line" |
+| Failure step not marked | "marks the failure step in the timeline" |
+| Citations in the explanation not linked | "says why it failed, linking…" (**missed at first**: step labels and the failure-step line already link to `#S5` and `#H1`, so checking for the `href` proved nothing. Now the test checks the links inside the explanation's sentence) |
+| `docsPage` linked whatever it is | "never links a cited docs page that isn't a web address" |
+| "Why it failed" shown for passed runs | the judge test, "handles a run that never finished" |
+| `shakedown analyze` hint dropped | "says how to explain a failure the check's analysis hasn't…" |
+| Check descriptions dropped | "shows each check's result with its evidence" |
+| A request missing from the log called a model request | "shows the diff, and says when nothing changed…" (this was a real bug, found by the first test run) |
+| Tasks: no run list | "lists each task's runs, linking to each one" |
+| Router: the run page not routed | "shows who ran what…", "links back to the task's card" |
+| `fetchRun` doesn't escape the id | "fetches the list, a bundle and a run, with ids escaped" |
+
+Also checked by hand, in the in-app browser on the real `.shakedown`:
+- a failed Entur run showed its classification;
+- clicking `S47` scrolled to the failure step, which was highlighted;
+- 35 steps, 9 product requests and 14 model calls were shown;
+- following a run link from the Tasks page worked;
+- a passed run showed 0 docs pages read (the model already knew the API);
+- the console stayed empty.
+
+The largest run's API answer is 1.4 MB and took 23 ms.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The judge's `H` numbering changes in `judge/evidence.ts` | A rationale's `H3` opens the wrong request | Change `requests()` with it; the comment in each file points at the other |
+| A run folder deleted while the page is open | "Couldn't load this" with the API's hint | Pick another run |
+| A huge run | The page is slow to open: every step and product request is rendered | Fold or page the steps, if it happens |
+| Uploading a run in Phase 5 | 1.4 MB a run, mostly model-call bodies | Leave those bodies out of uploads |
+
+### Interview question
+
+**Q: Your dashboard shows text an AI model wrote, including links. What do you do about it?**
+
+**Model answer:**
+- **Print text as text.** React escapes strings, so `<img onerror=…>` in a step shows as characters. Never `dangerouslySetInnerHTML` model output; test it with a hostile string.
+- **Check every URL a model gave you before it becomes an `href`.** Escaping doesn't help there: `javascript:alert(1)` is a perfectly escaped string. Allow `http:` and `https:` only, and show anything else as text.
+- **Link citations only when they resolve.** A model can cite `S99` in a run with 40 steps. A link that goes nowhere looks like evidence; plain text says "this wasn't found".
+- **Keep a Content-Security-Policy as the second line.** No inline scripts and no `javascript:` URLs run even if something slips through. Don't make it the only line.
+- **Know what's in the data before showing it.** Here, request headers looked risky until we checked: they're recorded before the proxy swaps placeholders for keys, so they only hold placeholders.
