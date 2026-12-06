@@ -201,6 +201,7 @@ describe("shakedown share, uploading", () => {
       );
       expect(h.err()).toContain("no share service is set");
       expect(h.err()).toContain("SHAKEDOWN_SHARE_URL");
+      expect(h.err()).toContain("shakedown share --dry-run");
       expect(existsSync(sharePath())).toBe(false);
       expect(h.seen).toEqual([]);
     } finally {
@@ -275,6 +276,19 @@ describe("shakedown share, uploading", () => {
       listed: false,
     });
     expect(statSync(savedPath()).mode & 0o777).toBe(0o600);
+  });
+
+  it("still prints the token, with a warning, when it can't be saved", async () => {
+    // A file where the uploads folder should be: saving fails.
+    mkdirSync(join(project, ".shakedown", "shares"), { recursive: true });
+    writeFileSync(join(project, ".shakedown", "shares", "uploads"), "");
+    const h = harness();
+    expect(
+      await run(["node", "shakedown", "share", "--server", SERVER, "--yes"], h.io, h.deps),
+    ).toBe(ExitCode.Success);
+    expect(h.err()).toContain("the delete token couldn't be saved");
+    expect(h.out()).toContain(`Delete token: ${TOKEN}`);
+    expect(h.out()).toContain("Not saved: copy it now");
   });
 
   it("--public asks for a listed share; --json reports the link and token", async () => {
@@ -422,6 +436,26 @@ describe("shakedown unshare", () => {
       await run(["node", "shakedown", "unshare", SHARE_ID, "--server", SERVER], h.io, h.deps),
     ).toBe(ExitCode.UsageOrConfigError);
     expect(h.err()).toContain("--token");
+    expect(h.seen).toEqual([]);
+  });
+
+  it("says an unusable address came from the link, not --server", async () => {
+    const h = harness();
+    expect(
+      await run(
+        [
+          "node",
+          "shakedown",
+          "unshare",
+          `http://share.example.com/s/${SHARE_ID}/`,
+          "--token",
+          TOKEN,
+        ],
+        h.io,
+        h.deps,
+      ),
+    ).toBe(ExitCode.UsageOrConfigError);
+    expect(h.err()).toContain("the link must use https");
     expect(h.seen).toEqual([]);
   });
 

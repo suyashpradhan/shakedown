@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { format, inspect } from "node:util";
 import { ShakedownConfigSchema, ShakedownError } from "@shakedown-dev/schemas";
 import { afterAll, describe, expect, it } from "vitest";
-import { knownSecrets, readEnvFile, resolveSecrets, Secret } from "./secrets.js";
+import { isPlainAddress, knownSecrets, readEnvFile, resolveSecrets, Secret } from "./secrets.js";
 
 // Obviously fake values in the formats the code checks for.
 const FAKE_OPENROUTER = "sk-or-v1-fake-for-tests";
@@ -156,5 +156,51 @@ describe("knownSecrets", () => {
     expect(values(knownSecrets(config, {}, file))).toEqual([
       ["GITHUB_TOKEN", "fake_github_token_value"],
     ]);
+  });
+
+  it("leaves out a .env value that's only an address: it's in every URL to that site", () => {
+    const file = {
+      BASE_URL: "https://api.example.test/v1",
+      HOST: "api.example.test:8443",
+      WEBHOOK: "https://hooks.example.test/services/T0000000/B0000000/abcdefghijklmnopqrstuvwx",
+    };
+    expect(values(knownSecrets(config, {}, file))).toEqual([["WEBHOOK", file.WEBHOOK]]);
+  });
+
+  it("still lists a config key whose value looks like an address", () => {
+    expect(values(knownSecrets(config, { OPENROUTER_API_KEY: "localhost:8080" }))).toEqual([
+      ["OPENROUTER_API_KEY", "localhost:8080"],
+    ]);
+  });
+});
+
+describe("isPlainAddress", () => {
+  it("is true for a hostname, or an http(s) URL with nothing that could hide a token", () => {
+    for (const value of [
+      "localhost",
+      "api.example.test",
+      "api.example.test:8443",
+      "https://api.example.test",
+      "http://localhost:3000/",
+      "https://api.example.test/v1/graphql",
+    ]) {
+      expect(isPlainAddress(value), value).toBe(true);
+    }
+  });
+
+  it("is false for anything that could carry a secret", () => {
+    for (const value of [
+      "fake_github_token_value",
+      "https://user:pass@api.example.test",
+      "https://api.example.test/?key=abcdefgh",
+      "https://api.example.test/?",
+      "https://api.example.test/#token",
+      "https://hooks.example.test/services/T0000000/B0000000/abcdefghijklmnopqrstuvwx",
+      "postgres://db.example.test/app",
+      "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefgh",
+      "Abc123Def.ghiJkl.mnop",
+    ]) {
+      expect(isPlainAddress(value), value).toBe(false);
+    }
   });
 });

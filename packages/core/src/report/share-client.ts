@@ -30,12 +30,17 @@ export type Fetch = typeof fetch;
  *
  * @throws ShakedownError `INVALID_ARGUMENT` when neither is set or the URL can't be used.
  */
-export function resolveShareServer(flag: string | undefined, env: NodeJS.ProcessEnv): URL {
+export function resolveShareServer(
+  flag: string | undefined,
+  env: NodeJS.ProcessEnv,
+  /** What to call `flag` in an error: where the address came from. */
+  flagName = "--server",
+): URL {
   const raw = flag ?? (env[SHARE_URL_ENV] === "" ? undefined : env[SHARE_URL_ENV]);
-  const from = flag === undefined ? SHARE_URL_ENV : "--server";
+  const from = flag === undefined ? SHARE_URL_ENV : flagName;
   if (raw === undefined) {
     throw new ShakedownError("INVALID_ARGUMENT", "no share service is set", {
-      hint: `Set ${SHARE_URL_ENV} to the share service's address, or pass --server <url>.`,
+      hint: `Set ${SHARE_URL_ENV} to the share service's address, or pass --server <url>. To see what would be shared without uploading: shakedown share --dry-run`,
     });
   }
   let url: URL;

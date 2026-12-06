@@ -53,10 +53,13 @@ export function registerUnshare(program: Command, ctx: CliContext): void {
         );
       }
       // Where to ask: what the user said, else where it was shared, else the link's own site.
-      const server = resolveShareServer(
-        options.server ?? saved?.server ?? linkOrigin(input),
-        process.env,
-      );
+      const [address, from] =
+        options.server !== undefined
+          ? [options.server, "--server"]
+          : saved !== undefined
+            ? [saved.server, "the server it was shared to"]
+            : [linkOrigin(input), "the link"];
+      const server = resolveShareServer(address, process.env, from);
       const removed = await deleteShare({ server, id, token, fetch: deps.fetch });
       removeUpload(outDir, id);
       io.stdout(removed ? `Deleted share ${id}.\n` : `Share ${id} was already gone.\n`);

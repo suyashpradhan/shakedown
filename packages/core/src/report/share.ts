@@ -10,6 +10,7 @@ import {
   type ShareBundle,
   ShareBundleSchema,
 } from "@shakedown-dev/schemas";
+import type { z } from "zod";
 import { writeAtomic } from "../atomic-write.js";
 import type { Secret } from "../secrets.js";
 import { SHAKEDOWN_VERSION } from "../version.js";
@@ -83,7 +84,7 @@ export function buildShareBundle(options: ShareOptions): ShareBundle {
     ...(options.projectDir === undefined ? {} : { projectDir: options.projectDir }),
   });
   const redacted = redactor.value({ report, runs });
-  const bundle = ShareBundleSchema.parse({
+  const parsed = ShareBundleSchema.safeParse({
     schemaVersion: SCHEMA_VERSION,
     kind: "shakedown-share",
     createdAt: (options.now?.() ?? new Date()).toISOString(),
@@ -93,6 +94,8 @@ export function buildShareBundle(options: ShareOptions): ShareBundle {
     omitted: { modelTraffic: true, unreadableRuns },
     redaction: redactor.counts(),
   });
+  if (!parsed.success) throw unshareable(parsed.error.issues, redacted);
+  const bundle = parsed.data;
   const leaks = redactor.leaks(bundle);
   if (leaks.length > 0) {
     throw new ShakedownError(
@@ -102,6 +105,46 @@ export function buildShareBundle(options: ShareOptions): ShareBundle {
     );
   }
   return bundle;
+}
+
+/**
+ * The bundle no longer fits its schema after redaction. The likely cause is a
+ * known value replaced inside a field with a format, such as a URL: say which.
+ */
+function unshareable(
+  issues: readonly z.core.$ZodIssue[],
+  redacted: { report: unknown; runs: unknown },
+): ShakedownError {
+  const broken = issues.slice(0, 3).map((issue) => {
+    const value = issue.path.reduce<unknown>(
+      (at, key) =>
+        at !== null && typeof at === "object"
+          ? (at as Record<PropertyKey, unknown>)[key]
+          : undefined,
+      redacted,
+    );
+    const names =
+      typeof value === "string" ? [...value.matchAll(/\[secret ([^\]]+)\]/g)].map((m) => m[1]) : [];
+    return { field: issue.path.join("."), names };
+  });
+  const names = [...new Set(broken.flatMap((b) => b.names))];
+  const fields = broken.map((b) => b.field).join(", ");
+  if (names.length === 0) {
+    return new ShakedownError(
+      "INTERNAL",
+      `the share bundle doesn't fit its schema after redaction (${fields})`,
+      {
+        hint: "This is a bug in Shakedown's redactor. Please report it, without the bundle.",
+      },
+    );
+  }
+  return new ShakedownError(
+    "SHARE_FAILED",
+    `replacing the value of ${names.join(", ")} broke ${fields}; nothing was written`,
+    {
+      hint: `If ${names.join(", ")} isn't a secret, take it out of .env (or set it in the shell instead) and share again.`,
+    },
+  );
 }
 
 export interface WrittenShare {

@@ -247,6 +247,27 @@ describe("buildShareBundle", () => {
     ).toThrow(expect.objectContaining({ code: "INTERNAL", message: expect.stringMatching(/ODD/) }));
   });
 
+  it("names the key when replacing its value breaks a field with a format, writing nothing", () => {
+    saveCheck([RUN]);
+    saveRun(RUN);
+    // An address treated as a secret turns every URL to it into "https://[secret …]/…".
+    expect(() =>
+      buildShareBundle({
+        outDir: out,
+        checkId: CHECK,
+        secrets: [new Secret("DOCS_HOST", "esim.test")],
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "SHARE_FAILED",
+        message: expect.stringMatching(
+          /^replacing the value of DOCS_HOST broke report\.check\.startUrl/,
+        ),
+        hint: expect.stringContaining("If DOCS_HOST isn't a secret"),
+      }),
+    );
+  });
+
   it("refuses a check that isn't there", () => {
     expect(() => build()).toThrow(expect.objectContaining({ code: "INVALID_ARGUMENT" }));
   });

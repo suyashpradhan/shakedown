@@ -44,7 +44,10 @@ export function registerShare(program: Command, ctx: CliContext): void {
     .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
     .option("--dry-run", "write the bundle locally and upload nothing")
     .option("-y, --yes", "upload without asking first")
-    .option("--public", "also list the share in the public index (default: unlisted)")
+    .option(
+      "--public",
+      "also submit it to the public index, listed once reviewed (default: unlisted)",
+    )
     .option("--server <url>", `the share service (default: $${SHARE_URL_ENV})`)
     .option(...JSON_OPTION)
     .action(async (id: string | undefined, options: ShareOptions) => {
@@ -122,17 +125,26 @@ export function registerShare(program: Command, ctx: CliContext): void {
         listed,
         fetch: deps.fetch,
       });
-      // Saved before anything is printed: a token that's lost can't delete the share.
-      const savedTo = saveUpload(outDir, {
-        schemaVersion: 1,
-        id: uploaded.id,
-        url: uploaded.url,
-        server: server.origin,
-        deleteToken: uploaded.deleteToken,
-        listed: uploaded.listed,
-        checkId,
-        uploadedAt: new Date().toISOString(),
-      });
+      // A token that's lost can't delete the share: if it can't be saved, it's
+      // still printed, with a warning, and the command still succeeds.
+      let savedTo: string | null;
+      try {
+        savedTo = saveUpload(outDir, {
+          schemaVersion: 1,
+          id: uploaded.id,
+          url: uploaded.url,
+          server: server.origin,
+          deleteToken: uploaded.deleteToken,
+          listed: uploaded.listed,
+          checkId,
+          uploadedAt: new Date().toISOString(),
+        });
+      } catch (error) {
+        savedTo = null;
+        io.stderr(
+          `warning: the delete token couldn't be saved (${error instanceof Error ? error.message : String(error)}). Copy it from below: it's the only way to delete this share.\n`,
+        );
+      }
       io.stdout(formatUploaded(uploaded, savedTo, color));
       ctx.exitCode = ExitCode.Success;
       printJson(ctx, "share", {
@@ -151,7 +163,7 @@ export function registerShare(program: Command, ctx: CliContext): void {
 /** The link, the token, and how to take the share down again. */
 export function formatUploaded(
   uploaded: ShareUploadResponse,
-  savedTo: string,
+  savedTo: string | null,
   color: boolean,
 ): string {
   const paint = painter(color);
@@ -162,7 +174,12 @@ export function formatUploaded(
       ? "  Submitted to the public index: it's listed once it has been reviewed."
       : "  Unlisted: it isn't in any index, but anyone with the link can read it.",
     `Delete token: ${uploaded.deleteToken}`,
-    `  Saved in ${displayPath(savedTo, process.cwd())}. It's shown here once; keep it if you'll delete from another machine.`,
+    savedTo === null
+      ? paint(
+          "yellow",
+          "  Not saved: copy it now. It's shown only here, and only it can delete the share.",
+        )
+      : `  Saved in ${displayPath(savedTo, process.cwd())}. It's shown here once; keep it if you'll delete from another machine.`,
     `To delete it: shakedown unshare ${uploaded.id}`,
   ].join("\n")}\n`;
 }
