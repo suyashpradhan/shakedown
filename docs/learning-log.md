@@ -5569,6 +5569,7 @@ The share service now has the spec's public index:
 
 ### What it taught
 
+- **Compare like with like.** The index first kept one row per site, so Entur's newest check (small models, score 0) hid its Haiku check (97). A score depends on the models, so rows are now per site and model set.
 - **A test can pass for the wrong reason.** The first ranking test put the best score on the newest check, so ranking by date passed too. Breaking the code on purpose found it.
 - **Caching is part of a deploy.** A five-minute stylesheet cache hid a CSS fix in the browser. Naming the file by its content means it can be cached forever and still change at once.
 - **The checks in this repo had no saved score:** their analyses predate ADR 0047. `shakedown analyze` would add one, but rerunning it overwrites the saved classifications.
