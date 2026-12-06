@@ -59,6 +59,7 @@ pnpm install
 | `pnpm build` | Compile all packages (`tsc -b`, incremental) |
 | `pnpm test` | Build, then run all tests (Vitest) |
 | `pnpm test --project core` | Tests for one package |
+| `pnpm test:e2e` | Build, then drive the dashboard in Chromium against the real `shakedown view` (Playwright). Once per machine: `pnpm exec playwright install chromium` ([ADR 0055](docs/decisions/0055-dashboard-smoke-test.md)) |
 | `pnpm check` | Lint, format check and import order (Biome), read-only |
 | `pnpm check:fix` | Apply safe fixes |
 | `pnpm shakedown --help` | Build and run the CLI from source |

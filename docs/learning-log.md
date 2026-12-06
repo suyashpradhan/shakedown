@@ -4959,3 +4959,93 @@ The listener, focus and overlay only run in a browser, so I checked them by hand
 - **Say the caveats in words, next to the numbers.** Different models, repeats or judge, and how many tasks match. A chart doesn't carry "1 of 3 tasks are the same"; a sentence does.
 - **Colour by meaning, not by sign.** Red for a change the wrong way. Runs, cost and time have no "wrong way", so they stay grey.
 - **Make the common question free.** The default pair is "this check and the previous one of the same site", in a shareable address.
+
+## Feature: a Playwright smoke test for the dashboard
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-4`
+**ADR:** [0055](decisions/0055-dashboard-smoke-test.md)
+**New dependencies:** `@playwright/test` 1.65.2 (root, dev), with Chromium only. It brings `playwright` and `playwright-core` at the same version.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `dashboard/playwright.config.ts` | Writes a made-up output folder into a temp folder, starts the built `shakedown view` on port 4810 there, Chromium only |
+| `dashboard/e2e/output.ts` | `writeOutput`: the dashboard's test fixtures written as `check.json`, `analysis.json`, `fixes.json`, `experiments.json`, task folders and one run's files |
+| `dashboard/e2e/dashboard.spec.ts` | Six tests: the opening check and a deep link, a link to a step, the copy buttons, the keys on a page, `?` and the digits, Compare |
+| `package.json` | `pnpm test:e2e`: build, then Playwright |
+| `.github/workflows/ci.yml` | Installs Chromium and runs the smoke test after `pnpm test` |
+| `dashboard/tsconfig.json` | Type-checks `e2e/` and the config with the dashboard's build |
+
+### Why it exists
+
+The HTML tests say what a page shows. They can't press a key, follow a link to `#S5`, or click Copy. In 4.6 and 4.7 I checked those by hand in the in-app browser, and that's where both real bugs of those steps came from. A check done by hand is done once. This one runs on every push.
+
+### How it works
+
+**The real server, on files it reads for real.** The config writes the fixtures as the files `shakedown check` saves, then starts `node packages/cli/dist/bin.js view --no-open --port 4810` in that folder. Every request goes through Hono, the CSP header, the `index.html` fallback and core's readers. If a fixture stopped matching the schemas, the page would show a problem and a test would fail.
+
+**The config runs twice.** Playwright loads the config in the main process and again in each worker. Only the main process (no `TEST_WORKER_INDEX`) writes the folder, and the folder's path is fixed, so the server and the workers agree.
+
+**An auto fixture guards every test.** `pageErrors` runs around each test without being asked for. It collects page errors and console errors, and CSP violations are console errors. It also swaps `navigator.clipboard.writeText` for a recorder before the page's scripts run, and fails the test if any error was seen. Tests read the recorder to check what was copied.
+
+**Waiting is built into the assertions.** `await expect(locator).toBeFocused()` retries until it passes or times out. So the test doesn't sleep after a key press; it waits exactly as long as React takes.
+
+### How to test it manually
+
+```bash
+pnpm exec playwright install chromium
+```
+
+Once per machine. It downloads about 150 MB; on this machine it was already there.
+
+```bash
+pnpm test:e2e
+```
+
+Expect `6 passed` in about 3 seconds after the build.
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+The Vitest suite is unchanged: 928 passed, and the 23 failures are the same Docker tests as in 4.5, because Docker Desktop was stopped.
+
+Guards broken on purpose. Each break was built and the smoke test run against it: 14 of 14 caught. Two needed a better test or a better break first:
+
+| Break | Caught by |
+|---|---|
+| `useFragment` never moves to the step | "a link to a step on another page lands on it…" |
+| Copy writes nothing | "copies a fix as a patch and as a GitHub issue" |
+| `j`/`k` don't move focus | "moves through a page with the keys" |
+| `/` doesn't focus the filter | the same |
+| Esc doesn't give the keys back | the same (**missed at first**: I broke the clear, but Chrome clears a search box on Esc by itself. Now the test checks focus leaves the box, which is our code) |
+| Enter does nothing | the same |
+| Keys typed into the filter taken as shortcuts | the same (the query is "mjs berlin": its `j` must stay text) |
+| `?` never opens the shortcuts | "? shows the shortcuts, and the digits switch tabs" |
+| The overlay doesn't take focus | the same |
+| Keys still act while the overlay is open | the same |
+| The digits open the next tab | the same |
+| The CSP refuses our stylesheet | all six, through the console-error guard (**missed at first** as an inline `style`: React sets styles through the DOM, which CSP allows, so that was never a violation) |
+| No `index.html` for deep links | all six |
+| `/compare` doesn't go to the default pair | "Compare opens on the newest check…" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Chromium not installed | "Executable doesn't exist" | `pnpm exec playwright install chromium` |
+| Port 4810 in use | The web server doesn't start | Stop whatever holds it, or change `PORT` in the config |
+| Running Playwright without building | Old behaviour, or the server missing | `pnpm test:e2e` builds first; use it |
+| A test fails in CI | The GitHub reporter shows the step and the assertion | Run `pnpm test:e2e` locally; the trace is in `packages/dashboard/test-results/` |
+
+### Interview question
+
+**Q: You have fast unit tests for your UI components. Why add a browser test, and how do you stop it becoming slow and flaky?**
+
+**Model answer:**
+- **Test what only the browser can see.** Focus, keyboard handling, URL fragments, the clipboard, CSP, and the real server's routing. The pages' content is already covered by fast tests, so the browser test doesn't repeat it: six tests, about 3 seconds.
+- **Use real parts where it's cheap.** The real server on real files catches what a mocked API can't: a missing fallback, a CSP that blocks the app. Writing those files from the unit tests' fixtures keeps one source of test data.
+- **No sleeps.** Web-first assertions retry until true, so timing doesn't decide the result.
+- **Fail on errors you didn't assert.** An auto fixture fails any test whose page logged an error. That's how a CSP problem surfaces even in a test about Compare.
+- **Prove each test can fail.** Break the code it guards and watch it go red. Two of mine stayed green at first: one because the browser did the job itself, one because the break wasn't really a violation.
