@@ -68,4 +68,4 @@ That's illustrative: the layout is the real code's, the values are made up.
 - There's always one blank line between the lines above and what comes next when no runs were planned. That's Ink's empty last frame. It separates the summary.
 - The activity text comes from OpenCode's events. Another agent adapter has to give `onProgress` the same three things, or its rows show only marks.
 - `runAll`'s event stream gained two kinds. Code that handled every other kind as "stopping" stopped compiling, which is how the one such place was found.
-- Untested with a real paid run: the view was checked with scripted events in a real pseudo-terminal, including Ctrl+C.
+- First checked with scripted events in a real pseudo-terminal, including Ctrl+C. Then a real run (2026-12-06, the Open-Meteo example, `-r 2`): 6 of 6 passed in 48 s for $0.0101, and the last board stayed on screen above the summary. Ctrl+C hasn't been tried in a real run yet.

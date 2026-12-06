@@ -4360,7 +4360,7 @@ Guards broken on purpose (17 of 17 caught; one needed a new test):
 | `orchestrator.ts`: no `planned` event | "runs each task in its own sandbox and saves a complete run for each" (Docker) |
 | `orchestrator.ts`: progress isn't passed on | the same test |
 
-Also checked by hand: the view with scripted events in a real pseudo-terminal (Python's `pty`), then SIGINT. The board redrew in place, the failed run's line and the stop message printed above it, the exit code was 130, and the cursor was shown again. Not checked: a real paid run with the view.
+Also checked by hand: the view with scripted events in a real pseudo-terminal (Python's `pty`), then SIGINT. The board redrew in place, the failed run's line and the stop message printed above it, the exit code was 130, and the cursor was shown again. First real run (2026-12-06, Open-Meteo example, `-r 2`): the board ended as `6 of 6 runs done · 48s · $0.0101`, with three rows of `✓✓`, and the summary printed below it. Ctrl+C in a real run not tried yet.
 
 ### What could break and how we'd notice
 
