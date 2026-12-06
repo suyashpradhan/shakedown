@@ -10,6 +10,7 @@ Every command, flag and exit code. A command appears under **Available** only on
 |---|---|
 | `-h, --help` | Show help and exit 0 |
 | `-v, --version` | Print the Shakedown version and exit 0 |
+| `--json` | On every command except `review` and `label` (which ask questions) and `view` (which runs until stopped): print the result as one JSON document on stdout. See [JSON output](#json-output) |
 
 Running `shakedown` with no arguments prints help and exits 0.
 
@@ -75,6 +76,8 @@ Results: .shakedown/runs/
 ```
 
 Each finished run is one line on stdout: verdict, position, task, model, repeat, then time, model cost and run id. A run that didn't pass shows its first reason underneath; `verdict.json` in its folder has all of them, with each check's evidence. A line on stderr marks each run as it starts.
+
+That's the output in a pipe, a file or CI. In a terminal, progress is a [live view](#live-view) instead.
 
 Verdicts are `pass` (✓), `fail` (✗), `incomplete` (!, stopped by the time limit) and `error` (?, Shakedown's side failed, so the run measured nothing). The pass rate leaves `error` runs out.
 
@@ -250,29 +253,37 @@ Running agents: 3 tasks, 9 runs · agents up to $4.39
 …
 
 Checked https://open-meteo.com/en/docs · 3 of 3 tasks written · anthropic/claude-haiku-5.5 · 3 repeats
+Shakedown Score 56/100 · 9 runs counted, 5 passed
   ✓ current-temperature-berlin  3/3 pass · 1.3 docs pages a run
   ~ air-quality-pm25            2/3 pass · 2.0 docs pages a run
   ✗ marine-wave-height          0/3 pass · 3.7 docs pages a run
 9 runs: 5 pass, 4 fail · pass rate 56% · 2.3 docs pages a run
 1 pass read no docs: the model may have known the API already, so it doesn't show the docs work.
-Cost $0.7570 of $5 · tasks $0.6100 · agents $0.0320 · analysis $0.0200 · fixes $0.0400 · experiments $0.0550
-Tasks: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/tasks (copy them into tasks/ to run them again with shakedown run)
-Record: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/check.json
-
-Shakedown Score 56/100 · 9 runs counted, 5 passed
 9 runs · 4 failed: 1 by rule, 3 by model · $0.0200
 Findings, most runs first:
   1. docs_gap · https://open-meteo.com/en/docs/marine-weather-api
      …
      Fix (docs patch): Link the marine API from the docs root · docs-gap-5b1d07aa-patch
      Lift +80 pts [+19, +96] · 0/5 → 4/5 pass · holds across repeats
-Record: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/analysis.json
 1 fix proposed · 1 measured · 1 with a lift that holds across repeats. See each fix in full with shakedown fix.
+
+Cost $0.7570 of $5 · tasks $0.6100 · agents $0.0320 · analysis $0.0200 · fixes $0.0400 · experiments $0.0550 · took 14m 32s
+Tasks: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/tasks (copy them into tasks/ to run them again with shakedown run)
+Record: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/check.json
+Analysis: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/analysis.json
 Fixes: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/fixes.json
 Experiments: .shakedown/checks/20261204-160102-open-meteo-com-7c1e/experiments.json
+
+See every run, finding and fix in the dashboard: shakedown view
 ```
 
-The output above is illustrative: tasks, pass rates, findings, fixes, lift and cost are made up. The analysis part has the same layout as `shakedown analyze`, below, cut to the top 3 findings, with each finding's fix and its measured lift in one line each.
+The output above is illustrative: tasks, pass rates, findings, fixes, lift, cost and time are made up. The summary is ordered most important first ([ADR 0048](decisions/0048-json-output-and-final-summary.md)):
+- the Shakedown Score;
+- each task's passes;
+- the top 3 findings, each with its fix and measured lift, in the same layout as `shakedown analyze` below;
+- cost and how long the whole check took;
+- every file it saved;
+- a pointer to [`shakedown view`](#shakedown-view), when any run ran.
 
 `✓` means every run of the task passed, `✗` none, `~` some. Runs that hit an infrastructure error are left out of pass rates and averages, and listed as errors.
 
@@ -518,6 +529,67 @@ Exit codes:
 | 2 | A bad option or config, no set, or no labelled runs |
 | 3 | The key isn't set, or a set file is damaged |
 
+### `shakedown view`
+
+Serves the dashboard on this machine and opens it in the browser ([ADR 0050](decisions/0050-report-bundle-and-view-server.md), [ADR 0051](decisions/0051-dashboard-shell.md), [ADR 0052](decisions/0052-run-detail-page.md), [ADR 0053](decisions/0053-findings-fixes-experiments-pages.md), [ADR 0054](decisions/0054-compare-and-keyboard.md)). It reads every check under the output folder (`.shakedown/checks/`), with its runs, findings, fixes and experiments, and runs until Ctrl+C. Works without a config file; with one, it uses its `outDir`.
+
+| Option | Description |
+|---|---|
+| `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` here, if there is one |
+| `-p, --port <n>` | Port to listen on, 1–65535. Default: a free one |
+| `--no-open` | Don't open a browser; just print the address |
+
+```
+$ shakedown view
+Dashboard: http://127.0.0.1:47651/
+Reading .shakedown · 5 checks · Ctrl+C to stop
+```
+
+That's real output. The address is on stdout; the rest is on stderr. If no browser can be opened (a server, a container), it says so: open the address yourself.
+
+**The pages.** It opens on the newest check. The header's picker switches to any other saved check.
+
+| Page | Address | Shows |
+|---|---|---|
+| Overview | `/checks/<checkId>` | The Shakedown Score and what it counted (or why there's none, and the command to get one); what it found: the top 3 findings, fixes written and measured, the best measured lift, and the command for the next stage left; pass rate and score by task and by model, with what ✓ ✗ ! ? mean; the trend across checks of the same site; cost by stage, time and runs, plus what `analyze`, `fix` and `verify` spent later on their own ([ADR 0056](decisions/0056-what-it-found-and-later-spend.md)) |
+| Tasks | `/checks/<checkId>/tasks` | Each task's prompt, limits, allowed hosts, the docs pages it was written from, its checks, the judge's rubric, pass rate and score, and its runs |
+| Run detail | `/checks/<checkId>/runs/<runId>` | Why the run failed (when analysed), each check's result and evidence, the judge's answers, every step, the requests to the product numbered as the judge cites them (`H1`, `H2`…), and the diff. `S5` or `H1` in an explanation links to that step or request |
+| Findings | `/checks/<checkId>/findings` | Why runs failed, grouped by category, with task defects and sandbox trouble apart. How many failed runs were classified, and how many weren't and why, with the command to try again. Each finding's tasks, root causes and runs (linked at their failure step), and its fix |
+| Fixes | `/checks/<checkId>/fixes` | Each fix's change (a docs patch's diff, an `AGENTS.md`, an error message), why, what it cites, and whether it was measured. **Copy patch** and **Copy as GitHub issue** put the change, or an issue in markdown, on the clipboard |
+| Experiments | `/checks/<checkId>/experiments` | Each measured fix: passes without and with it, the lift with its 95% interval, whether it holds, per task, and every run. An experiment on an earlier version of a fix is marked |
+| Compare | `/compare?a=<checkId>&b=<checkId>` | Two checks side by side, from the header: score, pass rate, runs, docs read, cost and time; each model; each task both ran word for word (a task whose prompt, checks or limits changed is listed, not compared); failed runs by cause. Notes say what differs (site, models, repeats, judge, tasks). Without ids it opens on the newest check and the one of the same site before it |
+
+Files of a check that couldn't be read are listed at the top of each page, and the rest still shows.
+
+**The keyboard.** Press `?` on any page for this list. Keys typed into a field are left alone.
+
+| Key | Does |
+|---|---|
+| `j` / `k` | Next / previous item: a task, finding, fix, experiment or step |
+| `Enter` | Open the selected item: a task's first run, a finding's first run at its failure step, a fix's experiment, an experiment's fix |
+| `/` | Filter this page's list: every word must appear. `Esc` clears it |
+| `1`–`5` | Overview, Tasks, Findings, Fixes, Experiments |
+| `?` | Show or hide the shortcuts |
+
+**The API**: read-only JSON, the same data the dashboard shows. The shapes are in [report-format.md](report-format.md#report-bundle).
+
+| Path | Answer |
+|---|---|
+| `/api/reports` | Every check, newest first: id, URL, start time, models, runs, pass rate, score, cost. A damaged check is listed with its `problem` |
+| `/api/reports/<checkId>` | The check's report bundle |
+| `/api/runs/<runId>` | Everything saved for one run: meta, verdict, trajectory, HTTP recording, diff |
+
+A check or run that isn't there gets 404, and a damaged file 500, each with the [JSON error](#json-output) and a hint.
+
+**Who can reach it.** Only this machine: it listens on 127.0.0.1. It answers only requests addressed to `127.0.0.1:<port>` or `localhost:<port>`, so a web page can't read it by pointing its own domain at your machine. It sends no CORS headers, accepts only GET, and tells the browser not to cache or frame anything. Its Content-Security-Policy lets the pages run only the dashboard's own scripts and styles and talk only to this server.
+
+Exit codes:
+
+| Code | When |
+|---|---|
+| 0 | Stopped with Ctrl+C |
+| 2 | A bad option or config, or the `--port` is taken |
+
 ### Errors
 
 Usage mistakes print a one-line error and a hint to stderr, then exit 2:
@@ -576,20 +648,75 @@ Scripts and CI can rely on these. Adding a code is allowed; changing what an exi
 | 3 | Environment error | Docker not running, image missing, required API key not set |
 | 70 | Internal error | A bug in Shakedown. The error and stack trace go to stderr with a link to report it |
 
+## Live view
+
+In a terminal, `run`, `check` and `verify` show the runs as a board on stderr, redrawn in place ([ADR 0049](decisions/0049-live-view-of-runs.md)). Illustrative, not a real run:
+
+```
+Running agents · 3 tasks · 9 runs
+  current-temperature-berlin  ✓✓●  $ curl -s "https://api.open-meteo.com/v1/forecast?latitude=52.52…
+  air-quality-pm25            ✓●·  fetch https://open-meteo.com/en/docs/air-quality-api
+  marine-wave-height          ✗··
+4 of 9 runs done · 2 running · 1m 05s · $0.0420
+```
+
+- **A row per task** (per task and arm when `verify` measures a fix), and **a mark per run**: `·` waiting, `●` running, `◐` being judged, then `✓` pass, `✗` fail, `!` incomplete, `?` error.
+- **The text after the marks** is the last tool call of the task's newest running agent: a command, a fetched URL, a file it edited.
+- **The last line**: runs done and going, time since these runs started, and cost so far, including agents still running.
+- **Above the board**, printed once: other progress (writing tasks, analysis, fixes), warnings, and each run that didn't pass, with its first reason. Passes show only as marks.
+
+It's shown only when stderr is a terminal and `CI` isn't set. Otherwise progress is one line per event, as above. When stdout is a pipe, it still gets every run's line as the runs finish.
+
+Ctrl+C works as without it: the stop message prints above the board, containers are removed, and the last board stays on screen.
+
 ## Output conventions
 
 - Results go to stdout; errors and diagnostics go to stderr, so `shakedown … | other-tool` only pipes results.
-- No colors when output isn't a terminal or when `NO_COLOR` is set (from Phase 1, when colors are introduced).
-- `--json` will print machine-readable output for every command that produces results (Phase 4).
+- No colors when output isn't a terminal, or when `NO_COLOR` is set.
+- Every error says what happened and what to do next: in the message (`--repeats must be a whole number from 1 to 20`) or in a `hint:` line. A test reads the source and fails if a new one doesn't.
+
+## JSON output
+
+With `--json`, stdout holds exactly one JSON document and nothing else ([ADR 0048](decisions/0048-json-output-and-final-summary.md)). Progress still goes to stderr, and the exit code is the same as without it.
+
+Every document has `schemaVersion`, `ok` and `durationMs`. On success it also has `command`, and the records the command saved, in the shapes [report-format.md](report-format.md) describes:
+
+| Command | Fields |
+|---|---|
+| `doctor` | `checks`: each with `status`, `summary`, and `hint` and `category` when it failed |
+| `run` | `runs`: each with `runId`, `path`, `taskId`, `agent`, `model`, `repeatIndex`, `exitReason`, `verdict`, `costUsd`, `judgeCostUsd`, `durationMs`. Also `skipped`, `stopReason` and `costUsd` (`agents`, `judge`) |
+| `generate` | `path`, `generation` (`generation.json`) |
+| `check` | `path`, `check` (`check.json`), and when they ran `analysis`, `fixes` and `experiments` (the records written by this check) |
+| `analyze` | `path`, `analysis` (`analysis.json`) |
+| `fix` | `path`, `fixes` (the records written this time) |
+| `verify` | `path`, `experiments` (the records written this time), `costUsd` |
+| `calibrate` | `report` |
+
+On failure, `ok` is `false` and `error` has `code`, `category`, `message` and, usually, `hint`. `code` is one of the codes under [Errors](#errors), `USAGE` for a bad command line, or `INTERNAL` for a bug:
+
+```
+$ shakedown check ftp://x --json
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "durationMs": 2,
+  "error": {
+    "code": "INVALID_ARGUMENT",
+    "category": "usage",
+    "message": "expected an http(s) URL, not \"ftp://x\"",
+    "hint": "Pass the docs site's address, starting with https://, e.g. https://resend.com/docs"
+  }
+}
+```
+
+That's real output, on stdout; the usual `error [INVALID_ARGUMENT]: …` and `hint:` lines still go to stderr. `--help` and `--version` print text, as they would without `--json`. Anything after `--` isn't read as an option.
 
 ## Planned
 
 | Command | Purpose | Phase |
 |---|---|---|
 | `shakedown runs` | List and inspect past runs | 1 |
-| `shakedown check <url>`: `--json` | Machine-readable output | 4 |
 | `shakedown init` | Interactive setup; writes `shakedown.config.ts` | 2 |
-| `shakedown view` | Open the local dashboard | 4 |
 | `shakedown share [reportId]` | Redact, preview, confirm, upload, print link | 5 |
 | `shakedown export --format hurdle` | Export tasks to another benchmark format | 7 |
 

@@ -11,6 +11,7 @@ import {
   loadConfigOrDefaults,
   loadTask,
   loadTasks,
+  type RunEvent,
   readAnalysis,
   readCheck,
   readEnvFile,
@@ -25,6 +26,8 @@ import {
 } from "@shakedown-dev/core";
 import { ExitCode } from "./exit-codes.js";
 import { openTerminalPrompt, type Prompt } from "./prompt.js";
+import { openBrowser, waitForStop } from "./view/open-browser.js";
+import type { startViewServer } from "./view/server.js";
 
 /** Where the CLI writes. Tests pass in buffers instead of the real streams. */
 export interface CliIo {
@@ -32,6 +35,31 @@ export interface CliIo {
   stderr: (text: string) => void;
   /** Whether stdout may contain ANSI colors. Default: false. */
   color?: boolean;
+  /** A terminal for the live view of runs (ADR 0049). Unset: one line per event. */
+  live?: LiveTarget;
+}
+
+/** Where the live view draws: stderr, when it's a terminal and this isn't CI. */
+export interface LiveTarget {
+  stream: NodeJS.WriteStream;
+  /** Whether the stream may contain ANSI colors. */
+  color: boolean;
+  /** stdout is the same terminal, so results must go through the view too. */
+  stdoutIsTerminal: boolean;
+}
+
+/** The live view while it's on: run events go to its board. */
+export interface LiveSink {
+  update: (event: RunEvent) => void;
+  /** Prints lines above the board, once. */
+  log: (text: string) => void;
+  stop: () => Promise<void>;
+}
+
+/** CI logs are files: they get one line per event, which can be read back and searched. */
+export function inCi(env: NodeJS.ProcessEnv): boolean {
+  const ci = env.CI;
+  return ci !== undefined && ci !== "" && ci !== "0" && ci.toLowerCase() !== "false";
 }
 
 export const processIo: CliIo = {
@@ -39,6 +67,15 @@ export const processIo: CliIo = {
   stderr: (text) => process.stderr.write(text),
   // hasColors() is false when piped, and honors NO_COLOR and FORCE_COLOR.
   color: process.stdout.isTTY === true && process.stdout.hasColors(),
+  ...(process.stderr.isTTY === true && !inCi(process.env)
+    ? {
+        live: {
+          stream: process.stderr,
+          color: process.stderr.hasColors(),
+          stdoutIsTerminal: process.stdout.isTTY === true,
+        },
+      }
+    : {}),
 };
 
 /** The domain functions commands call. Tests replace them with stand-ins. */
@@ -67,6 +104,10 @@ export interface CliDeps {
   readFixes: typeof readFixes;
   verifyCheck: typeof verifyCheck;
   openPrompt: () => Prompt;
+  startViewServer: typeof startViewServer;
+  openBrowser: (url: string) => Promise<boolean>;
+  /** Resolves when `shakedown view` should stop: Ctrl+C or SIGTERM. */
+  waitForStop: () => Promise<void>;
 }
 
 export const defaultDeps: CliDeps = {
@@ -94,16 +135,45 @@ export const defaultDeps: CliDeps = {
   readFixes,
   verifyCheck,
   openPrompt: openTerminalPrompt,
+  // Hono loads only for `shakedown view`.
+  startViewServer: async (options) => (await import("./view/server.js")).startViewServer(options),
+  openBrowser,
+  waitForStop,
 };
 
 /** Shared by every command for one invocation. */
 export interface CliContext {
+  /** In `--json` mode its stdout is muted and colorless: only the JSON goes to stdout. */
   io: CliIo;
   deps: CliDeps;
   /** A command sets this to report its outcome; `run()` returns it. */
   exitCode: ExitCode;
+  /** Set with `--json`: the real stdout, for the one JSON document (ADR 0048). */
+  jsonOut?: (text: string) => void;
+  /** When the command started, for `durationMs`. */
+  startedAt: number;
+  /** Set inside `withLiveView` while the live view is on. */
+  live?: LiveSink & { stdoutIsTerminal: boolean };
 }
 
-export function createContext(io: CliIo = processIo, deps: CliDeps = defaultDeps): CliContext {
-  return { io, deps, exitCode: ExitCode.Success };
+export function createContext(
+  io: CliIo = processIo,
+  deps: CliDeps = defaultDeps,
+  options: { json?: boolean; now?: () => number } = {},
+): CliContext {
+  const startedAt = (options.now ?? Date.now)();
+  if (options.json !== true) return { io, deps, exitCode: ExitCode.Success, startedAt };
+  return {
+    // The live view stays on stderr; results never go through it, only the JSON.
+    io: {
+      stdout: () => {},
+      stderr: io.stderr,
+      color: false,
+      ...(io.live === undefined ? {} : { live: { ...io.live, stdoutIsTerminal: false } }),
+    },
+    deps,
+    exitCode: ExitCode.Success,
+    jsonOut: io.stdout,
+    startedAt,
+  };
 }

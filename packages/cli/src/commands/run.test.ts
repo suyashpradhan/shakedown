@@ -247,6 +247,36 @@ describe("shakedown run", () => {
     expect(h.calls.signal).toEqual(["installed", "uninstalled"]);
   });
 
+  it("with --json prints each run's verdict and where it's saved, and nothing else on stdout", async () => {
+    const h = harness(async (options) => {
+      options.onEvent?.({
+        type: "finished",
+        position: 1,
+        total: 1,
+        ...finished("fail", ["Failed: C."]),
+      });
+      return outcome([finished("fail", ["Failed: C."])]);
+    });
+    expect(await run(["node", "shakedown", "run", "--json"], h.io, h.deps)).toBe(
+      ExitCode.TasksFailed,
+    );
+    const parsed = JSON.parse(h.out());
+    const { runId } = finished("fail");
+    expect(parsed).toMatchObject({
+      command: "run",
+      ok: true,
+      skipped: 0,
+      costUsd: { agents: expect.any(Number), judge: 0 },
+    });
+    expect(parsed.runs).toHaveLength(1);
+    expect(parsed.runs[0]).toMatchObject({
+      runId,
+      path: join(process.cwd(), ".shakedown", "runs", runId),
+      taskId: "greet",
+      verdict: { status: "fail", reasons: ["Failed: C."] },
+    });
+  });
+
   it("prints a warning on stderr, and it doesn't change the exit code", async () => {
     const h = harness(async (options) => {
       options.onEvent?.({

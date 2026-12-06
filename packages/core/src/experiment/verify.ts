@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { DockerCliOptions } from "@shakedown-dev/runner";
 import {
@@ -22,6 +22,7 @@ import type { LoadedConfig } from "../config.js";
 import { applyEdits } from "../fix/edits.js";
 import { GENERATED_DIR, PAGES_FILE } from "../generate/generation.js";
 import { canonicalJson, sha256Hex } from "../hash.js";
+import { readJsonFile } from "../json-file.js";
 import {
   type RunAllOptions,
   type RunAllResult,
@@ -416,11 +417,7 @@ function stampOf(date: Date): string {
 }
 
 function readJson(path: string): unknown {
-  try {
-    return JSON.parse(readFileSync(path, "utf8"));
-  } catch (error) {
-    throw new ShakedownError("RUN_UNREADABLE", `${path} is not valid JSON`, { cause: error });
-  }
+  return readJsonFile(path);
 }
 
 function readPageMap(path: string): PageMap | undefined {

@@ -2,6 +2,7 @@ import { dirname, join } from "node:path";
 import { styleText } from "node:util";
 import {
   CHECK_FILE,
+  type CheckAnalysis,
   type CheckSession,
   type CheckSessionEvent,
   DEFAULT_AGENT_MODEL,
@@ -24,7 +25,10 @@ import {
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
-import { formatAnalysis, printAnalysisEvent } from "./analyze.js";
+import { duration } from "../format.js";
+import { JSON_OPTION, printJson } from "../json.js";
+import { withLiveView } from "../live/with-live-view.js";
+import { formatAnalysis, printAnalysisEvent, scoreLines } from "./analyze.js";
 import { printFixEvent } from "./fix.js";
 import { dollars, integer, printGenerationEvent } from "./generate.js";
 import { displayPath, printRunEvent, rate } from "./run.js";
@@ -105,11 +109,14 @@ export function registerCheck(program: Command, ctx: CliContext): void {
     )
     .option("-j, --concurrency <n>", `sandbox runs at the same time, 1 to ${MAX_CONCURRENCY}`, "2")
     .option("--min-pass-rate <rate>", "exit 1 if fewer runs than this pass, 0 to 1", "0")
+    .option(...JSON_OPTION)
     .action(async (url: string, options: CheckOptions) => {
       const { deps, io } = ctx;
       const color = io.color ?? false;
       if (!/^https?:\/\//.test(url)) {
-        throw new ShakedownError("INVALID_ARGUMENT", `expected an http(s) URL, not "${url}"`);
+        throw new ShakedownError("INVALID_ARGUMENT", `expected an http(s) URL, not "${url}"`, {
+          hint: "Pass the docs site's address, starting with https://, e.g. https://resend.com/docs",
+        });
       }
       const count = integer("--tasks", options.tasks, 1, MAX_TASK_COUNT);
       const maxPages = integer("--max-pages", options.maxPages, 1, MAX_MAX_PAGES);
@@ -145,55 +152,52 @@ export function registerCheck(program: Command, ctx: CliContext): void {
       // Proving tasks and running agents need Docker. Find out before paying for any model calls.
       await deps.dockerVersion();
 
-      const uninstall = deps.installSignalCleanup({
-        onSignal: () =>
-          io.stderr("\nStopping: removing sandbox containers. Finished runs are saved.\n"),
-      });
-      let outcome: Awaited<ReturnType<typeof deps.runCheckSession>>;
-      try {
-        outcome = await deps.runCheckSession({
-          startUrl: url,
-          loaded,
-          modelKey: modelKey.secret,
-          secrets,
-          budgetUsd,
-          models,
-          repeats,
-          judge,
-          analyze: options.analyze !== false,
-          fix: options.fix !== false,
-          verify: options.verify !== false,
-          generatorModel: options.generatorModel ?? DEFAULT_GENERATOR_MODEL,
-          classifierModel: options.classifierModel ?? DEFAULT_CLASSIFIER_MODEL,
-          fixerModel: options.fixerModel ?? DEFAULT_FIXER_MODEL,
-          count,
-          maxPages,
-          concurrency,
-          onEvent: (event) => printCheckEvent(event, ctx, color),
+      const outcome = await withLiveView(ctx, async (live) => {
+        const uninstall = deps.installSignalCleanup({
+          onSignal: () =>
+            live.io.stderr("\nStopping: removing sandbox containers. Finished runs are saved.\n"),
         });
-      } finally {
-        uninstall();
-      }
-      io.stdout(formatCheckSummary(outcome.check, outcome.dir, color));
-      if (outcome.analysis !== undefined) {
-        io.stdout(
-          formatAnalysis(outcome.analysis.analysis, {
-            path: outcome.analysis.path,
-            color,
-            limit: 3,
-            ...(outcome.fixes === undefined ? {} : { fixes: outcome.fixes.records }),
-            ...(outcome.experiments === undefined
-              ? {}
-              : { experiments: outcome.experiments.records }),
-          }),
-        );
-      }
-      if (outcome.fixes !== undefined) {
-        io.stdout(
-          formatCheckFixes(outcome.fixes.records, outcome.fixes.path, color, outcome.experiments),
-        );
-      }
+        try {
+          return await deps.runCheckSession({
+            startUrl: url,
+            loaded,
+            modelKey: modelKey.secret,
+            secrets,
+            budgetUsd,
+            models,
+            repeats,
+            judge,
+            analyze: options.analyze !== false,
+            fix: options.fix !== false,
+            verify: options.verify !== false,
+            generatorModel: options.generatorModel ?? DEFAULT_GENERATOR_MODEL,
+            classifierModel: options.classifierModel ?? DEFAULT_CLASSIFIER_MODEL,
+            fixerModel: options.fixerModel ?? DEFAULT_FIXER_MODEL,
+            count,
+            maxPages,
+            concurrency,
+            onEvent: (event) => printCheckEvent(event, live, live.io.color ?? false),
+          });
+        } finally {
+          uninstall();
+        }
+      });
+      io.stdout(
+        formatCheckSummary(outcome.check, outcome.dir, color, {
+          ...(outcome.analysis === undefined ? {} : { analysis: outcome.analysis }),
+          ...(outcome.fixes === undefined ? {} : { fixes: outcome.fixes }),
+          ...(outcome.experiments === undefined ? {} : { experiments: outcome.experiments }),
+          durationMs: Date.now() - ctx.startedAt,
+        }),
+      );
       ctx.exitCode = checkExitCode(outcome.check, minPassRate);
+      printJson(ctx, "check", {
+        path: join(outcome.dir, CHECK_FILE),
+        check: outcome.check,
+        ...(outcome.analysis === undefined ? {} : { analysis: outcome.analysis.analysis }),
+        ...(outcome.fixes === undefined ? {} : { fixes: outcome.fixes.records }),
+        ...(outcome.experiments === undefined ? {} : { experiments: outcome.experiments.records }),
+      });
     });
 }
 
@@ -241,7 +245,26 @@ const percent = (x: number | null) => (x === null ? "n/a" : `${Math.round(x * 10
 const pages = (x: number | null) =>
   x === null ? "n/a" : `${x.toFixed(1)} docs ${x === 1 ? "page" : "pages"} a run`;
 
-export function formatCheckSummary(check: CheckSession, dir: string, color: boolean): string {
+/** What the analysis, fixes and experiments add to check's summary, when they ran. */
+export interface CheckSummaryExtras {
+  analysis?: { analysis: CheckAnalysis; path: string };
+  fixes?: { records: readonly FixRecord[]; path: string };
+  experiments?: { records: readonly ExperimentRecord[]; path: string };
+  /** The whole command's wall time. */
+  durationMs?: number;
+}
+
+/**
+ * check's final summary (ADR 0048), most important first: the Shakedown Score,
+ * each task's passes, the top 3 findings with their fix and measured lift,
+ * then cost and time, then where everything was saved.
+ */
+export function formatCheckSummary(
+  check: CheckSession,
+  dir: string,
+  color: boolean,
+  extras: CheckSummaryExtras = {},
+): string {
   const paint = (style: Parameters<typeof styleText>[0], text: string) =>
     color ? styleText(style, text, { validateStream: false }) : text;
   const cwd = process.cwd();
@@ -252,6 +275,9 @@ export function formatCheckSummary(check: CheckSession, dir: string, color: bool
       `${models} · ${check.repeats} ${check.repeats === 1 ? "repeat" : "repeats"}` +
       (check.judge ? " · judged" : ""),
   ];
+  if (extras.analysis !== undefined) {
+    lines.push(...scoreLines(extras.analysis.analysis.score, color));
+  }
   const width = Math.max(0, ...check.tasks.map((t) => t.taskId.length));
   for (const task of check.tasks) {
     const counted = task.runs - task.error;
@@ -291,14 +317,32 @@ export function formatCheckSummary(check: CheckSession, dir: string, color: bool
   if (check.skippedRuns > 0) {
     lines.push(paint("yellow", `${check.skippedRuns} not run: ${check.stopReason ?? "stopped"}`));
   }
+  if (extras.analysis !== undefined) {
+    lines.push(
+      formatAnalysis(extras.analysis.analysis, {
+        path: extras.analysis.path,
+        color,
+        limit: 3,
+        score: false,
+        record: false,
+        ...(extras.fixes === undefined ? {} : { fixes: extras.fixes.records }),
+        ...(extras.experiments === undefined ? {} : { experiments: extras.experiments.records }),
+      }).trimEnd(),
+    );
+  }
+  if (extras.fixes !== undefined) {
+    lines.push(fixesLine(extras.fixes.records, extras.experiments?.records));
+  }
   const c = check.costUsd;
+  if (extras.analysis !== undefined || extras.fixes !== undefined) lines.push("");
   lines.push(
     `Cost $${c.total.toFixed(4)} of $${check.budgetUsd} · tasks $${c.generation.toFixed(4)} · ` +
       `agents $${c.agents.toFixed(4)}` +
       (check.judge ? ` · judge $${c.judge.toFixed(4)}` : "") +
       (c.analysis === undefined ? "" : ` · analysis $${c.analysis.toFixed(4)}`) +
       (c.fixes === undefined ? "" : ` · fixes $${c.fixes.toFixed(4)}`) +
-      (c.verify === undefined ? "" : ` · experiments $${c.verify.toFixed(4)}`),
+      (c.verify === undefined ? "" : ` · experiments $${c.verify.toFixed(4)}`) +
+      (extras.durationMs === undefined ? "" : ` · took ${duration(extras.durationMs)}`),
   );
   if (check.tasksAccepted > 0) {
     lines.push(
@@ -309,6 +353,21 @@ export function formatCheckSummary(check: CheckSession, dir: string, color: bool
     );
   }
   lines.push(paint("dim", `Record: ${displayPath(join(dir, CHECK_FILE), cwd)}`));
+  if (extras.analysis !== undefined) {
+    lines.push(paint("dim", `Analysis: ${displayPath(extras.analysis.path, cwd)}`));
+  }
+  if (extras.fixes !== undefined) {
+    lines.push(paint("dim", `Fixes: ${displayPath(extras.fixes.path, cwd)}`));
+  }
+  if (extras.experiments !== undefined) {
+    lines.push(paint("dim", `Experiments: ${displayPath(extras.experiments.path, cwd)}`));
+  }
+  if (check.runs.length > 0) {
+    lines.push(
+      "",
+      `See every run, finding and fix in the dashboard: ${paint("bold", "shakedown view")}`,
+    );
+  }
   if (check.tasksAccepted === 0) {
     lines.push(
       "No task survived, so nothing was run. The generation record says why for each idea.",
@@ -317,34 +376,21 @@ export function formatCheckSummary(check: CheckSession, dir: string, color: bool
   return `${lines.join("\n")}\n`;
 }
 
-/** How many fixes were proposed and how many held up, and where they are. */
-export function formatCheckFixes(
+/** `45s`, `3m 05s`, `1h 02m`. */
+
+/** How many fixes were proposed, and how many held up when measured. */
+export function fixesLine(
   records: readonly FixRecord[],
-  path: string,
-  color: boolean,
-  experiments?: { records: readonly ExperimentRecord[]; path: string },
+  experiments?: readonly ExperimentRecord[],
 ): string {
-  const dim = (text: string) => (color ? styleText("dim", text, { validateStream: false }) : text);
   const proposed = records.filter((r) => r.status === "proposed").length;
-  const lines = [];
+  const fixes = `${proposed} ${proposed === 1 ? "fix" : "fixes"} proposed`;
   if (experiments === undefined) {
-    lines.push(
-      `${proposed} ${proposed === 1 ? "fix" : "fixes"} proposed, not verified. ` +
-        "See each in full with shakedown fix (cached, so free), and measure them with shakedown verify.",
-    );
-  } else {
-    const measured = experiments.records.filter((r) => r.status === "measured");
-    const improved = measured.filter((r) => r.outcome === "improved").length;
-    lines.push(
-      `${proposed} ${proposed === 1 ? "fix" : "fixes"} proposed · ${measured.length} measured · ` +
-        `${improved} with a lift that holds across repeats. See each fix in full with shakedown fix.`,
-    );
+    return `${fixes}, not verified. See each in full with shakedown fix (cached, so free), and measure them with shakedown verify.`;
   }
-  lines.push(dim(`Fixes: ${displayPath(path, process.cwd())}`));
-  if (experiments !== undefined) {
-    lines.push(dim(`Experiments: ${displayPath(experiments.path, process.cwd())}`));
-  }
-  return `${lines.join("\n")}\n`;
+  const measured = experiments.filter((r) => r.status === "measured");
+  const improved = measured.filter((r) => r.outcome === "improved").length;
+  return `${fixes} · ${measured.length} measured · ${improved} with a lift that holds across repeats. See each fix in full with shakedown fix.`;
 }
 
 /**
@@ -360,3 +406,5 @@ export function checkExitCode(check: CheckSession, minPassRate: number): ExitCod
   if (check.passRate === null || refused) return ExitCode.EnvironmentError;
   return check.passRate < minPassRate ? ExitCode.TasksFailed : ExitCode.Success;
 }
+
+export { duration };

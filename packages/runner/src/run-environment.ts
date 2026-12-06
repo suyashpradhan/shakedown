@@ -353,6 +353,9 @@ export class RunEnvironment {
       throw new ShakedownError(
         "SANDBOX_FAILED",
         `the sandbox is gone: ${firstLine(result.stderr)}`,
+        {
+          hint: "Docker removed or stopped the container. Run shakedown doctor to check Docker and the images, then try again.",
+        },
       );
     }
     // 124: timeout stopped it. 137: it ignored SIGTERM and was killed.

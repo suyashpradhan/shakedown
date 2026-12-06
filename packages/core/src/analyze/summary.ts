@@ -142,6 +142,7 @@ export function loadRunSummary(store: RunStore, runId: string, manifest: TaskMan
     throw new ShakedownError(
       "RUN_UNREADABLE",
       `run ${runId} has no verdict yet: it's still running, or it stopped before finishing`,
+      { hint: "Wait for it to finish, or run its task again." },
     );
   }
   return summarizeRun({

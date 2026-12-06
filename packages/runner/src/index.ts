@@ -23,8 +23,10 @@ export {
 } from "./images.js";
 export { DOCKER_LABEL_PREFIX } from "./labels.js";
 export {
+  type AgentProgress,
   CUT_SHORT,
   DEFAULT_MAX_OUTPUT_TOKENS,
+  describeToolCall,
   OPENCODE_AGENT,
   OPENCODE_SESSION_TITLE,
   type OpenCodeInvocation,

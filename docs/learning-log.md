@@ -4161,3 +4161,998 @@ Guards broken on purpose (9 of 9 caught; one needed a stronger test):
 - **The security boundary first.** The proxy now answers some requests itself. Check that nothing there touches a key and nothing is recorded twice.
 - **Identity across files.** Fix records and experiment records live in different files and are joined by id. When an id is derived (finding + kind), ask what happens when the thing behind it changes. Here a rewritten fix inherited an old lift. Joining on the content's hash fixes that.
 - **The headline number against real data.** Re-reading the score's inputs run by run showed most "guesses" were blocked searches. That's a definition bug that tests written from the definition can't find. Only looking at real runs does.
+
+## Feature: `--json`, check's final summary, and a next step on every error
+
+**Date:** 2026-12-05 · **Branch:** `feat/phase-4`
+**ADR:** [0048](decisions/0048-json-output-and-final-summary.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `cli/src/json.ts` | `wantsJson(argv)`, `printJson`, and `jsonError`: a `ShakedownError` keeps its code, commander's errors become `USAGE`, anything else `INTERNAL` |
+| `cli/src/context.ts` | With `--json`, the human `stdout` is a no-op and the real one is kept as `jsonOut`; `startedAt` for `durationMs` |
+| `cli/src/program.ts` | Help still goes to the real stdout; any error is printed as JSON (unless it was `--help`) |
+| `cli/src/commands/*.ts` | `--json` on `doctor`, `run`, `generate`, `check`, `analyze`, `fix`, `verify` and `calibrate` |
+| `cli/src/commands/check.ts` | `formatCheckSummary` in the new order, with the time taken (`duration`) and a one-line `fixesLine` |
+| `core/src/json-file.ts` | `readJsonFile`, one copy instead of six, with a hint for a damaged record |
+| `core/src/error-hints.test.ts` | Reads every package's source and fails on a user-facing error with no next step |
+| Elsewhere | Hints on about 20 errors: config not found, bad run id, sandbox failures, a run with no verdict, a bad URL, and more |
+| Tests | 5 in `json.test.ts`, 1 in `json-file.test.ts`, 2 in `error-hints.test.ts`, 5 more in `check.test.ts`, 1 in `run.test.ts` |
+
+### Why it exists
+
+Phase 4's goal is that a stranger can run `check` and understand the result without help. Before this step:
+- **The score was buried.** `check`'s summary printed cost and paths, then the score in the middle of the analysis.
+- **Scripts had nothing to read** but human text.
+- **Errors often stopped at what went wrong.** "x is not valid JSON" doesn't say what to do.
+
+### How it works
+
+**`--json`, in one line:** the command runs as usual, but its human output goes nowhere, and at the end it prints what it saved.
+
+1. `program.ts` checks argv for `--json` (before `--`) and builds the context. In JSON mode, `ctx.io.stdout` is `() => {}` and `ctx.jsonOut` is the real stdout. Colour is off.
+2. Each command does its work and prints its human lines, which vanish.
+3. At the end it calls `printJson(ctx, "check", {path, check, analysis, …})`. That adds `schemaVersion`, `ok: true` and `durationMs`, and writes the document to `jsonOut`.
+4. If anything throws, the catch in `program.ts` maps the error to `{ok: false, error}` and prints that instead. The exit code is computed the same way as without `--json`.
+
+**Why a no-op stdout, not `if (!json)` in every command.** Twelve commands print text. An `if` in each one is twelve places to forget. With the no-op, a command can't break the JSON: there's nowhere for stray text to go.
+
+**Why the saved records.** They're already versioned and documented in `report-format.md`. A separate script-friendly shape would be a second schema to keep in step.
+
+**The summary order.** Score, tasks, findings with fix and lift, then cost and time, then every path. `formatAnalysis` gained `score: false` and `record: false` so the analysis block doesn't repeat what's already above or below it.
+
+**The hint test.** It finds every `new ShakedownError("CODE", …)` by text, follows the parentheses to the end of the call, and checks the argument text for `hint` or `must`. Internal errors are bugs, so they're skipped. Two exceptions are listed, each with a reason.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect 849 tests passing and 16 skipped in 95 files.
+
+Free, no key needed:
+
+```bash
+node packages/cli/dist/bin.js doctor --json
+```
+
+Expect one JSON document with `"command": "doctor"` and a `checks` list.
+
+```bash
+node packages/cli/dist/bin.js check ftp://x --json; echo "exit $?"
+```
+
+Expect `"ok": false`, `"code": "INVALID_ARGUMENT"`, a `hint`, and `exit 2`.
+
+```bash
+node packages/cli/dist/bin.js check --json --help | head -3
+```
+
+Expect the usual help text, not JSON.
+
+Guards broken on purpose (14 of 14 caught):
+
+| Break | Caught by |
+|---|---|
+| `context.ts`: human text still goes to stdout with `--json` | "with --json prints only the saved records on stdout…" (check) and "…and nothing else on stdout" (run) |
+| `json.ts`: `--json` after `--` is honoured | "is read from the command line before parsing, but not after --" |
+| `program.ts`: errors aren't printed as JSON | "turns a usage error into JSON on stdout…", "with --json prints a failure as JSON too" |
+| `program.ts`: `--help` is followed by a JSON error | "still prints help when it's asked for, with no JSON error after it" |
+| `program.ts`: help is muted with `--json` | the same test |
+| `json.ts`: the hint is dropped from JSON errors | "names every kind of error", "with --json prints a failure as JSON too" |
+| `check.ts`: the wrong `command` name | "with --json prints only the saved records on stdout…" |
+| `run.ts`: no `--json` option | "is offered by every command that isn't interactive", and two more |
+| `check.ts`: the score isn't at the top | "puts the score first and the paths last, with the findings and how long it took between" |
+| `check.ts`: the analysis repeats its score | the same test |
+| `check.ts`: the time taken isn't shown | the same test |
+| `check.ts`: the Fixes path is dropped | the same test, and "proposes fixes for the top findings…" |
+| `json-file.ts`: a damaged record has no hint | "reads JSON, and says what to do when a record is damaged", and the source scan |
+| `generate.ts`: an error loses its hint | "each say what to do next: a hint, or a message that says what's allowed" (the source scan) |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A command writes to `process.stdout` directly, not `ctx.io.stdout` | `--json` output isn't valid JSON | Write through the context; the `--json` tests parse stdout |
+| A record schema changes | `--json` output changes with it | Expected: both carry `schemaVersion`; note it in the changelog |
+| An error builds its hint in a helper the scan can't see | The hint test fails though the user sees a hint | Add an exception, with the reason, to `NO_HINT_NEEDED` |
+| A new interactive command | It has no `--json` | Fine: `review` and `label` don't either. Document it in cli.md |
+
+### Interview question
+
+**Q: You're adding `--json` to a CLI with a dozen commands that all print text. How do you make sure no command ever corrupts the JSON?**
+
+**Model answer:** Make it impossible rather than checked:
+- **Take the pen away.** In JSON mode, the context's stdout is a function that does nothing. The real stdout is reachable only through `printJson`. A command that prints a progress line can't break the document, because the line goes nowhere. An `if (!json)` in each command would be a dozen places to forget.
+- **One exit path for errors.** The top-level catch prints `{ok: false, error}` with the same code and exit status. A script handles one format and can still branch on the exit code.
+- **Decide early.** Read `--json` from argv before parsing, so even a parse error is JSON. Stop at `--`, so an argument meant for something else isn't taken as the flag.
+- **Test by parsing.** Each `--json` test does `JSON.parse(stdout)`. Any stray byte fails it.
+
+## Feature: a live view of runs in the terminal
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-4`
+**ADR:** [0049](decisions/0049-live-view-of-runs.md)
+**New dependencies:** `ink` 8.0.0, `react` 19.3.1, `@types/react` 19.3.3 (dev). 39 packages in all; the biggest is `yoga-layout`, Ink's layout engine.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `runner/src/opencode.ts` | `watchRunLimits` gains `onProgress`: after each tool call and model call, the calls and cost so far and the last tool call. `describeToolCall` turns a tool call into a few words |
+| `core/src/orchestrator.ts` | Two run events: `planned` (every run, before any starts) and `progress` (per run, from the agent) |
+| `cli/src/live/board.ts` | `LiveBoard`: run events in, lines of text out. Rows, marks, activity, totals. No terminal needed |
+| `cli/src/live/view.tsx` | `startLiveView`: Ink renders `<Static>` lines above, the board below, and redraws every second |
+| `cli/src/live/with-live-view.ts` | `withLiveView(ctx, work)`: turns the view on when there's a terminal, routes the context's output through it, stops it afterwards, even on an error |
+| `cli/src/context.ts` | `CliIo.live` (set when stderr is a terminal and `CI` isn't set), `CliContext.live`, `inCi` |
+| `cli/src/format.ts` | `painter`, `VERDICT_MARKS` and `duration`, shared by run lines, the summary and the board |
+| `cli/src/commands/{run,check,verify}.ts` | Each wraps its work in `withLiveView`. `printRunEvent` sends events to the board, and prints only runs that didn't pass |
+| Tests | 5 in `board.test.ts`, 7 in `view.test.ts`, 2 in `context.test.ts`, 3 more in `opencode.test.ts`, and the orchestrator's Docker test checks the new events |
+
+### Why it exists
+
+The spec asks for it, and the old output didn't scale:
+- **50 lines for 24 runs.** Two lines per run, interleaved two at a time. To know how a task was doing you had to find its lines.
+- **Nothing while an agent worked.** A run could take two minutes with no sign of life, then one line.
+
+### How it works
+
+**From OpenCode to the screen, for one tool call:**
+1. OpenCode prints `{"type":"tool_use", "part": {"tool":"bash", "state": {"input": {"command": "curl …"}}}}` on stdout in the sandbox.
+2. `sandbox.exec` streams it to `watchRunLimits`, which already reads every line for the step limit. It sees `"tool_use"` and calls `describeToolCall("bash", input)`, which gives `$ curl …`. Then it calls `onProgress`.
+3. The orchestrator passes it on as `{type: "progress", runId, modelCalls, costUsd, activity}`.
+4. `printRunEvent` sees `ctx.live` and calls `live.update(event)`.
+5. `LiveBoard.apply` finds the run by id, stores the activity and cost, and marks the entry as most recently touched.
+6. The view re-renders: the task's row shows the newest running run's activity, and the totals add up every entry's cost.
+
+**Why a pure board and a thin Ink layer.** The logic (which run's text a row shows, what counts as done, what the cost is) is ordinary code with ordinary tests. Ink only draws strings. Snapshot-testing Ink output would test Ink.
+
+**Why route output through the view.** Ink redraws by moving the cursor up over its last frame. A line written to the terminal by anyone else lands inside that frame and the next redraw garbles it. So while the view is on, the context's `stderr` (and `stdout`, when it's the same terminal) goes to `<Static>`, which prints above the frame. When stdout is a pipe, it's a different destination, so results still go there directly.
+
+**Why load Ink lazily.** `import("ink")` and React take about 150 ms. Measured: `shakedown --version` took 0.32 s with a static import and 0.19 s with the dynamic one.
+
+**Ctrl+C.** Ink is told not to handle it (`exitOnCtrlC: false`) and never puts stdin in raw mode, so SIGINT goes to the existing cleanup: the stop message prints above the board, containers go, exit 130.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect 866 tests passing and 16 skipped in 98 files.
+
+To see it. This one costs money, a few cents with the Open-Meteo example tasks and Haiku, and reads `OPENROUTER_API_KEY` from the repo's `.env`, as [examples/README.md](../examples/README.md) does:
+
+```bash
+(set -a; . ./.env; set +a; pnpm shakedown run --config examples/open-meteo/shakedown.config.ts -r 2)
+```
+
+Expect a board on screen, a row per task with two dots each that fill in, the last command of each running agent, and a ticking total. Press Ctrl+C mid-run: "Stopping: …" appears above the board, and the exit code is 130.
+
+The same command piped shows the old line output:
+
+```bash
+(set -a; . ./.env; set +a; pnpm shakedown run --config examples/open-meteo/shakedown.config.ts -r 2 2>&1 | cat)
+```
+
+Guards broken on purpose (17 of 17 caught; one needed a new test):
+
+| Break | Caught by |
+|---|---|
+| `board.ts`: the row shows the oldest running run | "turns marks into results, shows what the newest running agent did, …" |
+| `board.ts`: the judge's cost isn't added | the same test |
+| `board.ts`: runs being judged aren't counted as running | the same test |
+| `board.ts`: arms share a row | "gives an experiment's arms a row each, …" |
+| `board.ts`: a run's position is off by one | the same test as the first, and "shows only runs that didn't pass as lines, …" |
+| `view.tsx`: a finished board isn't kept when the next starts | "keeps a finished board in the scrollback when the next set of runs starts" |
+| `view.tsx`: `stop()` doesn't wait for the last frame | Uncaught at first: a `PassThrough` takes writes at once. "returns from stop() only once the last frame is written, …" uses a stream that finishes writes 20 ms later |
+| `with-live-view.ts`: stdout goes around the view on a shared terminal | "sends stderr, and stdout when it's the same terminal, through the view", and the passes test |
+| `with-live-view.ts`: the view isn't stopped when the work throws | "still sends results to stdout when it's a pipe, and stops the view when the work throws" |
+| `run.ts`: passes are printed under the board too | "shows only runs that didn't pass as lines, since the board shows the passes" |
+| `context.ts`: `--json` sends results through the view | "keeps the live view on stderr with --json, but never sends results through it" |
+| `context.ts`: `CI=False` counts as CI | "reads CI as most CI services set it" |
+| `opencode.ts`: tool calls aren't reported | "reports each tool call and model call, …" |
+| `opencode.ts`: a long command isn't cut | "says what each tool did in a few words" |
+| `opencode.ts`: progress continues after a stop | "stops reporting once a limit stopped the run", and the step-limit test |
+| `orchestrator.ts`: no `planned` event | "runs each task in its own sandbox and saves a complete run for each" (Docker) |
+| `orchestrator.ts`: progress isn't passed on | the same test |
+
+Also checked by hand: the view with scripted events in a real pseudo-terminal (Python's `pty`), then SIGINT. The board redrew in place, the failed run's line and the stop message printed above it, the exit code was 130, and the cursor was shown again. First real run (2026-12-06, Open-Meteo example, `-r 2`): the board ended as `6 of 6 runs done · 48s · $0.0101`, with three rows of `✓✓`, and the summary printed below it. Ctrl+C in a real run not tried yet.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Something writes to the terminal around Ink | Garbled frames: board lines repeated or cut | Write through `ctx.io`, which `withLiveView` routes. A `console.log` in a command would do it |
+| OpenCode renames a tool or its input fields | Rows show the bare tool name, or `starting` | `describeToolCall` falls back to the name; update it from a captured run |
+| A very narrow terminal | Activity text cut short; task names cut at 40 characters | Expected: rows never wrap, because wrapped rows break the redraw |
+| CI that doesn't set `CI` | Ink runs, sees no TTY, and prints only the last frame | Unlikely: the view needs stderr to be a TTY, which CI logs aren't |
+
+### Interview question
+
+**Q: You're adding a live, redrawing progress view to a CLI that also has to work in pipes and CI, and has to clean up Docker containers on Ctrl+C. What do you watch out for?**
+
+**Model answer:**
+- **Only one writer to the terminal.** A redrawing view moves the cursor over its last frame, so any other write corrupts it. Route every other line through the view's "print above" area while it's on. Do it by swapping the context's output functions, not by editing each printer.
+- **Decide by stream, not by command.** Show it only when stderr is a TTY and it's not CI. Pipes and CI get one line per event: a log you can search beats a final frame.
+- **Keep results where scripts expect them.** Progress is stderr. If stdout is a pipe, results still go there. If it's the same terminal, they go through the view.
+- **Don't let the UI library own signals.** Ink can handle Ctrl+C itself; turn that off so the existing handler removes containers and exits 130.
+- **Make the logic testable without a terminal.** A pure board that turns events into lines, and a thin render layer. Then test the edges a terminal hides, like waiting for a slow stream to finish writing before printing the summary.
+- **Don't make every command pay for it.** Import the UI lazily; measure startup before and after.
+
+## Feature: the report bundle, and `shakedown view`'s local server
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-4`
+**ADR:** [0050](decisions/0050-report-bundle-and-view-server.md)
+**New dependencies:** `hono` 4.13.23, `@hono/node-server` 2.1.11. Neither has dependencies of its own.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/report.ts` | `ReportBundleSchema`, `ReportListingSchema`, `RunDetailSchema`, `ReportProblemSchema` |
+| `core/src/report/bundle.ts` | `listReports(outDir)`, `readReport(outDir, checkId)`, `readRunDetail(outDir, runId)`: read-only, from the files |
+| `cli/src/view/server.ts` | `createViewApp` (the Hono app: Host check, GET only, security headers, three endpoints) and `startViewServer` (127.0.0.1, free port, a clear error when the port is taken) |
+| `cli/src/view/open-browser.ts` | `openBrowser` with the platform's opener and no shell; `waitForStop` for Ctrl+C and SIGTERM |
+| `cli/src/commands/view.ts` | `shakedown view [-c] [-p] [--no-open]` |
+| `cli/src/commands/check.ts` | The summary ends with a pointer to `shakedown view` when any run ran |
+| Tests | 7 in `bundle.test.ts`, 10 in `server.test.ts` (the API, the server, the command), and the summary tests |
+
+### Why it exists
+
+The dashboard needs data, and the spec asks that its components take "a report bundle as props", so Phase 5's share pages can render the same components from an uploaded file. The bundle comes first, then a server that hands it out. The pages come in 4.4.
+
+### How it works
+
+**One request, `GET /api/reports/<checkId>`:**
+1. The middleware sets the security headers, then checks the Host header against `127.0.0.1:<port>` and `localhost:<port>`. Anything else gets 403. Anything but GET or HEAD gets 405.
+2. The route calls `readReport(outDir, checkId)`.
+3. `readReport` validates the id as path-safe, finds the folder, and reads `check.json` (any failure here is the request's failure).
+4. For `analysis.json`, `fixes.json` and `experiments.json`: missing means null. Damaged means null, plus an entry in `problems` with the file, message and hint.
+5. It loads each task folder in `tasks/`, with the same rule for a bad task.
+6. Hono returns the bundle as JSON. A `ShakedownError` becomes the `--json` error shape: 404 for not found, 500 otherwise.
+
+**Why the Host check.** Binding to 127.0.0.1 keeps other machines out, but not web pages. A page on `attacker.example` can make its DNS answer 127.0.0.1 a moment after loading. The browser then treats `http://attacker.example:<port>/api/...` as same-origin with the page, and lets it read the answer. That's DNS rebinding. The request still says `Host: attacker.example:<port>`, so checking Host stops it. Not sending CORS headers doesn't, because the browser thinks it's same-origin.
+
+**Why load Hono lazily.** Importing it from the context made every command 20 ms slower (0.19 to 0.21 s). Now `defaultDeps.startViewServer` imports the server module when called.
+
+**What the five real checks look like.** All five build valid bundles of 25 to 220 KB, in 4 to 39 ms. Their listing shows `score: null`, because their `analysis.json` files predate the score. `shakedown analyze` adds it, using cached classifications.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect 883 tests passing and 16 skipped in 100 files.
+
+Free, against your saved checks:
+
+```bash
+node packages/cli/dist/bin.js view
+```
+
+Expect `Dashboard: http://127.0.0.1:<port>/`, then `Reading .shakedown · 5 checks · Ctrl+C to stop`, and your browser opening a placeholder page. Click through to `/api/reports`. Ctrl+C stops it with exit code 0.
+
+With it running, in another terminal (use its port):
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" -H "Host: attacker.example" http://127.0.0.1:<port>/api/reports
+```
+
+Expect `403`.
+
+Guards broken on purpose (17 of 17 caught; three needed new tests):
+
+| Break | Caught by |
+|---|---|
+| `server.ts`: any Host is answered | "only answers requests addressed to itself, …" |
+| `server.ts`: POST is answered | "is read-only, never cached, framed or shared with other origins" |
+| `server.ts`: answers can be cached | the same test |
+| `server.ts`: not found is a 500 | "answers a check or run that isn't there with 404 …" |
+| `server.ts`: listens on every interface | Uncaught at first. The server now reports its bound address, and "listens on 127.0.0.1 on a free port, …" checks it |
+| `server.ts`: a taken port has no hint | "says when the port is taken, and what to do" |
+| `view.ts`: the browser opens with `--no-open` | "with --no-open only prints the address, …" |
+| `view.ts`: the server isn't closed | Uncaught at first. "serves the dashboard until stopped, …" now checks the address stops answering |
+| `view.ts`: no word when there are no checks | "serves the dashboard until stopped, …" |
+| `bundle.ts`: a damaged file fails the whole report | "still shows the rest when a file is damaged, …" |
+| `bundle.ts`: a bad task fails the whole report | the same test |
+| `bundle.ts`: checks listed oldest first | "lists every check newest first, …" |
+| `bundle.ts`: the check id isn't validated | Uncaught at first: `findCheck` keeps only the id's last part, so `../checks` failed anyway. Now `../elsewhere/<a real id>`, which would read the real check, must be refused |
+| `bundle.ts`: a missing run is "unreadable", not "not found" | "refuses a run that doesn't exist, or an id that isn't one" |
+| `bundle.ts`: the diff is left out | "returns everything saved for a run: …" |
+| `check.ts`: no `view` hint | the two summary tests |
+| `check.ts`: a `view` hint when nothing ran | "says when nothing was run, and why" |
+
+Also checked by hand: the real binary on the real `.shakedown`. It listed the 5 checks, served a 225 KB bundle and a 1 MB run, gave 404 for a missing check and for `../../etc`, 403 for a foreign Host and 405 for POST, showed the security headers with no CORS, and stopped on SIGINT. Not checked: opening a browser (all runs used `--no-open`).
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The dashboard is opened as `http://[::1]:<port>/` or another name | 403 "only answers at …" | Use the printed address |
+| A check folder from a newer Shakedown | That check is listed with a "written by a newer Shakedown" problem | Upgrade |
+| Very large runs (long agent sessions) | `/api/runs/<id>` takes a moment and a few MB | Expected; the bundle stays small because runs are apart |
+| A machine with no browser opener | "Couldn't open a browser here" | Open the address by hand, or use `--no-open` |
+
+### Interview question
+
+**Q: Your CLI starts a local web server that shows private data. It only listens on 127.0.0.1. Is that enough?**
+
+**Model answer:** No. Loopback keeps other machines out, but the browser is a client on this machine that runs code from any website:
+- **DNS rebinding.** A page can get its own domain to resolve to 127.0.0.1. The browser then treats your server as the page's own origin, so CORS doesn't help. The request's Host header still names the attacker's domain, so answer only your own Host values.
+- **No CORS headers**, so other origins can't read answers the normal way.
+- **Read-only.** Accept only GET, so a forged form can't change anything.
+- **Headers for the rest.** `no-store` (no copies in caches), `X-Frame-Options: DENY` (no framing), `nosniff`, `Cross-Origin-Resource-Policy: same-origin`.
+- **What it doesn't stop:** other users' processes on the same machine. That needs a token, and is worth it when the data is sensitive. Here the files hold only placeholders for keys and are readable by their owner only, so it was offered as an option, not the default.
+- **Validate ids as ids**, not just as paths that happen to resolve. Taking the last part of a path is not a check.
+
+## Feature: the dashboard's shell, Overview and Tasks
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-4`
+**ADR:** [0051](decisions/0051-dashboard-shell.md)
+**New dependencies (dashboard only, bundled, not shipped as dependencies):** `react` and `react-dom` 19.3.1, `@tanstack/react-router` 1.170.46, `@tanstack/react-query` 5.108.4, `tailwindcss` and `@tailwindcss/vite` 4.3.5, `@vitejs/plugin-react` 6.3.1, `@types/react-dom` 19.3.0.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `dashboard/src/api.ts` | `fetchReports`, `fetchReport`, and `ApiError` carrying the API's hint |
+| `dashboard/src/router.tsx` | Routes `/`, `/checks/$checkId`, `/checks/$checkId/tasks`; the header, check picker and tabs; loading, errors, not found |
+| `dashboard/src/model/derive.ts` | `modelRows`, `taskRows`, `siteTrend`, `costLines`, `checkDurationMs`, `newestReadable` |
+| `dashboard/src/model/format.ts` | `percent`, `usd`, `duration`, `when`, `site`: a missing value is "—" |
+| `dashboard/src/pages/Overview.tsx` | Score, by task, by model, trend, cost and time |
+| `dashboard/src/pages/Tasks.tsx` | One card per task; `checkDetail` describes a check in a line |
+| `dashboard/src/components/` | `Panel`, `RateBar`, `Counts`, `Problems`, `Command`, `Trend` |
+| `dashboard/src/testing/` | A valid fixture bundle; `renderApp` and `renderPage` |
+| `cli/src/view/server.ts` | `loadDashboard`, the fallback route, the Content-Security-Policy |
+| Root `package.json` | `build` builds the dashboard after `tsc -b`; `test` and `shakedown` build first; `clean` removes it |
+| Tests | 28 in the dashboard (`derive`, `api`, `pages`), 5 more in `server.test.ts` |
+
+### Why it exists
+
+Phase 4's bar is that a stranger can run `check` and understand the dashboard without help. The Overview answers "how did my docs do?" and the Tasks page answers "what did the agents actually try?". The pages take the report bundle as props, so the hosted share pages in Phase 5 can render the same components from an uploaded file.
+
+### How it works
+
+**Opening the dashboard:**
+1. `shakedown view` reads the built files into memory once (`loadDashboard`).
+2. The browser asks for `/`. That isn't a file and has no extension, so it gets `index.html`, which loads `/assets/index-<hash>.js`.
+3. The router sees `/`. `Home` asks TanStack Query for `/api/reports`, then takes you to the newest readable check with `<Navigate replace>`.
+4. `/checks/<id>` renders `CheckLayout`. It fetches the bundle, shows the heading and tabs, and provides the bundle through a React context.
+5. The Overview route reads the bundle from that context and the list of checks from the cache. It passes both to `OverviewPage` as props.
+
+**The data layer stays thin.** Only `api.ts` knows about URLs, and only `router.tsx` knows about loading. A page is a function of its props. For Phase 5, `<OverviewPage bundle={uploaded} />` with no listing shows "Not available for a single shared check" instead of a trend.
+
+**Why only the same host in the trend.** Two checks of `open-meteo.com` can be compared, before and after a docs change. A Stripe check next to an Open-Meteo check is noise.
+
+**Why the CSP matters here.** Prompts, check patterns and (from 4.5) HTTP bodies and agent output are text an outside party influenced. React escapes text, so `<script>` in a prompt prints as text. The policy is for the day something slips through, such as a future `dangerouslySetInnerHTML` or a malicious `href`: no inline scripts run, and nothing can be sent anywhere but 127.0.0.1. It also blocks inline `style` attributes. That's why bar widths are SVG `width` attributes and not `style={{ width }}`.
+
+**What the five real checks look like.** All open with no console errors or CSP violations. None has a score, because they were analysed before the score existed, so each Overview says so and shows `shakedown analyze <checkId>`. The two Entur checks give a two-point trend of the pass rate, the only number those checks have.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect 916 tests passing and 16 skipped in 103 files.
+
+Free, against your saved checks:
+
+```bash
+node packages/cli/dist/bin.js view
+```
+
+Expect the browser to open on the newest check's Overview. Then:
+- Switch checks with the picker. The address changes.
+- Click a task name. The Tasks page opens scrolled to that task. (Its red border only showed from step 4.6 on: a route change doesn't set CSS `:target`, see ADR 0053.)
+- Reload on the Tasks page. It still loads.
+- Open the browser's console. There are no errors and no CSP violations.
+
+Guards broken on purpose (21 of 21 caught; 3 first written in forms that didn't compile, then redone):
+
+| Break | Caught by |
+|---|---|
+| `server.ts`: no fallback to `index.html` | "serves its files, and index.html for its own pages so a reload works" |
+| `server.ts`: a missing asset gets `index.html` | "never answers a missing file with the page, …" |
+| `server.ts`: no CSP | "forbids inline scripts and styles, …" |
+| `server.ts`: `'unsafe-inline'` styles | the same test |
+| `server.ts`: files keyed without the leading `/` | "reads the built files, …" and two more |
+| `server.ts`: `dashboardDir` ignored | "listens on 127.0.0.1 on a free port, …" |
+| `derive.ts`: error runs count against the pass rate | both `modelRows` tests |
+| `derive.ts`: the trend mixes sites | `siteTrend`, and the Overview test |
+| `derive.ts`: the trend shows later checks | the same two |
+| `derive.ts`: the trend newest first | `siteTrend` |
+| `derive.ts`: the judge's cost shown when it was off | `costLines`, and the Overview test |
+| `derive.ts`: `/` opens an unreadable check | "picks the newest readable one", "lists why when no saved check can be read" |
+| `Overview.tsx`: `analyze` suggested when it won't help | "says how to get a score when there isn't one, and why" |
+| `Overview.tsx`: the trend ignores the listing | the Overview test, "says when a check is the first of its site" |
+| `Overview.tsx`: problems hidden | "lists files that couldn't be read, …" |
+| `Overview.tsx`: a healthy score in red | "shows a weak score in the accent colour, …" |
+| `Overview.tsx`: task links without the anchor | "links each task to its card on the Tasks page" |
+| `Tasks.tsx`: no anchor on task cards | "gives each task an anchor, …" |
+| `Tasks.tsx`: an unreadable task disappears | "still lists a task whose files couldn't be read, …" |
+| `api.ts`: the hint dropped | "turns the API's JSON error into an ApiError with its hint" |
+| `api.ts`: the check id not escaped | "fetches the list and a bundle, with the check id escaped" |
+
+Also checked by hand, in the in-app browser on the real `.shakedown`:
+- `/` went to the newest check;
+- the picker switched checks;
+- a task link scrolled to its card;
+- reloading `/checks/<id>/tasks` worked;
+- a missing `/assets/*.js` got 404;
+- the console was empty.
+
+`pnpm dev` in the dashboard reached the API through Vite's proxy.
+
+Not checked: opening the browser with `openBrowser` (still `--no-open`), and anything with a mouse beyond the above. Playwright comes in 4.8.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A source checkout run without building | "Shakedown's dashboard isn't built in this copy" | `pnpm build` |
+| `shakedown view` stopped while the tab is open | "Couldn't load this: can't reach shakedown view", with the hint to start it again | Start it again |
+| A check deleted while open | 404 with the API's hint | Pick another check |
+| A future change uses inline styles | The style silently doesn't apply; the console shows a CSP violation | Use a class or an SVG attribute |
+| Old analyses | No score, and the command to add one | `shakedown analyze <checkId>` |
+
+### Interview question
+
+**Q: Your single-page app is served by a local server, and its pages need real URLs that survive a reload. How do you serve it, and what can go wrong?**
+
+**Model answer:**
+- **Answer unknown paths with `index.html`.** The browser asks the server for `/checks/abc/tasks`; only the client-side router knows that route.
+- **But not for everything.** A request for a missing `/assets/old-hash.js` (after a rebuild, say) that gets HTML back fails as "Unexpected token '<'", far from the cause. Answer paths with a file extension that aren't files with 404.
+- **Keep the API apart.** `/api/*` must never fall through to HTML, or a typo in an endpoint looks like a working page.
+- **Don't join request paths onto the disk.** With a handful of built files, read them once into a map keyed by URL path and only ever look up. `..` then has nothing to escape from.
+- **Add a CSP.** The pages render text from untrusted sources. `script-src 'self'` without `'unsafe-inline'` means injected markup can't run code, and `connect-src 'self'` means it couldn't send data out anyway.
+
+## Feature: the Run detail page
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-4`
+**ADR:** [0052](decisions/0052-run-detail-page.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `dashboard/src/pages/Run.tsx` | `RunPage({ bundle, run })`: header, why it failed, checks, judge, steps, requests, diff |
+| `dashboard/src/model/run.ts` | `timeline`, `usage`, `requests` (the judge's `H` numbering), `exchangeFailed`, `citationAnchor`, `classificationOf`, `runsOfTask`, `diffLines`, `offset`, `categoryLabel` |
+| `dashboard/src/model/format.ts` | `webHref`: a link only for `http(s)` addresses |
+| `dashboard/src/router.tsx` | `/checks/$checkId/runs/$runId`, loading the run with `runQuery` |
+| `dashboard/src/pages/Tasks.tsx` | Each task card lists its runs, linking to each |
+| `dashboard/src/api.ts` | `fetchRun(runId)` |
+| `dashboard/src/testing/` | `runDetail()` (one of every kind of step and request), `judgedRun()`, `CLASSIFICATION`; `renderApp` can preload a run |
+| Tests | 26 more in the dashboard (`run.test.ts`, the Run detail and Tasks tests, `fetchRun` escaping) |
+
+### Why it exists
+
+A finding is a claim: "the agent guessed the wrong host". The Run detail page is where you check it: the request to the wrong host is there, numbered as the judge and the classifier cite it, and their `S12` or `H3` is a link to it. Without this page the analysis is something you have to take on trust.
+
+### How it works
+
+**Opening a run:**
+1. On the Tasks page, a task card lists its runs. Clicking one goes to `/checks/<checkId>/runs/<runId>`.
+2. `CheckLayout` already has the bundle (tasks, analysis). The run route fetches `/api/runs/<runId>` with TanStack Query.
+3. `RunPage` gets both as props. It finds the run's explanation in `bundle.analysis.classifications` and the check descriptions in the task's manifest.
+
+**Numbering requests the judge's way.** `judge/evidence.ts` numbers requests `H1, H2…` after dropping the agent's calls to its model provider. `requests()` splits them the same way. If the two ever disagree, a rationale's `H3` points at the wrong request. There's no test across both packages (the dashboard can't import core), so the rule is written in both places and tested on the dashboard side.
+
+**Citations link only to what exists.** `citationAnchor("S4", run)` is undefined when step 4 is a `usage` line (not shown) or missing. A model can cite things that aren't there; a link to nothing would look like evidence.
+
+**Steps by index, not time.** Real trajectories have steps stamped a few milliseconds out of order (S3 at :36.543, S4 at :36.508). The index is the order the adapter saw them.
+
+**Model calls folded away.** On the real Entur run, 14 model calls and 9 product requests. The model calls are one closed line, with no bodies: each body is the agent's whole conversation so far, 50–110 KB.
+
+**One field from a model becomes a link.** The classifier's `docsPage` is any string in the schema. `webHref` makes it a link only for `http://` and `https://`, so a `javascript:` answer stays text. Task `docsPages` were already `z.httpUrl()`.
+
+**Headers are safe to show.** The proxy records each request before swapping a placeholder for the real key, so the recorded `Authorization` is `Bearer sk-or-shakedownPlaceholder…`. The run store also refuses to write a file containing a secret's value.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect all 54 dashboard tests to pass. Docker Desktop must be running for the sandbox tests. On 6 December it was stopped: 876 passed, and the 23 failures were all Docker tests with "cannot reach the Docker engine". The full run with Docker is still to do.
+
+Free, against your saved checks:
+
+```bash
+node packages/cli/dist/bin.js view
+```
+
+- Open a check's Tasks page. Under each task, its runs. Click a failed one.
+- If the check was analysed, "Why it failed" is at the top. Click the failure step: the page scrolls to it, highlighted, with a red edge.
+- Open a request under "Requests" to see its headers and bodies. Open the model provider line to see one row per call.
+- The browser console shows no errors.
+
+Guards broken on purpose (20 of 20 caught; 2 missed at first and the tests tightened, see below):
+
+| Break | Caught by |
+|---|---|
+| `timeline` keeps usage lines | "follows the steps by index…", "shows every kind of step" |
+| `timeline` not sorted | "follows the steps by index…" |
+| `usage`: cost 0 when none reported | "has no cost when no step reported one" |
+| `requests`: model calls numbered too | "numbers the requests… as the judge does", `citationAnchor` |
+| `requests`: model calls counted as product | the same two |
+| `exchangeFailed` ignores `blocked` | "calls a request failed when it was refused…" (**missed at first**: the blocked fixture had no response, so it failed anyway. Now a blocked request with a 200 must still count as failed) |
+| `citationAnchor` accepts usage steps | `citationAnchor` |
+| `citationAnchor` with no upper bound for `H` | `citationAnchor` |
+| `offset` can go negative | "times the run and each step from its start" |
+| `diffLines`: hunks read as context | "reads a diff line by line" |
+| Failure step not marked | "marks the failure step in the timeline" |
+| Citations in the explanation not linked | "says why it failed, linking…" (**missed at first**: step labels and the failure-step line already link to `#S5` and `#H1`, so checking for the `href` proved nothing. Now the test checks the links inside the explanation's sentence) |
+| `docsPage` linked whatever it is | "never links a cited docs page that isn't a web address" |
+| "Why it failed" shown for passed runs | the judge test, "handles a run that never finished" |
+| `shakedown analyze` hint dropped | "says how to explain a failure the check's analysis hasn't…" |
+| Check descriptions dropped | "shows each check's result with its evidence" |
+| A request missing from the log called a model request | "shows the diff, and says when nothing changed…" (this was a real bug, found by the first test run) |
+| Tasks: no run list | "lists each task's runs, linking to each one" |
+| Router: the run page not routed | "shows who ran what…", "links back to the task's card" |
+| `fetchRun` doesn't escape the id | "fetches the list, a bundle and a run, with ids escaped" |
+
+Also checked by hand, in the in-app browser on the real `.shakedown`:
+- a failed Entur run showed its classification;
+- clicking `S47` scrolled to the failure step, which was highlighted;
+- 35 steps, 9 product requests and 14 model calls were shown;
+- following a run link from the Tasks page worked;
+- a passed run showed 0 docs pages read (the model already knew the API);
+- the console stayed empty.
+
+The largest run's API answer is 1.4 MB and took 23 ms.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The judge's `H` numbering changes in `judge/evidence.ts` | A rationale's `H3` opens the wrong request | Change `requests()` with it; the comment in each file points at the other |
+| A run folder deleted while the page is open | "Couldn't load this" with the API's hint | Pick another run |
+| A huge run | The page is slow to open: every step and product request is rendered | Fold or page the steps, if it happens |
+| Uploading a run in Phase 5 | 1.4 MB a run, mostly model-call bodies | Leave those bodies out of uploads |
+
+### Interview question
+
+**Q: Your dashboard shows text an AI model wrote, including links. What do you do about it?**
+
+**Model answer:**
+- **Print text as text.** React escapes strings, so `<img onerror=…>` in a step shows as characters. Never `dangerouslySetInnerHTML` model output; test it with a hostile string.
+- **Check every URL a model gave you before it becomes an `href`.** Escaping doesn't help there: `javascript:alert(1)` is a perfectly escaped string. Allow `http:` and `https:` only, and show anything else as text.
+- **Link citations only when they resolve.** A model can cite `S99` in a run with 40 steps. A link that goes nowhere looks like evidence; plain text says "this wasn't found".
+- **Keep a Content-Security-Policy as the second line.** No inline scripts and no `javascript:` URLs run even if something slips through. Don't make it the only line.
+- **Know what's in the data before showing it.** Here, request headers looked risky until we checked: they're recorded before the proxy swaps placeholders for keys, so they only hold placeholders.
+
+## Feature: the Findings, Fixes and Experiments pages
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-4`
+**ADR:** [0053](decisions/0053-findings-fixes-experiments-pages.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `dashboard/src/pages/Findings.tsx` | Findings grouped by category, with "Not about the docs" last; runs linked at their failure step; each finding's fix |
+| `dashboard/src/pages/Fixes.tsx` | Each fix's change, why, citations, measurement; copy buttons |
+| `dashboard/src/pages/Experiments.tsx` | Both sides, lift, outcome, per task, runs; a warning for outdated experiments |
+| `dashboard/src/model/findings.ts` | `groupFindings`, `fixForFinding`, `experimentForFix`, `fixCitation`, `liftText`, `targetText`, `patchText`, `fence`, `issueMarkdown` |
+| `dashboard/src/components/` | `CopyButton`; `DiffView` (moved out of Run detail); `ExternalLink` (moved into `ui.tsx`) |
+| `dashboard/src/router.tsx` | Three routes and tabs; `useFragment` |
+| `schemas/src/report.ts`, `core/src/report/bundle.ts` | `outdatedExperiments` in the bundle, decided by `experimentFor` |
+| Tests | 22 more in the dashboard (`findings.test.ts`, the three pages), 1 in `bundle.test.ts` |
+
+### Why it exists
+
+These pages are where Shakedown's claims are made: this is why agents failed, this is the fix, and this is how much it helped. Each claim links to its evidence: a finding to the runs at the step where they went wrong, a fix to the steps it cites, an experiment to every run on both sides. The copy buttons take a fix out of Shakedown and into the docs team's tracker.
+
+### How it works
+
+**Following a finding to its fix to its measurement:**
+1. Findings: a card shows the finding, its runs (each linked `/runs/<runId>#S21`) and "Fix: Add an AGENTS.md…", linked to `/fixes#<fixId>`.
+2. Fixes: the card shows the `AGENTS.md`, the rationale (with `R1.S21` linked to step 21 of the finding's first run) and "Measured: improved, +40 pts (95% interval +4 to +69)", linked to `/experiments#<fixId>`.
+3. Experiments: 0 of 10 runs without the fix, 4 of 10 with it, and the 20 runs, each linked.
+
+**Why the server says which experiments are outdated.** A fix written again keeps its id. The CLI compares a SHA-256 of the fix's change with the hash the experiment recorded. The browser could compute SHA-256, but only asynchronously, and the canonical JSON would need a second copy that matches core's exactly. So `readReport` runs core's own `experimentFor` and lists the outdated ones. One rule, one place, and an uploaded bundle carries the answer.
+
+**The issue text never overstates.** `issueMarkdown` quotes the lift only when the experiment is current. It always adds that the lift was measured on the tasks the fix was written from. An unverifiable fix (an error message) says it can't be measured by re-running agents.
+
+**Fences that can't break.** The real Entur `AGENTS.md` has its own code blocks. Wrapped in ```` ``` ```` they would end the issue's code block early. `fence` uses one backtick more than the longest run in the text: the real issue came out with four.
+
+**The bug this step found: links to a step on another page.** Clicking "at S66" on Findings opened the run at the top. The router scrolls on navigation, but the run's data loads afterwards, so `#S66` didn't exist yet. A route change (history `pushState`) also doesn't update CSS `:target`, so the highlight never showed. That also affected 4.4's Overview-to-task links. `useFragment` waits for the page's data, then calls `location.replace('#S66')`: a real fragment navigation, which scrolls, sets `:target`, and adds no history entry.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect all 76 dashboard tests to pass. Docker Desktop must be running for the sandbox tests. On 6 December it was stopped again: 899 passed, and the 23 failures were the same Docker tests as in 4.5, all "cannot reach the Docker engine".
+
+Free, against your saved checks:
+
+```bash
+node packages/cli/dist/bin.js view
+```
+
+- Pick the Entur check with the small models (`…-64a5`). Open **Experiments**: "Improved: the lift holds", 0 / 10 → 4 / 10, +40 pts (95% interval +4 to +69).
+- Click the fix's title. **Fixes** opens at that fix, with its `AGENTS.md`.
+- Click **Copy as GitHub issue** and paste it somewhere. You'll see the summary as the first line, the finding, the file in a four-backtick fence, and the measured lift.
+- Open **Findings**. Click a run's "at S66". The run opens scrolled to step 66, highlighted. One Back returns to Findings.
+- On the esimadvice check, **Findings** shows only "Not about the docs": two task defects.
+
+Guards broken on purpose (19 of 19 caught; 1 missed at first and its test tightened; 1 pattern fixed after the formatter rewrapped the line):
+
+| Break | Caught by |
+|---|---|
+| Server never marks an experiment outdated | "marks experiments that aren't about the fix now in fixes.json…" |
+| Server treats a removed fix as current | the same |
+| `groupFindings` doesn't put "not the docs" last | "groups by category in the ranking's order…" |
+| `experimentForFix` ignores `outdatedExperiments` | "finds a finding's fix and a fix's experiment…", "doesn't claim a lift…" |
+| `fixCitation` off by one | "links a fixer citation…", the Fixes page test |
+| `fence` always three backticks | "fences text with more backticks than it contains" |
+| The issue quotes an outdated lift | "doesn't claim a lift the fix as written never had" |
+| The issue doesn't say an error-message fix can't be measured | the same |
+| Copy patch copies the wrong thing for an `AGENTS.md` | "copies the patch as the diff, the file or the message" |
+| Findings: a run linked without its failure step | "links each run at its failure step…" (**missed at first**: the evidence link `S5` gave the same address. Now the test checks the run's own link) |
+| Findings: a docs page label (`P1`) linked | the same test |
+| Findings: no `shakedown fix` command | "says how to write a fix that hasn't been…" |
+| Fixes: an outdated experiment shown as the measurement | "says when only an earlier version was measured…" |
+| Fixes: `R1.S5` not linked in the rationale | "shows the change, why…" |
+| Fixes: no issue button | the same |
+| Experiments: no outdated warning | "warns when it measured an earlier version of the fix" |
+| Experiments: "worse" not in red | "shows a fix that made things worse in the accent colour" |
+| Experiments: the optimistic caveat dropped | "shows both sides, the lift…" |
+| Router: Findings not routed | "is reached from the check's tabs" |
+
+`useFragment` and the copy button only run in a browser, so the HTML tests can't break them. Checked by hand instead, in the in-app browser on the real `.shakedown`:
+- before the fix, the link to S66 left the page at the top (`scrollY` 0);
+- after it, S66 was 16 px from the top and `:target`, and Back went straight to Findings;
+- the issue button said "Copied". I swapped the page's clipboard for a recorder first, so your own clipboard wasn't touched;
+- the console stayed empty on every page.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A check re-analysed after its fixes were written | A fix's `R2.S66` points at a different run | Write the fixes again (`shakedown fix --check <id>`) |
+| The copy fails (no secure context, permission denied) | The button says "Couldn't copy" | Copy from the page instead |
+| `experimentFor`'s rule changes | The server follows it; nothing to change in the dashboard | — |
+| A fix written before ADR 0045 | Sandbox remarks in the `AGENTS.md` | Write it again |
+
+### Interview question
+
+**Q: Your API and your UI both need to know whether a cached result still matches its input, and the check is a hash. Where does the check run?**
+
+**Model answer:**
+- **Where the rule already lives.** The CLI hashes the fix with Node's `crypto`. The server calls the same function and sends the answer as data: `outdatedExperiments`.
+- **Don't duplicate a rule that has to match byte for byte.** A second implementation of canonical JSON + SHA-256 in the browser would work until someone changed one copy. Then the UI would silently claim a lift for a fix that was never measured.
+- **Put the answer in the payload, not behind another endpoint.** The same bundle becomes a shared file in Phase 5. A static page can't ask a server, so the answer has to travel with the data.
+- **Show stale results, marked.** Hiding an outdated experiment loses information. Showing it as current is wrong. Showing it under a warning, with the command to measure again, is honest and actionable.
+
+## Feature: the Compare page and keyboard navigation
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-4`
+**ADR:** [0054](decisions/0054-compare-and-keyboard.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `dashboard/src/model/compare.ts` | `headline`, `modelPairs`, `taskMatches`, `sameTask`, `categoryPairs`, `differences`, `defaultPair` |
+| `dashboard/src/pages/Compare.tsx` | Two checks side by side: at a glance, by model, by task, failed runs by cause |
+| `dashboard/src/model/keys.ts` | `keyAction` (a key press → what it does), `TABS`, `SHORTCUTS`, `matchesFilter` |
+| `dashboard/src/model/filter.ts` | What each page's filter searches: `taskText`, `findingText`, `fixText` (and `stepText` in `run.ts`) |
+| `dashboard/src/components/Keyboard.tsx` | One `keydown` listener in the app's root, and the `?` overlay |
+| `dashboard/src/components/Filter.tsx` | The box `/` focuses, with "2 of 6 tasks" |
+| Pages | `data-nav` on each item, `data-nav-open` on its main link, a filter on Tasks, Findings, Fixes and a run's steps |
+| `dashboard/src/router.tsx` | `/compare` with its picker and default pair; a Compare link in the header; tabs from `TABS` |
+| Tests | 29 more in the dashboard: `compare.test.ts`, `keys.test.ts`, `filter.test.ts`, Compare and keyboard page tests |
+
+### Why it exists
+
+Shakedown's promise is "prove the fix". Experiments prove one fix on the tasks it was written from. Compare answers the wider question: is the whole check better than last time, after a docs change or with other models? The keyboard is for the reader who goes through forty findings: j, j, Enter, Back.
+
+### How it works
+
+**Compare is honest about what it compares.** Tasks are generated for each check, so two checks of one site can hold a task with the same id and a different prompt. `taskMatches` puts each task in one of four groups:
+- `same`: the same id, prompt and manifest;
+- `changed`: the same id, but something differs;
+- `only_a` and `only_b`: in one check only.
+
+Only `same` tasks get a change column. The manifests are compared as JSON with sorted keys (`canonical`), so key order can't split equal tasks. `differences` writes the caveats as sentences above the tables, for example "1 of 3 tasks are the same in both".
+
+**The default pair.** `/compare` alone redirects to `?a=…&b=…`. B is the newest readable check, and A is the one of the same site before it, falling back to the next newest. So the most likely question, "did my last change help?", needs no clicks, and the address can be shared.
+
+**The keyboard is a pure function plus one listener.** `keyAction` turns a key press into an action, or null. It ignores keys in fields, keys with modifiers, and Enter on a link or button, where the browser already does the right thing. All of that is tested without a browser. `Keyboard` acts on the answer: it moves focus over visible `[data-nav]` elements, clicks the selected item's `[data-nav-open]`, focuses `[data-filter]`, or navigates to a tab. Pages only add attributes, so they stay props only for the share page.
+
+**The bug the browser found.** At first, Enter clicked the item's `data-nav-open` link, or else its first link. On a task card the first link is the docs page the task was written from, which opens a new tab. The HTML tests passed, because nothing in them presses Enter. Now Enter follows only a marked link, and the Tasks, Experiments and Overview items mark theirs; the tests check each page's marked link.
+
+**A second thing the browser taught.** The view server reads `index.html` when it starts. After a rebuild, the old server kept serving the old bundle name, so the first Enter check ran old code. Restart `view` after `pnpm build`.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect all 105 dashboard tests to pass. Docker Desktop was stopped again: 928 passed, and the 23 failures were the same Docker tests as in 4.5, all "cannot reach the Docker engine".
+
+Free, against your saved checks:
+
+```bash
+node packages/cli/dist/bin.js view
+```
+
+- Click **Compare** in the header. It opens on your two Entur checks: Haiku 100% against nano and Mistral 0%, all six tasks the same in both (−100 pts each), and a note that the models differ.
+- Click **Swap**. The changes flip sign, and the drops show in red.
+- Open the small-models check's **Tasks**. Press `/`, type `quays`: "2 of 6 tasks". Press Esc to clear it.
+- Press `j`, then Enter: the first task's first run opens. Press `/` and type `graphql`: "9 of 35 steps". Back returns to Tasks.
+- Press `3` for Findings, then `?` for the shortcuts. Esc closes them.
+
+Guards broken on purpose (33 of 33 caught; 2 missed at first and their tests tightened; 1 pattern fixed after the formatter rewrapped the line):
+
+| Break | Caught by |
+|---|---|
+| A change computed as A minus B | "pairs the headline numbers, B minus A" |
+| `sameTask` ignores the prompt | "matches tasks by id and content…", "sees the same task whatever order…" |
+| `sameTask` ignores the manifest | "sees the same task whatever order…" |
+| Manifest keys not sorted | the same |
+| A task with unreadable files counted as the same | "counts a task whose files couldn't be read as changed…" |
+| `only_a` and `only_b` swapped | "matches tasks by id and content…" |
+| Causes counted by finding, not by run | "counts failed runs by cause in each check" |
+| No note when the models differ | "says what makes the comparison less than like for like" |
+| No note when the judge differs | the same |
+| The default pair ignores the site | "opens on the newest check and the one of the same site before it" |
+| The default pair picks an unreadable check | the same, and "explains what's missing…" |
+| A worse change not in red | "shows a change the wrong way in the accent colour" |
+| A model a check didn't run shown as "—" | "lines up the headline numbers, the models and the causes…" |
+| Changed tasks compared anyway | "compares a task only when both checks ran it word for word" (**missed at first**: a second check inside the table hid the break. The type guard now does the narrowing, and the test checks the changed task has no row) |
+| The compare route not registered | "is reached from the header…" |
+| Enter taken on a link | "leaves Enter on a link or button alone…" |
+| Keys taken in a field | "never takes a key typed into a field" |
+| Keys taken with Ctrl, Cmd or Alt | "never takes the browser's own shortcuts" |
+| `1` opens the second tab | "maps each shortcut" |
+| The filter needs any word, not every word | "needs every word, in any order and case" |
+| The task filter skips the prompt | "finds a task by its title, id, prompt…" |
+| The finding filter skips root causes | "finds a finding by…root cause" (**missed at first**: the test's words were also in the title) |
+| The fix filter skips the rationale | "finds a fix by its summary…" |
+| `stepText` drops the shell command | "finds a step by what it said, ran or called" |
+| Task cards not navigable | "marks each page's items for j and k…" |
+| Enter on a finding opens its second run | the same |
+| No Enter target on a fix, task, experiment or Overview row (4 breaks) | the same |
+| Overview rows not navigable | the same |
+| No filter on a run's steps | "gives each list a filter box…" |
+| The filter box not marked for `/` | the same |
+
+The listener, focus and overlay only run in a browser, so I checked them by hand in the in-app browser on the real `.shakedown`:
+- `/compare` redirected to the Entur pair;
+- j/k moved between task cards;
+- `/` focused the filter, and typing in it wasn't taken as shortcuts;
+- Enter opened a run;
+- `?` showed the overlay and took focus, j did nothing while it was open, and Esc closed it;
+- `3` went to Findings;
+- the console stayed empty.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A page adds an item without `data-nav-open` | Enter does nothing on it | Mark its main link; the page test lists each page's |
+| Another component handles a key and doesn't `preventDefault` | The key does two things | Call `preventDefault`; `Keyboard` skips handled events |
+| Checks of one site fetched weeks apart | Compare shows a change the docs didn't cause | The notes say what Shakedown knows differs; page content over time isn't one of them |
+| `view` left running across a rebuild | Old behaviour after a rebuild | Restart `shakedown view` |
+
+### Interview question
+
+**Q: You're asked for a "compare two runs" view. Two runs of an LLM benchmark rarely have the same inputs. How do you keep the view from lying?**
+
+**Model answer:**
+- **Decide what "the same" means, and check it.** Here a task matches by id and content: prompt and manifest, compared as canonical JSON. Matching by id alone would show the effect of a reworded task as a docs improvement.
+- **Compare only like with like, but don't hide the rest.** Changed and one-sided tasks are listed with their numbers, under a heading that says they aren't compared. The reader sees everything and is told what's comparable.
+- **Say the caveats in words, next to the numbers.** Different models, repeats or judge, and how many tasks match. A chart doesn't carry "1 of 3 tasks are the same"; a sentence does.
+- **Colour by meaning, not by sign.** Red for a change the wrong way. Runs, cost and time have no "wrong way", so they stay grey.
+- **Make the common question free.** The default pair is "this check and the previous one of the same site", in a shareable address.
+
+## Feature: a Playwright smoke test for the dashboard
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-4`
+**ADR:** [0055](decisions/0055-dashboard-smoke-test.md)
+**New dependencies:** `@playwright/test` 1.65.2 (root, dev), with Chromium only. It brings `playwright` and `playwright-core` at the same version.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `dashboard/playwright.config.ts` | Writes a made-up output folder into a temp folder, starts the built `shakedown view` on port 4810 there, Chromium only |
+| `dashboard/e2e/output.ts` | `writeOutput`: the dashboard's test fixtures written as `check.json`, `analysis.json`, `fixes.json`, `experiments.json`, task folders and one run's files |
+| `dashboard/e2e/dashboard.spec.ts` | Six tests: the opening check and a deep link, a link to a step, the copy buttons, the keys on a page, `?` and the digits, Compare |
+| `package.json` | `pnpm test:e2e`: build, then Playwright |
+| `.github/workflows/ci.yml` | Installs Chromium and runs the smoke test after `pnpm test` |
+| `dashboard/tsconfig.json` | Type-checks `e2e/` and the config with the dashboard's build |
+
+### Why it exists
+
+The HTML tests say what a page shows. They can't press a key, follow a link to `#S5`, or click Copy. In 4.6 and 4.7 I checked those by hand in the in-app browser, and that's where both real bugs of those steps came from. A check done by hand is done once. This one runs on every push.
+
+### How it works
+
+**The real server, on files it reads for real.** The config writes the fixtures as the files `shakedown check` saves, then starts `node packages/cli/dist/bin.js view --no-open --port 4810` in that folder. Every request goes through Hono, the CSP header, the `index.html` fallback and core's readers. If a fixture stopped matching the schemas, the page would show a problem and a test would fail.
+
+**The config runs twice.** Playwright loads the config in the main process and again in each worker. Only the main process (no `TEST_WORKER_INDEX`) writes the folder, and the folder's path is fixed, so the server and the workers agree.
+
+**An auto fixture guards every test.** `pageErrors` runs around each test without being asked for. It collects page errors and console errors, and CSP violations are console errors. It also swaps `navigator.clipboard.writeText` for a recorder before the page's scripts run, and fails the test if any error was seen. Tests read the recorder to check what was copied.
+
+**Waiting is built into the assertions.** `await expect(locator).toBeFocused()` retries until it passes or times out. So the test doesn't sleep after a key press; it waits exactly as long as React takes.
+
+### How to test it manually
+
+```bash
+pnpm exec playwright install chromium
+```
+
+Once per machine. It downloads about 150 MB; on this machine it was already there.
+
+```bash
+pnpm test:e2e
+```
+
+Expect `6 passed` in about 3 seconds after the build.
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+The Vitest suite is unchanged: 928 passed, and the 23 failures are the same Docker tests as in 4.5, because Docker Desktop was stopped.
+
+Guards broken on purpose. Each break was built and the smoke test run against it: 14 of 14 caught. Two needed a better test or a better break first:
+
+| Break | Caught by |
+|---|---|
+| `useFragment` never moves to the step | "a link to a step on another page lands on it…" |
+| Copy writes nothing | "copies a fix as a patch and as a GitHub issue" |
+| `j`/`k` don't move focus | "moves through a page with the keys" |
+| `/` doesn't focus the filter | the same |
+| Esc doesn't give the keys back | the same (**missed at first**: I broke the clear, but Chrome clears a search box on Esc by itself. Now the test checks focus leaves the box, which is our code) |
+| Enter does nothing | the same |
+| Keys typed into the filter taken as shortcuts | the same (the query is "mjs berlin": its `j` must stay text) |
+| `?` never opens the shortcuts | "? shows the shortcuts, and the digits switch tabs" |
+| The overlay doesn't take focus | the same |
+| Keys still act while the overlay is open | the same |
+| The digits open the next tab | the same |
+| The CSP refuses our stylesheet | all six, through the console-error guard (**missed at first** as an inline `style`: React sets styles through the DOM, which CSP allows, so that was never a violation) |
+| No `index.html` for deep links | all six |
+| `/compare` doesn't go to the default pair | "Compare opens on the newest check…" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Chromium not installed | "Executable doesn't exist" | `pnpm exec playwright install chromium` |
+| Port 4810 in use | The web server doesn't start | Stop whatever holds it, or change `PORT` in the config |
+| Running Playwright without building | Old behaviour, or the server missing | `pnpm test:e2e` builds first; use it |
+| A test fails in CI | The GitHub reporter shows the step and the assertion | Run `pnpm test:e2e` locally; the trace is in `packages/dashboard/test-results/` |
+
+### Interview question
+
+**Q: You have fast unit tests for your UI components. Why add a browser test, and how do you stop it becoming slow and flaky?**
+
+**Model answer:**
+- **Test what only the browser can see.** Focus, keyboard handling, URL fragments, the clipboard, CSP, and the real server's routing. The pages' content is already covered by fast tests, so the browser test doesn't repeat it: six tests, about 3 seconds.
+- **Use real parts where it's cheap.** The real server on real files catches what a mocked API can't: a missing fallback, a CSP that blocks the app. Writing those files from the unit tests' fixtures keeps one source of test data.
+- **No sleeps.** Web-first assertions retry until true, so timing doesn't decide the result.
+- **Fail on errors you didn't assert.** An auto fixture fails any test whose page logged an error. That's how a CSP problem surfaces even in a test about Compare.
+- **Prove each test can fail.** Break the code it guards and watch it go red. Two of mine stayed green at first: one because the browser did the job itself, one because the break wasn't really a violation.
+
+## Feature: the stranger walkthrough, and what it fixed
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-4`
+**ADR:** [0056](decisions/0056-what-it-found-and-later-spend.md)
+**New dependencies:** none.
+
+### What we built
+
+Phase 4's goal is "a stranger can run `check` and understand the dashboard without help". So this step walked through the README and the dashboard as a stranger would, on the real Entur check. It then ran a code review of the whole branch and fixed what both turned up.
+
+| File | Purpose |
+|---|---|
+| `dashboard/src/model/summary.ts` | `foundSummary`: the top findings, fixes written and measured, the best lift, the next command. `laterCosts`: spend after `check`. `classifiedCounts` |
+| `dashboard/src/pages/Overview.tsx` | The "What it found" panel; later spend and "All spending" in the cost panel; the legend |
+| `dashboard/src/pages/Findings.tsx` | The intro counts classified runs only, and says how many weren't classified, why, and the command to try again |
+| `dashboard/src/components/ui.tsx` | `CountsLegend`; the `!` and `?` tooltips in plain words |
+| `dashboard/src/model/compare.ts` | A pass-rate change is between the rounded percentages shown |
+| `dashboard/src/model/findings.ts` | `inlineCode`: a request with a backtick in it stays one code span in the GitHub issue |
+| `dashboard/src/router.tsx` | `fragmentId`: a link like `#50%` no longer throws |
+| `cli/src/view/open-browser.ts` | `opener`: on Windows, cmd gets the line as written (`windowsVerbatimArguments`) |
+| `cli/src/view/server.ts` | The status comment says what the code does |
+| `dashboard/playwright.config.ts` | A fresh temp folder per run, removed at exit |
+| `README.md` | A "Try it" path, the roadmap, the commands, `--json`, the CI line |
+
+### Why it exists
+
+What the walkthrough found on the real check:
+- **The Overview didn't say what was wrong.** The findings, fixes and the +40 point lift were three tabs away.
+- **The cost said $0.90 for a check that cost $1.99.** `fix` and `verify` were run later, and they don't update `check.json`.
+- **"4 findings from 36 failed runs"** hid that 22 runs weren't classified at all.
+- **`!` and `?` had no legend.**
+- **The README** still said Phase 2 was in progress, and had no way to try the tool.
+
+The review found six smaller bugs. The worst was on Windows: Node quotes the `""` that `start` needs as its window title. `start` would then take the URL as the title and open a console window instead of the browser.
+
+### How it works
+
+**Later spend is derived, not stored.** `check.json`'s cost covers only what `check` spent. For each stage, `laterCosts` compares what the file holds against `check.json`'s own figure for that stage:
+- **Analysis:** a different cost means it was run again, so all of it is later.
+- **Fixes and experiments:** whatever the records add up to beyond `check.json`'s figure, never below zero.
+
+My first version compared timestamps with `check.endedAt`, and that was a bug. Reading `check-session/session.ts` showed `check` stamps `endedAt` when the agents finish, before its own analysis and fixes. Every check would have counted those twice. Comparing costs doesn't depend on when anything happened.
+
+**The next command follows the pipeline.** It suggests the first stage left: analyse, then classify the rest, then fix, then measure. It never asks to measure a fix that re-running agents can't test, such as an error message in the product.
+
+**Rounding before subtracting.** A check at 1/3 and one at 2/3 show 33% and 67%. The raw change is 33.3 points, which rounds to +33 next to two numbers that differ by 34. `ratePair` subtracts the rounded percentages.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+951 passed. The 23 failures are the same Docker tests as in 4.5 and 4.8, because Docker Desktop was stopped.
+
+```bash
+pnpm test:e2e
+```
+
+6 passed, and no `shakedown-e2e-*` folder is left in the temp folder afterwards.
+
+```bash
+pnpm shakedown view
+```
+
+Open the Entur check. "What it found" lists three findings, then "4 findings · 4 fixes written · 1 measured", then "Best measured fix: +40 pts (95% interval +4 to +69)". It also says "22 failed runs weren't classified" and gives the command. Cost and time shows Writing fixes $0.1668 and Testing fixes $0.9145 spent later, and All spending $1.99. Findings says "4 findings from 14 classified failed runs".
+
+Guards broken on purpose, 17 of 17 caught:
+
+| Break | Caught by |
+|---|---|
+| Later fixes not net of `check`'s own | "adds what analyze, fix and verify spent later…", "counts an analysis run again in full…" |
+| Later experiments not net of `check`'s own | the same, and "is nothing when the files hold only what check spent" |
+| An analysis run again never counted | "counts an analysis run again in full…" |
+| Skipped experiments' spend counted | "ignores experiments that weren't run" |
+| Skipped runs counted as classified | "counts the failed runs classified apart…", "says how many failed runs weren't classified…" |
+| An outdated experiment counted as measured | "doesn't count an experiment on an earlier version of the fix" |
+| Four findings on the Overview | "shows at most three findings" |
+| No `analyze --budget` hint for unclassified runs | "names the next command for the first stage left" |
+| A fix agents can't test asked to be measured | "doesn't ask to measure a fix re-running agents can't test" |
+| The Findings intro hides the unclassified | "says how many failed runs weren't classified…" |
+| Later spend not shown | "adds what analyze, fix and verify spent later…" |
+| No legend on the Overview / on Tasks | "explains the marks next to the pass rates" (2 breaks) |
+| Pass-rate change from raw shares | "gives a pass-rate change that matches the rounded percentages" |
+| Inline code always one backtick | "makes inline code that a backtick inside can't end" |
+| `fragmentId` throws on bad encoding | "takes a fragment that isn't valid encoding as written…" |
+| Windows line quoted by Node | "on Windows, sends cmd the line as written…" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A fix written again, cheaper than before | The later spend is a little low (never negative) | Accepted (ADR 0056); a spend log would make it exact |
+| `check` starts recording later stages differently | Later spend doubles or vanishes | The `laterCosts` tests pin the rule; change them with it |
+| A new classification status | It's counted as classified | `classifiedCounts` counts `skipped` only; review it when the schema changes |
+| Windows `start` behaves differently | The browser doesn't open; `view` still prints the address | Open the address by hand |
+
+### Interview question
+
+**Q: Your dashboard showed $0.90 for something that cost $1.99. How did that happen, and how did you fix it without a migration?**
+
+**Model answer:**
+- **The cause was ownership.** `check.json` is written by `check`, and records what `check` spent. Running `fix` and `verify` later writes their own files and leaves `check.json` alone. That's right for the files, but a page that reads one total misses the rest.
+- **Derive it from what's already on disk.** Each record in `fixes.json` and `experiments.json` carries its cost, and `check.json` records each stage's own figure. The difference is the later spend. Old checks get it too, with no migration.
+- **My first rule was wrong, and reading the writer showed it.** I compared timestamps with `check.endedAt`, but `check` stamps that before its own analysis and fixes run. A test with made-up timestamps would have passed. Reading `session.ts` is what caught it.
+- **Be honest about the limit.** A fix written again replaces its record, so its first cost is gone. The estimate can be too low, never too high or negative. The ADR says so, and a test pins the floor at zero.

@@ -14,6 +14,8 @@ import {
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
+import { JSON_OPTION, printJson } from "../json.js";
+import { withLiveView } from "../live/with-live-view.js";
 import { dollars, integer } from "./generate.js";
 import { displayPath, printRunEvent } from "./run.js";
 
@@ -48,6 +50,7 @@ export function registerVerify(program: Command, ctx: CliContext): void {
       String(DEFAULT_VERIFY_BUDGET_USD),
     )
     .option("-j, --concurrency <n>", `sandbox runs at the same time, 1 to ${MAX_CONCURRENCY}`, "2")
+    .option(...JSON_OPTION)
     .action(async (fixId: string | undefined, options: VerifyOptions) => {
       const { deps, io } = ctx;
       const color = io.color ?? false;
@@ -85,31 +88,37 @@ export function registerVerify(program: Command, ctx: CliContext): void {
       io.stderr(
         `Verifying ${displayPath(dir, process.cwd())} · ${models} · ${repeats} ${repeats === 1 ? "run" : "runs"} per task and arm · up to $${budgetUsd.toFixed(2)}\n`,
       );
-      const uninstall = deps.installSignalCleanup({
-        onSignal: () =>
-          io.stderr("\nStopping: removing sandbox containers. Finished runs are saved.\n"),
-      });
-      let result: Awaited<ReturnType<typeof deps.verifyCheck>>;
-      try {
-        result = await deps.verifyCheck({
-          outDir: loaded.paths.outDir,
-          checkDir: dir,
-          check,
-          analysis,
-          fixes,
-          loaded,
-          secrets,
-          budgetUsd,
-          repeats,
-          concurrency,
-          ...(fixId === undefined ? {} : { fixIds: [fixId] }),
-          onEvent: (event) => printVerifyEvent(event, ctx, color),
+      const result = await withLiveView(ctx, async (live) => {
+        const uninstall = deps.installSignalCleanup({
+          onSignal: () =>
+            live.io.stderr("\nStopping: removing sandbox containers. Finished runs are saved.\n"),
         });
-      } finally {
-        uninstall();
-      }
+        try {
+          return await deps.verifyCheck({
+            outDir: loaded.paths.outDir,
+            checkDir: dir,
+            check,
+            analysis,
+            fixes,
+            loaded,
+            secrets,
+            budgetUsd,
+            repeats,
+            concurrency,
+            ...(fixId === undefined ? {} : { fixIds: [fixId] }),
+            onEvent: (event) => printVerifyEvent(event, live, live.io.color ?? false),
+          });
+        } finally {
+          uninstall();
+        }
+      });
       io.stdout(formatExperiments(result.records, { path: result.path, color }));
       ctx.exitCode = ExitCode.Success;
+      printJson(ctx, "verify", {
+        path: result.path,
+        experiments: result.records,
+        costUsd: result.costUsd,
+      });
     });
 }
 

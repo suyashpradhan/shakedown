@@ -341,6 +341,45 @@ export interface OpenCodeRunSpec {
   maxSteps?: number;
   /** Stop the run once its model cost reaches this, in US dollars (ADR 0046). */
   maxUsd?: number;
+  /** Called as the agent works: after each tool call and each model call (ADR 0049). */
+  onProgress?: (progress: AgentProgress) => void;
+}
+
+/** How far a run has got, while it runs. */
+export interface AgentProgress {
+  /** Model calls finished so far. */
+  modelCalls: number;
+  /** Their cost so far, in US dollars. */
+  costUsd: number;
+  /** The last tool call, in a few words: `$ curl …`, `fetch https://…`, `edit app.py`. */
+  activity?: string;
+}
+
+const ACTIVITY_MAX = 200;
+
+/**
+ * A tool call in a few words, for the live view. Shell commands show their
+ * first line, web fetches their URL, file tools the file, workspace-relative.
+ * Only placeholders are ever in the sandbox, so no real key can appear here.
+ */
+export function describeToolCall(tool: string, input: Readonly<Record<string, unknown>>): string {
+  const text = (key: string) => (typeof input[key] === "string" ? (input[key] as string) : "");
+  let described: string;
+  if (tool === "bash" && text("command") !== "") {
+    described = `$ ${text("command").trim().split("\n")[0] ?? ""}`;
+  } else if (tool === "webfetch" && text("url") !== "") {
+    described = `fetch ${text("url")}`;
+  } else if (text("filePath") !== "") {
+    described = `${tool} ${workspacePath(text("filePath"))}`;
+  } else if (text("pattern") !== "") {
+    described = `${tool} ${text("pattern")}`;
+  } else if (text("description") !== "") {
+    described = `${tool}: ${text("description")}`;
+  } else {
+    described = tool;
+  }
+  described = described.replace(/\s+/g, " ").trim();
+  return described.length > ACTIVITY_MAX ? `${described.slice(0, ACTIVITY_MAX - 1)}…` : described;
 }
 
 export interface OpenCodeRunResult {
@@ -383,18 +422,26 @@ export interface RunLimitStop {
 /**
  * Reads OpenCode's events as they arrive and counts model calls and their
  * cost. `onStdout` takes raw chunks; `stop` is set, once, when a limit is
- * reached, and `onStop` is called then.
+ * reached, and `onStop` is called then. `onProgress`, when given, hears about
+ * each finished tool call and model call.
  */
 export function watchRunLimits(
   limits: { maxSteps?: number; maxUsd?: number },
   onStop: (stop: RunLimitStop) => void,
+  onProgress?: (progress: AgentProgress) => void,
 ): { onStdout: (chunk: string) => void; readonly stop: RunLimitStop | undefined } {
   let pending = "";
   let calls = 0;
   let costUsd = 0;
+  let activity: string | undefined;
   let stop: RunLimitStop | undefined;
+  const report = () =>
+    onProgress?.({ modelCalls: calls, costUsd, ...(activity === undefined ? {} : { activity }) });
   const line = (text: string) => {
-    if (stop !== undefined || !text.includes('"step_finish"')) return;
+    if (stop !== undefined) return;
+    const isCall = text.includes('"step_finish"');
+    const isTool = onProgress !== undefined && text.includes('"tool_use"');
+    if (!isCall && !isTool) return;
     let event: unknown;
     try {
       event = JSON.parse(text);
@@ -402,7 +449,20 @@ export function watchRunLimits(
       return;
     }
     if (typeof event !== "object" || event === null) return;
-    const { type, part } = event as { type?: unknown; part?: { cost?: unknown } };
+    const { type, part } = event as {
+      type?: unknown;
+      part?: { cost?: unknown; tool?: unknown; state?: { input?: unknown } };
+    };
+    if (type === "tool_use" && isTool) {
+      if (typeof part?.tool !== "string") return;
+      const input = part.state?.input;
+      activity = describeToolCall(
+        part.tool,
+        typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {},
+      );
+      report();
+      return;
+    }
     if (type !== "step_finish") return;
     calls += 1;
     if (typeof part?.cost === "number" && Number.isFinite(part.cost)) costUsd += part.cost;
@@ -417,6 +477,7 @@ export function watchRunLimits(
         reason: `Shakedown stopped the run at its step limit: ${calls} model calls, the task's maxSteps.`,
       };
     }
+    report();
     if (stop !== undefined) onStop(stop);
   };
   return {
@@ -457,6 +518,7 @@ export async function runOpenCode(
       ...(spec.maxUsd === undefined ? {} : { maxUsd: spec.maxUsd }),
     },
     () => abort.abort(),
+    spec.onProgress,
   );
   const result = await sandbox.exec(command, {
     timeoutMs: spec.timeoutMs,

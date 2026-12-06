@@ -3,16 +3,19 @@ import type { DoctorCheck } from "@shakedown-dev/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode, exitCodeFor } from "../exit-codes.js";
+import { JSON_OPTION, printJson } from "../json.js";
 
 export function registerDoctor(program: Command, ctx: CliContext): void {
   program
     .command("doctor")
     .description("check that this machine and project are ready: Node, Docker, config, keys")
     .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here)")
+    .option(...JSON_OPTION)
     .action(async (options: { config?: string }) => {
       const checks = await ctx.deps.runDoctor({ configPath: options.config });
       ctx.io.stdout(formatDoctorReport(checks, ctx.io.color ?? false));
       ctx.exitCode = doctorExitCode(checks);
+      printJson(ctx, "doctor", { checks });
     });
 }
 

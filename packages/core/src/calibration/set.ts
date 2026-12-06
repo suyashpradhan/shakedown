@@ -13,6 +13,7 @@ import {
 } from "@shakedown-dev/schemas";
 import { writeAtomic } from "../atomic-write.js";
 import { parseHttpRecords } from "../checks.js";
+import { readJsonFile } from "../json-file.js";
 import { dropNoisyFiles } from "../judge/evidence.js";
 import type { JudgeInput } from "../judge/judge.js";
 import { RUN_FILES, RunStore } from "../run-store.js";
@@ -68,7 +69,9 @@ export function judgeInputFor(dir: string, runId: string, task: Task): JudgeInpu
   const store = new RunStore(dir);
   const { verdict } = store.read(runId);
   if (verdict === undefined) {
-    throw new ShakedownError("RUN_UNREADABLE", `${store.runDir(runId)} has no verdict`);
+    throw new ShakedownError("RUN_UNREADABLE", `${store.runDir(runId)} has no verdict`, {
+      hint: "The run never finished. Take it out of the calibration set, or build the set again.",
+    });
   }
   const diffPath = join(store.runDir(runId), RUN_FILES.diff);
   return {
@@ -90,7 +93,9 @@ export function copyRunInto(fromRoot: string, runId: string, toDir: string, newI
   const from = new RunStore(fromRoot).runDir(runId);
   const to = new RunStore(toDir).runDir(newId);
   if (existsSync(to)) {
-    throw new ShakedownError("INVALID_ARGUMENT", `${to} already exists`);
+    throw new ShakedownError("INVALID_ARGUMENT", `${to} already exists`, {
+      hint: "Choose another id, or delete that folder first.",
+    });
   }
   mkdirSync(to, { recursive: true });
   for (const file of [RUN_FILES.meta, RUN_FILES.trajectory, RUN_FILES.verdict]) {
@@ -118,11 +123,7 @@ export function copyRunInto(fromRoot: string, runId: string, toDir: string, newI
 }
 
 function readJson(path: string): unknown {
-  try {
-    return JSON.parse(readFileSync(path, "utf8"));
-  } catch (error) {
-    throw new ShakedownError("RUN_UNREADABLE", `${path} is not valid JSON`, { cause: error });
-  }
+  return readJsonFile(path);
 }
 
 function json(value: unknown): string {

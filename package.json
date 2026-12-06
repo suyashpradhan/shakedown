@@ -9,10 +9,11 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "build": "tsc -b",
-    "clean": "tsc -b --clean",
-    "test": "tsc -b && vitest run",
-    "shakedown": "tsc -b && node packages/cli/dist/bin.js",
+    "build": "tsc -b && pnpm -s --filter @shakedown-dev/dashboard build",
+    "clean": "tsc -b --clean && node -e \"require('node:fs').rmSync('packages/cli/dist/dashboard', { recursive: true, force: true })\"",
+    "test": "pnpm -s build && vitest run",
+    "test:e2e": "pnpm -s build && playwright test -c packages/dashboard/playwright.config.ts",
+    "shakedown": "pnpm -s build && node packages/cli/dist/bin.js",
     "test:watch": "vitest",
     "check": "biome check .",
     "check:fix": "biome check --write .",
@@ -24,6 +25,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
     "@changesets/cli": "3.0.3",
+    "@playwright/test": "1.65.2",
     "@types/node": "22.20.7",
     "typescript": "7.0.2",
     "vite": "8.3.8",

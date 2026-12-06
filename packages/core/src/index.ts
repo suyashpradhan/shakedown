@@ -3,6 +3,7 @@
 
 // The CLI installs this around `runAll`, so Ctrl+C removes a run's containers.
 export {
+  type AgentProgress,
   dockerVersion,
   installSignalCleanup,
   type SignalCleanupOptions,
@@ -265,6 +266,7 @@ export {
   runAll,
   type ServedPage,
 } from "./orchestrator.js";
+export { listReports, readReport, readRunDetail } from "./report/bundle.js";
 export {
   newRunId,
   RUN_FILES,

@@ -15,6 +15,9 @@ import {
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
+import { painter, VERDICT_MARKS } from "../format.js";
+import { JSON_OPTION, printJson } from "../json.js";
+import { withLiveView } from "../live/with-live-view.js";
 
 interface RunOptions {
   config?: string;
@@ -35,6 +38,7 @@ export function registerRun(program: Command, ctx: CliContext): void {
     .option("-j, --concurrency <n>", `runs at the same time, 1 to ${MAX_CONCURRENCY}`, "2")
     .option("--min-pass-rate <rate>", "exit 1 if fewer runs than this pass, 0 to 1", "1")
     .option("--no-judge", "don't judge passing runs, even if the config turns the judge on")
+    .option(...JSON_OPTION)
     .action(async (options: RunOptions) => {
       const { deps, io } = ctx;
       const color = io.color ?? false;
@@ -62,25 +66,46 @@ export function registerRun(program: Command, ctx: CliContext): void {
           ? undefined
           : makeJudge(loaded.config.judge, secrets, loaded.paths.outDir);
 
-      const uninstall = deps.installSignalCleanup({
-        onSignal: () =>
-          io.stderr("\nStopping: removing this run's containers. Finished runs are saved.\n"),
-      });
-      let result: RunAllResult;
-      try {
-        result = await deps.runAll({
-          loaded,
-          tasks,
-          secrets,
-          concurrency,
-          ...(judge === undefined ? {} : { judge }),
-          onEvent: (event) => printRunEvent(event, ctx, color),
+      const result: RunAllResult = await withLiveView(ctx, async (live) => {
+        const uninstall = deps.installSignalCleanup({
+          onSignal: () =>
+            live.io.stderr(
+              "\nStopping: removing this run's containers. Finished runs are saved.\n",
+            ),
         });
-      } finally {
-        uninstall();
-      }
+        try {
+          return await deps.runAll({
+            loaded,
+            tasks,
+            secrets,
+            concurrency,
+            ...(judge === undefined ? {} : { judge }),
+            onEvent: (event) => printRunEvent(event, live, live.io.color ?? false),
+          });
+        } finally {
+          uninstall();
+        }
+      });
       io.stdout(formatSummary(result, displayPath(loaded.paths.outDir, process.cwd()), color));
       ctx.exitCode = runExitCode(result, minPassRate);
+      printJson(ctx, "run", {
+        runs: result.runs.map((r) => ({
+          runId: r.runId,
+          path: join(loaded.paths.outDir, "runs", r.runId),
+          taskId: r.run.task.manifest.id,
+          agent: r.run.agent,
+          model: r.run.model,
+          repeatIndex: r.run.repeatIndex,
+          exitReason: r.exitReason,
+          verdict: r.verdict,
+          costUsd: r.costUsd,
+          judgeCostUsd: r.judgeCostUsd,
+          durationMs: r.durationMs,
+        })),
+        skipped: result.skipped,
+        ...(result.stopReason === undefined ? {} : { stopReason: result.stopReason }),
+        costUsd: { agents: result.totalCostUsd, judge: result.totalJudgeCostUsd },
+      });
     });
 }
 
@@ -105,22 +130,29 @@ export function makeJudge(
   return createJudge({ llm, model: config.model });
 }
 
-const MARKS: Record<VerdictStatus, { mark: string; style: Parameters<typeof styleText>[0] }> = {
-  pass: { mark: "✓", style: "green" },
-  fail: { mark: "✗", style: "red" },
-  incomplete: { mark: "!", style: "yellow" },
-  error: { mark: "?", style: "magenta" },
-};
-
 function label(run: FinishedRun["run"]): string {
   return `${run.task.manifest.id} · ${run.model.provider}/${run.model.id} · repeat ${run.repeatIndex + 1}`;
 }
 
-/** Progress on stderr; each finished run on stdout, with its first reason when it didn't pass. */
+/**
+ * Progress on stderr; each finished run on stdout, with its first reason when
+ * it didn't pass. With the live view on, the board shows progress and passes,
+ * so only runs that didn't pass get a line (with their reason), unless stdout
+ * is a pipe, which still gets every run.
+ */
 export function printRunEvent(event: RunEvent, ctx: CliContext, color: boolean): void {
-  const paint = (style: Parameters<typeof styleText>[0], text: string) =>
-    color ? styleText(style, text, { validateStream: false }) : text;
-  if (event.type === "started") {
+  const paint = painter(color);
+  if (ctx.live !== undefined) {
+    ctx.live.update(event);
+    if (event.type === "planned" || event.type === "progress") return;
+    if (event.type === "started" || event.type === "judging") return;
+    if (event.type === "finished" && event.verdict.status === "pass" && ctx.live.stdoutIsTerminal) {
+      return;
+    }
+  }
+  if (event.type === "planned" || event.type === "progress") {
+    return;
+  } else if (event.type === "started") {
     ctx.io.stderr(paint("dim", `▶ [${event.position}/${event.total}] ${label(event.run)}\n`));
   } else if (event.type === "judging") {
     ctx.io.stderr(paint("dim", `  judging ${event.runId}\n`));
@@ -139,9 +171,8 @@ export function formatRunLine(
   total: number,
   color: boolean,
 ): string {
-  const paint = (style: Parameters<typeof styleText>[0], text: string) =>
-    color ? styleText(style, text, { validateStream: false }) : text;
-  const { mark, style } = MARKS[run.verdict.status];
+  const paint = painter(color);
+  const { mark, style } = VERDICT_MARKS[run.verdict.status];
   const facts = `${(run.durationMs / 1000).toFixed(1)}s · $${run.costUsd.toFixed(4)} · ${run.runId}`;
   const lines = [
     `${paint(style, `${mark} ${run.verdict.status}`)} [${position}/${total}] ${label(run.run)} ${paint("dim", `(${facts})`)}`,

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   CUT_SHORT,
   DEFAULT_MAX_OUTPUT_TOKENS,
+  describeToolCall,
   OPENCODE_AGENT,
   OPENCODE_SESSION_TITLE,
   openCodeInvocation,
@@ -377,6 +378,65 @@ describe("watchRunLimits", () => {
     const limited = watchRunLimits({ maxSteps: 1 }, () => {});
     limited.onStdout(`${JSON.stringify({ type: "text", part: { text: "step_finish" } })}\n`);
     expect(limited.stop).toBeUndefined();
+  });
+});
+
+describe("watchRunLimits progress", () => {
+  const toolUse = (tool: string, input: Record<string, unknown>) =>
+    JSON.stringify({
+      type: "tool_use",
+      timestamp: 1,
+      sessionID: "s",
+      part: { tool, callID: "c", state: { status: "completed", input } },
+    });
+
+  it("reports each tool call and model call, with the cost so far and the last thing done", () => {
+    const seen: unknown[] = [];
+    const watch = watchRunLimits(
+      {},
+      () => {},
+      (p) => seen.push(p),
+    );
+    watch.onStdout(
+      `${[
+        toolUse("webfetch", { url: "https://docs.example.com/api", format: "markdown" }),
+        callFinished(0.01),
+        toolUse("bash", { command: "curl -s https://api.example.com/v1\necho done" }),
+        JSON.stringify({ type: "text", part: { text: "tool_use" } }),
+      ].join("\n")}\n`,
+    );
+    expect(seen).toEqual([
+      { modelCalls: 0, costUsd: 0, activity: "fetch https://docs.example.com/api" },
+      { modelCalls: 1, costUsd: 0.01, activity: "fetch https://docs.example.com/api" },
+      { modelCalls: 1, costUsd: 0.01, activity: "$ curl -s https://api.example.com/v1" },
+    ]);
+  });
+
+  it("stops reporting once a limit stopped the run", () => {
+    const seen: unknown[] = [];
+    const watch = watchRunLimits(
+      { maxSteps: 1 },
+      () => {},
+      (p) => seen.push(p),
+    );
+    watch.onStdout(`${callFinished(0.01)}\n${toolUse("read", { filePath: "/workspace/a.py" })}\n`);
+    expect(seen).toHaveLength(1);
+  });
+});
+
+describe("describeToolCall", () => {
+  it("says what each tool did in a few words", () => {
+    expect(describeToolCall("bash", { command: "  ls -la\npwd" })).toBe("$ ls -la");
+    expect(describeToolCall("edit", { filePath: "/workspace/src/app.py" })).toBe("edit src/app.py");
+    expect(describeToolCall("write", { filePath: "/tmp/x" })).toBe("write /tmp/x");
+    expect(describeToolCall("grep", { pattern: "api_key", path: "." })).toBe("grep api_key");
+    expect(describeToolCall("task", { description: "find the endpoint" })).toBe(
+      "task: find the endpoint",
+    );
+    expect(describeToolCall("todowrite", {})).toBe("todowrite");
+    const long = describeToolCall("bash", { command: `echo ${"x".repeat(500)}` });
+    expect(long).toHaveLength(200);
+    expect(long.endsWith("…")).toBe(true);
   });
 });
 

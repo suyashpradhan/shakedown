@@ -263,7 +263,9 @@ function jsonl(values: readonly unknown[]): string {
 function checkRunId(runId: string): string {
   const parsed = PathSafeIdSchema.safeParse(runId);
   if (!parsed.success) {
-    throw new ShakedownError("INVALID_ARGUMENT", `${JSON.stringify(runId)} is not a run id`);
+    throw new ShakedownError("INVALID_ARGUMENT", `${JSON.stringify(runId)} is not a run id`, {
+      hint: "Run ids are the folder names under .shakedown/runs/.",
+    });
   }
   return parsed.data;
 }

@@ -4,7 +4,7 @@
 
 Shakedown sends real coding agents through your docs and APIs, finds out why they fail, proposes a fix, and proves the fix works by running the agents again and measuring the difference.
 
-> **Status: early development.** Nothing to install yet. The first public release (v0.1.0) is planned for 20 December 2026. This README describes the goal and tracks what exists today.
+> **Status: early development.** Not on npm yet: you can run it from this repository (see [Try it](#try-it)). The first public release (v0.1.0) is planned for 20 December 2026.
 
 ## The problem
 
@@ -12,7 +12,7 @@ Developers increasingly build with coding agents such as Claude Code, Cursor, Co
 
 Tools that tell you *that* agents fail exist. Shakedown aims to tell you **why**, **what to change**, and **whether the change actually helped**.
 
-## How it will work
+## How it works
 
 1. **Generate tasks** from your docs: realistic requests like "send an email with an attachment using the Node SDK", each with deterministic checks.
 2. **Run real agents** on each task several times, in a throwaway Docker sandbox. Every network request goes through a recording proxy, so we see what the agent *did*, not what it *claimed*. The sandbox only ever holds placeholder keys; the proxy swaps in real ones for allowed hosts, over HTTPS only.
@@ -27,15 +27,48 @@ Agents are non-deterministic, so Shakedown always reports rates over repeated ru
 
 A *shakedown run* is a new ship's first test voyage, taken to find every problem before it enters real service. Shakedown does that for your docs and APIs: it sends real agents through them before your users' agents do.
 
+## Try it
+
+You need Node.js 22.18 or newer, pnpm, Docker running, and an [OpenRouter](https://openrouter.ai/keys) key: the agents, the task writer and the classifier all call models through it.
+
+```bash
+git clone https://github.com/suyashpradhan/shakedown.git
+cd shakedown
+pnpm install
+cp .env.example .env
+```
+
+Put your key in `.env` as `OPENROUTER_API_KEY`. `.env` is ignored by git, and the key never enters the sandbox: the agent sees a placeholder, and the recording proxy swaps in the real value only on requests to OpenRouter.
+
+```bash
+pnpm shakedown doctor
+```
+
+It checks Node and Docker, with a fix for each problem. Then test a docs site:
+
+```bash
+pnpm shakedown check https://open-meteo.com/en/docs --budget 2
+```
+
+It writes tasks from the docs, runs agents on each a few times in the sandbox, explains why runs failed, proposes fixes, and measures each fix by running the agents again. `--budget` is the most it may spend in dollars, across all of that. The first run builds two Docker images, which takes a few minutes. The terminal shows each run as it goes and ends with a summary.
+
+```bash
+pnpm shakedown view
+```
+
+It prints a local address (`http://127.0.0.1:<port>/`) and opens it in your browser: the score, what it found, each run step by step, the fixes as patches, and the measured lift. Everything is read from `.shakedown/` in the folder you ran `check` in; nothing is uploaded.
+
+To rerun a stage on its own, with another model or a bigger budget: `shakedown analyze`, `shakedown fix` and `shakedown verify`. Every command takes `--json` for scripts. All of it is in [docs/cli.md](docs/cli.md).
+
 ## Roadmap
 
 | Phase | Outcome | State |
 |---|---|---|
 | 0. Scaffold | Monorepo, build, lint, tests, CI, `shakedown --help` | Done |
 | 1. Run engine | One task × OpenCode × N repeats in a sandbox with a recording proxy; trajectories, checks, verdicts | Done |
-| 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | In progress: LLM gateway, docs reader, `shakedown generate` and `review`, judge, calibration, `shakedown check` |
-| 3. Findings, fixes, verify | Root causes, patches, measured lift, Shakedown Score | |
-| 4. CLI + dashboard | Live terminal view, `--json`, local web dashboard | |
+| 2. Generate + judge | Docs URL in, tasks out; calibrated judge; `shakedown check <url>` | Done |
+| 3. Findings, fixes, verify | Root causes, patches, measured lift, Shakedown Score | Done |
+| 4. CLI + dashboard | Live terminal view, `--json`, local web dashboard | Done |
 | 5. Share | Redacted, shareable report links | |
 | 6. Release | v0.1.0 on npm | |
 
@@ -59,6 +92,7 @@ pnpm install
 | `pnpm build` | Compile all packages (`tsc -b`, incremental) |
 | `pnpm test` | Build, then run all tests (Vitest) |
 | `pnpm test --project core` | Tests for one package |
+| `pnpm test:e2e` | Build, then drive the dashboard in Chromium against the real `shakedown view` (Playwright). Once per machine: `pnpm exec playwright install chromium` ([ADR 0055](docs/decisions/0055-dashboard-smoke-test.md)) |
 | `pnpm check` | Lint, format check and import order (Biome), read-only |
 | `pnpm check:fix` | Apply safe fixes |
 | `pnpm shakedown --help` | Build and run the CLI from source |
@@ -66,11 +100,15 @@ pnpm install
 | `pnpm shakedown run` | Run the tasks in `tasks/` and save results to `.shakedown/runs/` ([task format](docs/tasks.md)) |
 | `pnpm shakedown generate <url>` | Write tasks from a docs site into `tasks/`, keeping only those whose reference solution passes in the sandbox ([cli.md](docs/cli.md)) |
 | `pnpm shakedown review` | Read each generated task with the solution that proved it, and keep or delete it ([cli.md](docs/cli.md)) |
-| `pnpm shakedown check <url>` | Write tasks from a docs site, run agents on them, and report pass rates and docs pages read per task. Leaves `tasks/` alone ([cli.md](docs/cli.md)) |
+| `pnpm shakedown check <url>` | Write tasks from a docs site, run agents on them, explain the failures, propose fixes and measure them. Leaves `tasks/` alone ([cli.md](docs/cli.md)) |
+| `pnpm shakedown analyze` / `fix` / `verify` | Run one stage again on a saved check: explain the failures, write fixes, measure them ([cli.md](docs/cli.md)) |
+| `pnpm shakedown view` | Serve the dashboard for the checks in `.shakedown/` on `127.0.0.1` ([cli.md](docs/cli.md#shakedown-view)) |
 | `pnpm shakedown label` / `calibrate` | Label the judge's calibration set by hand, then measure the judge against the labels ([calibration.md](docs/calibration.md)) |
 | `pnpm changeset` | Describe a user-visible change for the next release |
 
-CI runs install, Biome, build and tests on every pull request, with Node 22.18 and 24.
+Every `shakedown` command except `review`, `label` and `view` takes `--json`: one JSON document on stdout ([cli.md](docs/cli.md#json-output)).
+
+CI runs install, Biome, build, tests and the dashboard's smoke test in Chromium on every pull request, with Node 22.18 and 24.
 
 Eight tests are off by default, because they reach real services. Turn them on with `SHAKEDOWN_LIVE_TESTS=1`:
 
@@ -125,7 +163,7 @@ packages/
   runner/     Docker sandbox, recording proxy, agent adapters      @shakedown-dev/runner
   core/       The programmatic API; everything else                @shakedown-dev/core
   cli/        The `shakedown` command                              @shakedown-dev/cli
-  dashboard/  Local web UI (Phase 4), bundled into the CLI         private
+  dashboard/  Local web UI, bundled into the CLI                   private
 examples/     Runnable projects: Open-Meteo and Stripe tasks, with reference solutions
 docs/
   architecture.md   How it fits together

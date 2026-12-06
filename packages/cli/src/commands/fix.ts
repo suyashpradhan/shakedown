@@ -13,6 +13,7 @@ import {
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
+import { JSON_OPTION, printJson } from "../json.js";
 import { dollars } from "./generate.js";
 import { displayPath } from "./run.js";
 
@@ -42,6 +43,7 @@ export function registerFix(program: Command, ctx: CliContext): void {
     .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
     .option("--model <id>", "OpenRouter model that writes fixes", DEFAULT_FIXER_MODEL)
     .option("--budget <usd>", "spend limit for writing fixes", String(DEFAULT_FIX_BUDGET_USD))
+    .option(...JSON_OPTION)
     .action(async (findingId: string | undefined, options: FixOptions) => {
       const { deps, io } = ctx;
       const color = io.color ?? false;
@@ -85,6 +87,7 @@ export function registerFix(program: Command, ctx: CliContext): void {
       });
       io.stdout(formatFixes(records, { path, color }));
       ctx.exitCode = ExitCode.Success;
+      printJson(ctx, "fix", { path, fixes: records });
     });
 }
 
