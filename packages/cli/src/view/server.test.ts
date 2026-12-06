@@ -1,12 +1,19 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type LoadedConfig, ShakedownConfigSchema } from "@shakedown-dev/core";
+import {
+  buildShareBundle,
+  type CheckSession,
+  type LoadedConfig,
+  SCHEMA_VERSION,
+  ShakedownConfigSchema,
+  writeShareBundle,
+} from "@shakedown-dev/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type CliDeps, defaultDeps } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
 import { run } from "../program.js";
-import { createViewApp, loadDashboard, startViewServer } from "./server.js";
+import { createViewApp, loadDashboard, SHARE_PATH, startViewServer } from "./server.js";
 
 const HOST = "127.0.0.1:4000";
 const CHECK = "20261205-110000-esim-test-bb22";
@@ -18,7 +25,7 @@ beforeEach(() => {
 afterEach(() => rmSync(out, { recursive: true, force: true }));
 
 function app() {
-  return createViewApp(out, () => [HOST, "localhost:4000"]);
+  return createViewApp({ outDir: out }, () => [HOST, "localhost:4000"]);
 }
 
 function get(path: string, headers: Record<string, string> = { host: HOST }) {
@@ -99,7 +106,7 @@ describe("the dashboard's files", () => {
 
   function withDashboard(path: string) {
     const files = loadDashboard(built());
-    return createViewApp(out, () => [HOST], files).request(`http://${HOST}${path}`, {
+    return createViewApp({ outDir: out }, () => [HOST], files).request(`http://${HOST}${path}`, {
       headers: { host: HOST },
     });
   }
@@ -147,6 +154,61 @@ describe("the dashboard's files", () => {
     expect(home.status).toBe(200);
     expect(await home.text()).toContain("Run <code>pnpm build</code>");
     expect((await get("/checks/x")).status).toBe(404);
+  });
+});
+
+describe("a share bundle", () => {
+  const BUNDLE = '{"kind":"shakedown-share"}';
+  const META = `<meta name="shakedown-share" content="${SHARE_PATH}" />`;
+
+  /** A built dashboard whose index.html has a head, as Vite's does. */
+  function built(
+    html = '<!doctype html><html><head><script src="/assets/a.js"></script></head><body></body></html>',
+  ) {
+    const dir = join(out, "dashboard");
+    mkdirSync(join(dir, "assets"), { recursive: true });
+    writeFileSync(join(dir, "index.html"), html);
+    writeFileSync(join(dir, "assets", "a.js"), "console.log(1)");
+    return loadDashboard(dir);
+  }
+
+  function shareGet(path: string, files = built()) {
+    return createViewApp({ share: BUNDLE }, () => [HOST], files).request(`http://${HOST}${path}`, {
+      headers: { host: HOST },
+    });
+  }
+
+  it("serves the bundle as JSON at /bundle.json", async () => {
+    const res = await shareGet("/bundle.json");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/json");
+    expect(await res.text()).toBe(BUNDLE);
+  });
+
+  it("names the bundle in index.html, on every page, so the dashboard shows it as a share page", async () => {
+    for (const page of ["/", "/index.html", "/checks/x/tasks"]) {
+      const html = await (await shareGet(page)).text();
+      expect(html, page).toContain(`${META}\n  </head>`);
+      expect(html).toContain('<script src="/assets/a.js">');
+    }
+    // The local dashboard's page doesn't.
+    const local = createViewApp({ outDir: out }, () => [HOST], built());
+    const html = await (await local.request(`http://${HOST}/`, { headers: { host: HOST } })).text();
+    expect(html).not.toContain("shakedown-share");
+  });
+
+  it("has no API, so nothing else in .shakedown is served", async () => {
+    const res = await shareGet("/api/reports");
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({
+      error: { hint: "A shared report has no API: its data is /bundle.json." },
+    });
+  });
+
+  it("refuses to start with a dashboard whose index.html has no head to name the bundle in", () => {
+    expect(() => createViewApp({ share: BUNDLE }, () => [HOST], built("<p>no head</p>"))).toThrow(
+      expect.objectContaining({ code: "INTERNAL" }),
+    );
   });
 });
 
@@ -241,6 +303,92 @@ describe("shakedown view", () => {
     expect(headless.err()).toContain(
       "Couldn't open a browser here: open the address above yourself.",
     );
+  });
+
+  /** A share bundle written as `shakedown share --dry-run` would. */
+  function writeShare(): string {
+    const dir = join(out, "checks", CHECK);
+    mkdirSync(dir, { recursive: true });
+    const check: CheckSession = {
+      schemaVersion: SCHEMA_VERSION,
+      checkId: CHECK,
+      startUrl: "https://esim.test/developers",
+      startedAt: "2026-12-05T11:00:00.000Z",
+      endedAt: "2026-12-05T11:30:00.000Z",
+      generationId: "20261205-100000-esim-test-gg11",
+      tasksRequested: 1,
+      tasksAccepted: 0,
+      models: [{ provider: "openrouter", id: "anthropic/claude-haiku-5.5" }],
+      repeats: 1,
+      judge: false,
+      budgetUsd: 5,
+      costUsd: { generation: 0, agents: 0, judge: 0, total: 0 },
+      runs: [],
+      tasks: [],
+      passRate: null,
+      docsPagesRead: null,
+      passedWithoutDocs: 0,
+      skippedRuns: 0,
+    };
+    writeFileSync(join(dir, "check.json"), JSON.stringify(check));
+    return writeShareBundle(out, buildShareBundle({ outDir: out, checkId: CHECK, secrets: [] }))
+      .path;
+  }
+
+  it("--share shows one bundle as its share page would, reading no config", async () => {
+    const file = writeShare();
+    const served: unknown[] = [];
+    const h = harness({
+      loadConfigOrDefaults: async () => {
+        throw new Error("--share must not read a config");
+      },
+      waitForStop: async () => {
+        const url = /preview: (\S+)/.exec(h.out())?.[1] ?? "";
+        served.push(await (await fetch(`${url}bundle.json`)).json());
+        served.push((await fetch(`${url}api/reports`)).status);
+      },
+    });
+    expect(
+      await run(["node", "shakedown", "view", "--share", file, "--no-open"], h.io, h.deps),
+    ).toBe(ExitCode.Success);
+    expect(h.out()).toMatch(/^Shared report preview: http:\/\/127\.0\.0\.1:\d+\/\n$/);
+    expect(h.err()).toContain("as its share page would · nothing is uploaded · Ctrl+C to stop");
+    expect(served[0]).toMatchObject({ kind: "shakedown-share", report: { checkId: CHECK } });
+    expect(served[1]).toBe(404);
+  });
+
+  it("--share refuses a file that isn't there, or isn't a share bundle, and --config with it", async () => {
+    const missing = harness();
+    expect(
+      await run(
+        ["node", "shakedown", "view", "--share", join(out, "nope.json")],
+        missing.io,
+        missing.deps,
+      ),
+    ).toBe(ExitCode.UsageOrConfigError);
+    expect(missing.err()).toContain(`there's no file at ${join(out, "nope.json")}`);
+    expect(missing.err()).toContain("shakedown share --dry-run");
+
+    writeFileSync(join(out, "other.json"), '{"schemaVersion":1,"reports":[]}');
+    const other = harness();
+    expect(
+      await run(
+        ["node", "shakedown", "view", "--share", join(out, "other.json")],
+        other.io,
+        other.deps,
+      ),
+    ).toBe(ExitCode.UsageOrConfigError);
+    expect(other.err()).toContain("isn't a share bundle this version of Shakedown can read");
+
+    const both = harness();
+    expect(
+      await run(
+        ["node", "shakedown", "view", "--share", writeShare(), "-c", "x.ts"],
+        both.io,
+        both.deps,
+      ),
+    ).toBe(ExitCode.UsageOrConfigError);
+    expect(both.err()).toContain("leave out --config");
   });
 
   it("refuses a port that isn't one", async () => {

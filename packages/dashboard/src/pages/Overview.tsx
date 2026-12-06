@@ -1,7 +1,16 @@
 import type { ReportBundle, ReportListing } from "@shakedown-dev/schemas";
 import { Link } from "@tanstack/react-router";
 import { Trend } from "../components/Trend.js";
-import { Command, Counts, CountsLegend, Panel, Problems, RateBar, WEAK } from "../components/ui.js";
+import {
+  Command,
+  Counts,
+  CountsLegend,
+  LocalOnly,
+  Panel,
+  Problems,
+  RateBar,
+  WEAK,
+} from "../components/ui.js";
 import { checkDurationMs, costLines, modelRows, siteTrend, taskRows } from "../model/derive.js";
 import { liftText } from "../model/findings.js";
 import { duration, NONE, percent, site, usd, when } from "../model/format.js";
@@ -169,9 +178,11 @@ function Found({ bundle }: { bundle: ReportBundle }) {
   const s = foundSummary(bundle);
   const checkId = bundle.checkId;
   const next = s.next ? (
-    <p className="text-sm text-dim">
-      {s.next.why}, run <Command>{s.next.command}</Command>
-    </p>
+    <LocalOnly>
+      <p className="text-sm text-dim">
+        {s.next.why}, run <Command>{s.next.command}</Command>
+      </p>
+    </LocalOnly>
   ) : null;
   if (bundle.analysis === null) {
     return (
@@ -270,9 +281,11 @@ function Score({ bundle }: { bundle: ReportBundle }) {
         <p className="font-mono text-4xl text-faint">{NONE}</p>
         <p className="text-sm text-dim">{reason}</p>
         {score === null ? null : (
-          <p className="text-sm text-dim">
-            To score it, run <Command>{`shakedown analyze ${bundle.checkId}`}</Command>
-          </p>
+          <LocalOnly>
+            <p className="text-sm text-dim">
+              To score it, run <Command>{`shakedown analyze ${bundle.checkId}`}</Command>
+            </p>
+          </LocalOnly>
         )}
         <p className="font-mono text-sm">Pass rate {percent(passRate)}</p>
       </div>

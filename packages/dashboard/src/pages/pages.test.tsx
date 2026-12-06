@@ -12,8 +12,9 @@ import {
   listing,
   runDetail,
   SCORE,
+  shareBundle,
 } from "../testing/fixtures.js";
-import { renderApp, renderPage, text } from "../testing/render.js";
+import { renderApp, renderPage, renderShare, SHARE_BASE, text } from "../testing/render.js";
 import { ComparePage } from "./Compare.js";
 import { ExperimentsPage } from "./Experiments.js";
 import { FindingsPage } from "./Findings.js";
@@ -817,5 +818,69 @@ describe("Keyboard and filters", () => {
   it("keeps the shortcuts overlay closed until ? is pressed", async () => {
     const html = await renderApp(CHECK_URL, { reports: listing(), report: bundle() });
     expect(html).not.toContain('role="dialog"');
+  });
+});
+
+describe("share pages", () => {
+  const SHARED = `${SHARE_BASE}/checks/${CHECK_ID}`;
+
+  it("say they're a shared, redacted report, and leave out the check picker and Compare", async () => {
+    const html = await renderShare(SHARED, shareBundle());
+    const page = text(html);
+    expect(page).toContain("Shared report");
+    expect(page).toMatch(/Shared 2026-12-06 \d\d:\d\d with Shakedown 0\.5\.0\./);
+    expect(page).toContain("Keys, tokens, emails and local paths were redacted");
+    expect(page).toContain("54 / 100");
+    expect(page).toContain("Not available for a single shared check.");
+    expect(html).not.toContain("<select");
+    expect(page).not.toContain("Compare");
+  });
+
+  it("link within the share's folder", async () => {
+    const html = await renderShare(SHARED, shareBundle());
+    expect(html).toContain(`href="${SHARED}/tasks"`);
+    expect(html).toContain(`href="${SHARE_BASE}/"`);
+    const tasks = await renderShare(`${SHARED}/tasks`, shareBundle());
+    expect(tasks).toContain(`href="${SHARED}/runs/run-6"`);
+  });
+
+  it("show a run from the bundle", async () => {
+    const page = text(await renderShare(`${SHARED}/runs/run-6`, shareBundle()));
+    expect(page).toContain("Show today's air quality index ✗ Failed");
+    expect(page).toContain("2 requests to the model provider (openrouter.ai)");
+  });
+
+  it("never tell the reader to run a shakedown command, in any state a local page would", async () => {
+    const COMMAND = /shakedown (analyze|fix|verify|check|share|view)\b/;
+    const states = [
+      bundle(),
+      bundle({ analysis: null, fixes: null, experiments: null }),
+      bundle({ fixes: null, experiments: null }),
+      bundle({ experiments: null }),
+      bundle({ outdatedExperiments: [FIX_ID] }),
+      bundle({ analysis: analysis(undefined) }),
+    ];
+    const tabs = ["", "/tasks", "/findings", "/fixes", "/experiments", "/runs/run-6"];
+    let named = 0;
+    for (const report of states) {
+      for (const tab of tabs) {
+        // Each of these states does name a command locally...
+        const local = text(
+          await renderApp(`${CHECK_URL}${tab}`, { report, run: runDetail(), reports: listing() }),
+        );
+        if (COMMAND.test(local)) named++;
+        // ...and never on a share page.
+        const page = text(await renderShare(`${SHARED}${tab}`, shareBundle(report)));
+        expect(page, `${tab} ${JSON.stringify(report.analysis === null)}`).not.toMatch(COMMAND);
+        expect(page).toContain("Shared report");
+      }
+    }
+    expect(named).toBeGreaterThanOrEqual(10);
+  });
+
+  it("explain that Compare needs two checks", async () => {
+    const page = text(await renderShare(`${SHARE_BASE}/compare`, shareBundle()));
+    expect(page).toContain("Compare isn't available here");
+    expect(page).toContain("Go to the shared check");
   });
 });

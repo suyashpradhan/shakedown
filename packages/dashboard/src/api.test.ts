@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, fetchReport, fetchReports, fetchRun } from "./api.js";
+import { ApiError, fetchReport, fetchReports, fetchRun, fetchShare } from "./api.js";
+import { shareBundle } from "./testing/fixtures.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -59,6 +60,36 @@ describe("the data layer", () => {
     await expect(fetchReports()).rejects.toMatchObject({
       message: "can't reach shakedown view",
       hint: "Is it still running? Start it again with: shakedown view",
+    });
+  });
+});
+
+describe("fetchShare", () => {
+  it("fetches a share bundle from the address the page names", async () => {
+    const fetch = answer(200, shareBundle());
+    expect(await fetchShare("/s/abc123/bundle.json")).toMatchObject({ kind: "shakedown-share" });
+    expect(fetch.mock.calls.map((c) => (c as unknown[])[0])).toEqual(["/s/abc123/bundle.json"]);
+  });
+
+  it("refuses a file that isn't a share bundle it can show", async () => {
+    answer(200, { schemaVersion: 1, reports: [] });
+    await expect(fetchShare("/bundle.json")).rejects.toThrow(
+      "this isn't a Shakedown shared report this page can show",
+    );
+    answer(200, { ...shareBundle(), schemaVersion: 2 });
+    await expect(fetchShare("/bundle.json")).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it("doesn't mention shakedown view when the share can't be reached", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("Failed to fetch");
+      }),
+    );
+    await expect(fetchShare("/bundle.json")).rejects.toMatchObject({
+      message: "can't load this shared report",
+      hint: "Check your connection, then reload the page.",
     });
   });
 });

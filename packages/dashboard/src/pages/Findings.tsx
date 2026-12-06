@@ -2,7 +2,7 @@ import type { Finding, FixRecord, ReportBundle } from "@shakedown-dev/schemas";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { Filter } from "../components/Filter.js";
-import { Command, Panel, Problems } from "../components/ui.js";
+import { Command, LocalOnly, Panel, Problems } from "../components/ui.js";
 import { findingText } from "../model/filter.js";
 import { fixAnchor, fixForFinding, groupFindings, targetText } from "../model/findings.js";
 import { webHref } from "../model/format.js";
@@ -25,8 +25,12 @@ export function FindingsPage({ bundle }: { bundle: ReportBundle }) {
       {analysis === null ? (
         <Panel title="Findings">
           <p className="text-sm text-dim">
-            This check hasn't been analysed yet. To find out why runs failed, run{" "}
-            <Command>{`shakedown analyze ${bundle.checkId}`}</Command>
+            This check hasn't been analysed yet.
+            <LocalOnly>
+              {" "}
+              To find out why runs failed, run{" "}
+              <Command>{`shakedown analyze ${bundle.checkId}`}</Command>
+            </LocalOnly>
           </p>
         </Panel>
       ) : analysis.findings.length === 0 ? (
@@ -231,8 +235,11 @@ function FixLine(props: { checkId: string; finding: Finding; fix: FixRecord | un
     }
     return (
       <span className="text-dim">
-        None written yet. To write one:{" "}
-        <Command>{`shakedown fix ${finding.id} --check ${checkId}`}</Command>
+        None written yet.
+        <LocalOnly>
+          {" "}
+          To write one: <Command>{`shakedown fix ${finding.id} --check ${checkId}`}</Command>
+        </LocalOnly>
       </span>
     );
   }
@@ -279,8 +286,12 @@ function Intro({ bundle, findings }: { bundle: ReportBundle; findings: number })
             {skipped} more failed {skipped === 1 ? "run wasn't" : "runs weren't"} classified, so no
             finding covers {skipped === 1 ? "it" : "them"}
           </span>
-          : {reasons.join("; ")}. To try again with a bigger budget, run{" "}
-          <Command>{`shakedown analyze ${bundle.checkId} --budget 2`}</Command>
+          : {reasons.join("; ")}.
+          <LocalOnly>
+            {" "}
+            To try again with a bigger budget, run{" "}
+            <Command>{`shakedown analyze ${bundle.checkId} --budget 2`}</Command>
+          </LocalOnly>
         </p>
       ) : null}
     </div>

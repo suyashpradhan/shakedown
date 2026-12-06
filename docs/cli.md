@@ -538,6 +538,7 @@ Serves the dashboard on this machine and opens it in the browser ([ADR 0050](dec
 | `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` here, if there is one |
 | `-p, --port <n>` | Port to listen on, 1–65535. Default: a free one |
 | `--no-open` | Don't open a browser; just print the address |
+| `--share <file>` | Show one share bundle as its share page would, instead of the saved checks. See [below](#previewing-a-share-page) |
 
 ```
 $ shakedown view
@@ -583,12 +584,120 @@ A check or run that isn't there gets 404, and a damaged file 500, each with the 
 
 **Who can reach it.** Only this machine: it listens on 127.0.0.1. It answers only requests addressed to `127.0.0.1:<port>` or `localhost:<port>`, so a web page can't read it by pointing its own domain at your machine. It sends no CORS headers, accepts only GET, and tells the browser not to cache or frame anything. Its Content-Security-Policy lets the pages run only the dashboard's own scripts and styles and talk only to this server.
 
+#### Previewing a share page
+
+`--share <file>` shows a share bundle, such as one written by `shakedown share --dry-run`, exactly as its share page will look ([ADR 0059](decisions/0059-dashboard-share-mode.md)):
+
+```
+$ shakedown view --share .shakedown/shares/20261204-182216-developer-entur-org-64a5.json --no-open
+Shared report preview: http://127.0.0.1:4802/
+Showing .shakedown/shares/20261204-182216-developer-entur-org-64a5.json as its share page would · nothing is uploaded · Ctrl+C to stop
+```
+
+That's real output (with `--port 4802`).
+
+- The page loads the bundle once, from `/bundle.json`, and every page and run from it. There's no API, so nothing else in `.shakedown/` is served.
+- A share page says it's a shared, redacted report and when it was made. It has no check picker, no Compare and no trend, and never tells the reader to run a `shakedown` command.
+- A run the report links to whose files were missing when it was shared says so.
+- No config is read: `--config` with `--share` is an error.
+
 Exit codes:
 
 | Code | When |
 |---|---|
 | 0 | Stopped with Ctrl+C |
-| 2 | A bad option or config, or the `--port` is taken |
+| 2 | A bad option or config, the `--port` is taken, or the `--share` file is missing or isn't a share bundle |
+
+### `shakedown share [checkId]`
+
+Builds a check's share bundle: its report and every run it links to, redacted ([ADR 0057](decisions/0057-redactor.md), [ADR 0058](decisions/0058-share-bundle.md)). It writes the bundle for you to read, asks, then uploads it and prints a link and a delete token ([ADR 0061](decisions/0061-share-upload.md)). `--dry-run` stops after writing it.
+
+| Option | Description |
+|---|---|
+| `[checkId]` | Which check, as named under `.shakedown/checks/`. Default: the newest |
+| `-c, --config <path>` | Config file to use, for its `outDir`, its keys and the folder its `.env` is in. Default: `shakedown.config.ts` here, if there is one |
+| `--dry-run` | Write the bundle to `.shakedown/shares/<checkId>.json`, say what's in it, and upload nothing |
+| `-y, --yes` | Upload without asking. Required with no terminal (CI, a pipe) and with `--json` |
+| `--public` | Also submit it to the public index, where it's listed once reviewed, and only if the check has a Shakedown Score (it warns if not). Default: unlisted |
+| `--server <url>` | The share service. Default: `$SHAKEDOWN_SHARE_URL`. Must be https, except to this machine |
+
+```
+$ shakedown share 20261204-182216-developer-entur-org-64a5 --dry-run
+Share bundle for 20261204-182216-developer-entur-org-64a5 (https://developer.entur.org/pages-journeyplanner-journeyplanner/)
+  56 runs: 36 from the check, 20 from experiments
+  4.0 MB, 0.6 MB compressed
+Redacted: 0 known keys · 0 tokens · 1 header value · 18 emails · 0 local paths
+Left out: the bodies and headers of the agents' requests to their model provider
+Wrote .shakedown/shares/20261204-182216-developer-entur-org-64a5.json: read it to see exactly what would be uploaded.
+Nothing was uploaded.
+```
+
+That's real output.
+
+**What goes in.**
+- **The report:** the check, tasks, analysis, fixes and experiments.
+- **Every run it links to:** the check's own runs, then each measured experiment's.
+
+**What changes on the way.**
+- **Model-provider requests** keep only their method, URL, status and timing, which is what the Run page shows. Their bodies hold the agent's whole conversation, and their headers its session ids.
+- **Every string is redacted.** Keys Shakedown knows become `[secret NAME]`. That covers the config's keys from the shell or `.env` (live ones too) and every other `.env` value of 8 characters or more, except one that's only an address (a lower-case hostname, or an http(s) URL with no user name, password, query, fragment or path segment over 15 characters), since it appears in every URL to that site. Token shapes become `[redacted token]`, sensitive header values `[redacted]`, emails `[email]`, the project folder `.` and the home folder `~`. The sandbox's placeholders stay.
+
+If a known key's value is still there afterwards, it stops with an internal error and writes nothing.
+
+The file is readable JSON, only you can read it, and it's inside `.shakedown/`, which git ignores. A later preview replaces it. The upload sends exactly these bytes, compressed. To see the page it makes: `shakedown view --share <file>`.
+
+**Uploading.** Without `--dry-run` it writes and summarizes the bundle the same way, then asks:
+
+```
+$ shakedown share 20261204-181109-developer-entur-org-ffa8 --server http://127.0.0.1:8799
+…
+Upload it to http://127.0.0.1:8799, unlisted: anyone with the link can read it? [y/N] y
+
+Shared: http://127.0.0.1:8799/s/ju4j5hu4leytt3nwuoyuzi34um/
+  Unlisted: it isn't in any index, but anyone with the link can read it.
+Delete token: sd_del_…
+  Saved in .shakedown/shares/uploads/ju4j5hu4leytt3nwuoyuzi34um.json. It's shown here once; keep it if you'll delete from another machine.
+To delete it: shakedown unshare ju4j5hu4leytt3nwuoyuzi34um
+```
+
+That's real output from the share service running locally (`wrangler dev`), with the token cut short here. Anything but `y` or `yes` uploads nothing. There's no default service until one is deployed: set `SHAKEDOWN_SHARE_URL` or pass `--server`.
+
+The token deletes that one share, and only it can. It's saved where only you can read it (`.shakedown/shares/uploads/<id>.json`), so `shakedown unshare` finds it. If it can't be saved, it's still printed, with a warning to copy it.
+
+With `--json`, stdout has `dryRun`, `path`, `bytes`, `gzipBytes`, `runs`, `omitted` and `redaction`; after an upload also `id`, `url`, `listed`, `deleteToken`, `savedTo` and `packedBytes`.
+
+Exit codes:
+
+| Code | When |
+|---|---|
+| 0 | The bundle was written, and uploaded unless you said no or `--dry-run` |
+| 2 | No share service set, a bad `--server`, no terminal and no `--yes`, no such check, or a bad config |
+| 3 | A check or run file is damaged, replacing a `.env` value broke a field such as a URL (`SHARE_FAILED`, naming the key), or the share service couldn't be reached or refused the upload (`SHARE_FAILED`) |
+| 70 | A known key survived redaction (a bug: please report it, without the file) |
+
+### `shakedown unshare <share>`
+
+Deletes a share made with `shakedown share` ([ADR 0061](decisions/0061-share-upload.md)). It doesn't ask: naming the share is the decision.
+
+| Option | Description |
+|---|---|
+| `<share>` | The share's id, or its link (any page of it) |
+| `--token <token>` | The delete token. Default: the one saved when it was shared |
+| `--server <url>` | The share service. Default: where it was shared, else the link's site, else `$SHAKEDOWN_SHARE_URL` |
+| `-c, --config <path>` | Config file to use, for its `outDir` |
+
+```
+$ shakedown unshare fmgwohz4hxlibywgowjtlwqxiu
+Deleted share fmgwohz4hxlibywgowjtlwqxiu.
+```
+
+A share that's already gone counts as deleted: it says `was already gone` and exits 0. Either way the saved token is removed. With `--json`, stdout has `id`, `server`, `deleted` and `alreadyGone`.
+
+| Code | When |
+|---|---|
+| 0 | Deleted, or already gone |
+| 2 | Not a share id or link, or no token saved or given |
+| 3 | A wrong token, or the share service couldn't be reached (`SHARE_FAILED`); the saved token is kept |
 
 ### Errors
 
@@ -632,6 +741,7 @@ hint: See the task format in docs/tasks.md.
 | `DOCS_UNREADABLE` | environment | 3 | No page of the docs URL could be read, or its `robots.txt` disallows it or says no to AI input |
 | `LLM_FAILED` | environment | 3 | A call to the model provider failed, or its answer didn't match the expected shape |
 | `BUDGET_EXCEEDED` | config | 2 | The spend limit for model calls (generating tasks, judging) has been reached |
+| `SHARE_FAILED` | environment | 3 | The share service couldn't be reached, refused the request (its own code is in the message), or answered with something that isn't a share; or replacing a known value broke the bundle's shape (the message names the key) |
 | `INTERNAL` | internal | 70 | Shakedown detected a state that should be impossible: a bug |
 
 Codes are stable once released; new ones are added as features need them. `shakedown doctor` reports them as failed checks; `shakedown run` stops on them, except a single run's `SANDBOX_FAILED`, which becomes that run's `error` verdict.
@@ -717,7 +827,6 @@ That's real output, on stdout; the usual `error [INVALID_ARGUMENT]: …` and `hi
 |---|---|---|
 | `shakedown runs` | List and inspect past runs | 1 |
 | `shakedown init` | Interactive setup; writes `shakedown.config.ts` | 2 |
-| `shakedown share [reportId]` | Redact, preview, confirm, upload, print link | 5 |
 | `shakedown export --format hurdle` | Export tasks to another benchmark format | 7 |
 
 Ctrl+C during any of these will stop gracefully, remove containers and keep partial results, as it does for `shakedown run`.

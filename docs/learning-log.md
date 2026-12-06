@@ -5156,3 +5156,464 @@ Guards broken on purpose, 17 of 17 caught:
 - **Derive it from what's already on disk.** Each record in `fixes.json` and `experiments.json` carries its cost, and `check.json` records each stage's own figure. The difference is the later spend. Old checks get it too, with no migration.
 - **My first rule was wrong, and reading the writer showed it.** I compared timestamps with `check.endedAt`, but `check` stamps that before its own analysis and fixes run. A test with made-up timestamps would have passed. Reading `session.ts` is what caught it.
 - **Be honest about the limit.** A fix written again replaces its record, so its first cost is gone. The estimate can be too low, never too high or negative. The ADR says so, and a test pins the floor at zero.
+
+## Feature: the redactor
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-5`
+**ADR:** [0057](decisions/0057-redactor.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `core/src/report/redact.ts` | `createRedactor({ secrets, homeDir, projectDir })`: `text`, `value`, `counts`, `leaks` |
+| `core/src/report/redact.test.ts` | 29 tests: known values and their encodings, token shapes and ordinary text, headers, placeholders, emails, paths, nested values |
+| `core/src/index.ts` | Exports it |
+
+### Why it exists
+
+`shakedown share` (5.5) will upload a check and every run. Before anything leaves this machine, its strings pass through one function with one set of rules. That function has to be testable on its own, because "never put real secrets in uploads" is the spec's first rule.
+
+I ran it over the 119 runs on this machine first, to see what's really there:
+- **Model key:** 1,466 `Authorization` headers, all the sandbox placeholder. The proxy records before it swaps keys, so no real key is in the logs by design.
+- **Cookies:** 1,464 `set-cookie` values from the model provider.
+- **Emails:** 417 addresses.
+- **Home paths:** none.
+
+So the redactor is for what the design doesn't cover: an agent printing a key, a cookie, an old key, a path in an error.
+
+### How it works
+
+**One pass per string, in a fixed order.**
+1. Known key values first, with their URL and base64 forms. The longest goes first, so a key containing another is replaced whole.
+2. Token shapes.
+3. `Bearer`/`Basic` credentials.
+4. Emails.
+5. Paths: the project folder before the home folder, since it's inside it.
+
+**Structure is never touched.** `value()` walks any JSON value and rewrites strings, object keys included, so the redacted bundle still parses and renders. A sensitive header is decided by its key, so its whole value goes, whatever its shape.
+
+**Placeholders are kept on purpose.** A placeholder is random and reveals nothing. Keeping it shows that a key was sent, which is part of the story a run tells. Every rule checks for one before replacing.
+
+**`leaks()` is the backstop.** It looks for each known key value, in any form, in every string, keys included. 5.2 will refuse to write a bundle where it finds one. It walks strings rather than searching `JSON.stringify`, because JSON escapes quotes and backslashes, and a value containing them wouldn't match.
+
+**Test values look nothing like keys.** Token-shaped fixtures are joined from parts at runtime (`fake("sk_", "live_", …)`), so no string in the repository trips a secret scanner or looks real.
+
+### How to test it manually
+
+```bash
+pnpm vitest run packages/core/src/report/redact.test.ts
+```
+
+29 passed.
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+980 passed. The 23 failures are the same Docker tests as in 4.5–4.9, because Docker Desktop was stopped.
+
+To see it on your own runs, after a build:
+
+```bash
+node -e 'import("./packages/core/dist/index.js").then(({createRedactor})=>{const r=createRedactor({secrets:[],homeDir:require("os").homedir(),projectDir:process.cwd()});console.log(r.text(require("fs").readFileSync(process.argv[1],"utf8")).slice(0,2000));console.log(r.counts())})' .shakedown/runs/<runId>/http.jsonl
+```
+
+Guards broken on purpose, 21 of 21 caught:
+
+| Break | Caught by |
+|---|---|
+| No URL-encoded / no base64 form (2 breaks) | "catches a known value URL-encoded or in base64…" |
+| An empty value kept | "ignores an empty value instead of matching everywhere" |
+| Shorter value replaced first | "replaces a value that contains another key's value whole…" (**missed at first**: no test had one key inside another; added) |
+| Placeholders redacted as tokens | "leaves the sandbox's placeholders and a docs example's stand-ins alone" |
+| Docs stand-ins redacted | the same |
+| No Bearer/Basic rule | "keeps the scheme of a Bearer or Basic credential…" |
+| Stripe / JWT / private-key pattern gone (3 breaks) | the matching `it.each` case, "replaces a private key block whole" |
+| Emails kept | "replaces every email address" |
+| Home rewritten before the project | "rewrites the project folder to . and the rest of home to ~" |
+| Partial folder names rewritten | "only rewrites whole folder names" |
+| Trailing slash not trimmed | "handles Windows folders and a trailing slash" |
+| Header names matched with case | "replaces the value of a sensitive header, without regard to case" |
+| `set-cookie` not sensitive | the same |
+| A placeholder-only header redacted | "keeps an authorization header that only carries a placeholder" |
+| A placeholder plus something else kept | the same |
+| Object keys not redacted | "redacts every string in a nested value…", "reports a known value that is still there…" |
+| `leaks` misses object keys | "reports a known value that is still there…" |
+| The input mutated | "redacts every string in a nested value and keeps its shape…" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A secret in a shape no rule knows | It would be uploaded | 5.2's preview shows what leaves; add the shape to `TOKENS` with a test |
+| A token pattern too broad | Ordinary text replaced in a share page | The "ordinary text" test; tighten the pattern |
+| The placeholder format changes in the runner | Placeholders redacted, or worse, kept when they're not placeholders | `PLACEHOLDER` mirrors `makePlaceholder`; change both together |
+| A key's value is short or common | Ordinary words replaced with `[secret NAME]` | Accepted: a safe failure |
+
+### Interview question
+
+**Q: You're about to upload user data that may contain secrets. How do you design the redaction so you can trust it?**
+
+**Model answer:**
+- **Look at the real data first.** I scanned 119 runs before writing a rule. Keys were already placeholders by design, but cookies and emails weren't. That told me what the rules are for.
+- **Layer it.** Exact known values (with their encodings) are certain. Token shapes catch what you don't know. Header names catch credentials of any shape. Each layer covers a gap in the others.
+- **Rewrite strings, never structure.** The output still fits the schema, so the same viewer renders it, and nothing downstream needs to know redaction happened.
+- **Keep a hard check separate from the rules.** `leaks()` searches the result for known keys, in every form, and the upload refuses to proceed if it finds one. Rules can have bugs; the check is simple enough to trust.
+- **Test both directions.** Each pattern has a case it must catch and ordinary text it must leave alone. Then break each rule and watch a test fail. One of mine didn't at first: a key containing another key.
+
+## Feature: the share bundle, and `shakedown share --dry-run`
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-5`
+**ADR:** [0058](decisions/0058-share-bundle.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/report.ts` | `ShareBundleSchema`, `RedactionCountsSchema` |
+| `core/src/report/share.ts` | `shareRunIds`, `slimModelExchange`, `buildShareBundle` (read, slim, redact, check), `writeShareBundle` |
+| `core/src/secrets.ts` | `knownSecrets`: every value that must not leave, live keys and other `.env` values included |
+| `cli/src/commands/share.ts` | `shakedown share [checkId] --dry-run`: writes the file, prints what's in it |
+| Tests | `share.test.ts` in core (8) and cli (3), `knownSecrets` (3) |
+
+### Why it exists
+
+The redactor (5.1) cleans strings. Something has to decide what goes into the upload, run it through the redactor, prove nothing known survived, and let the user read the result before anything leaves. That is this step. Upload comes in 5.5.
+
+### How it works
+
+**Measure first.** A full Entur share would be 86 MB, 83 MB of it the agent's model calls. Each call carries the whole conversation so far, and the Run page shows only method, URL, status and time for them. So the bundle keeps exactly that: 4.0 MB as written, 0.6 MB gzipped. Product requests stay whole.
+
+**Every run the pages link to.** The check's runs, then each measured experiment's baseline and fix runs, deduplicated. A run whose files are gone doesn't stop the share; it's listed in `omitted.unreadableRuns`.
+
+**Known secrets, generously.**
+- **Config keys:** every key the config uses, from the shell or `.env`. Live keys are included: `check` refuses to run with one, but an old run could still hold it.
+- **Other `.env` values:** every one of 8 characters or more, because `.env` holds secrets by convention.
+
+**Redact, parse, then check.** The redacted value is parsed with `ShareBundleSchema`. Then `leaks()` searches every string for every known value, in any form. If one is there, nothing is written. To test that path I needed a real way to fail the check: a key whose value is the redactor's own marker (`[email]`) survives redaction by construction.
+
+**The preview is the upload.** The file is pretty-printed so a person can read it, and the reported compressed size is these same bytes gzipped. 5.5 will send exactly them.
+
+### How to test it manually
+
+```bash
+pnpm shakedown share --dry-run
+```
+
+On the Entur check: 56 runs (36 from the check, 20 from experiments), 4.0 MB, 0.6 MB compressed, 1 header value and 18 emails redacted. Then check the file yourself:
+
+```bash
+grep -c "$HOME" .shakedown/shares/*.json
+```
+
+Expect 0. The same for `$(whoami)`, and for an email pattern. `ls -l` shows `-rw-------`.
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+994 passed. The 23 failures are the Docker tests, because Docker Desktop was stopped.
+
+Guards broken on purpose, 19 of 19 caught:
+
+| Break | Caught by |
+|---|---|
+| Model calls not slimmed (**didn't compile at first**; reshaped) | "keeps a model call's method, URL, status and timing…", "redacts the key, emails and paths, and slims model calls" |
+| Model request body / headers / response body kept (3 breaks) | "keeps a model call's method, URL, status and timing…" |
+| Experiment runs left out | "lists the check's runs, then each measured experiment's…" |
+| A run listed twice | the same, and "joins the report and every run it links to…" |
+| An unreadable run sinks the bundle | "joins the report and every run it links to, and lists the runs it couldn't read" |
+| No leak check | "refuses, writing nothing, if a known key's value is still there…" |
+| Report / runs not redacted (2 breaks) | the CLI's `--dry-run` test; "joins the report…" |
+| Paths not passed to the redactor | "redacts the key, emails and paths…" |
+| Compressed size from other bytes | "writes readable JSON… and gives both sizes" |
+| `knownSecrets` ignores the shell / skips other `.env` values / takes short ones / lists a value twice (4 breaks) | the three `knownSecrets` tests |
+| CLI ignores `.env` | "--dry-run writes the redacted bundle…" |
+| CLI runs without `--dry-run` | "refuses to run without --dry-run…" |
+| CLI doesn't print the redaction | "--dry-run writes the redacted bundle…" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A page starts showing model-call bodies | Empty on share pages | Keep that field in `slimModelExchange`, and re-measure the size |
+| Product responses grow (bigger previews) | Bigger bundles | The upload limit (5.4) refuses with a clear error |
+| A long, harmless `.env` value | It's redacted where it appears | Accepted; it's the safe direction |
+| A run's files deleted | Listed as unreadable; its link on the share page has nothing | Re-run the check, or accept it |
+
+### Interview question
+
+**Q: Your export was 86 MB. How did you get it to 4 MB without losing anything the viewer shows?**
+
+**Model answer:**
+- **Measure what's big before cutting.** By category, model-provider traffic was 83 of the 86 MB: every call re-sends the whole conversation.
+- **Cut to what the consumer uses.** The Run page already shows only method, URL, status and time for those calls, so the bundle keeps exactly those fields. It's the same schema with fewer fields filled, so the viewer needs no change.
+- **Smaller is also safer.** The dropped bodies are the agent's full prompts and the headers its session ids: the most private part of a run, and now never uploaded.
+- **Keep what the user previews identical to what's sent.** The preview file is the upload's bytes, before gzip. "What you saw is what went" is easy to promise when it's literally the same bytes.
+
+## Feature: the dashboard's share mode, and `shakedown view --share`
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-5`
+**ADR:** [0059](decisions/0059-dashboard-share-mode.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `dashboard/src/source.ts` | The data source: the local API, or one share bundle named by a meta tag. `shareSource`, `runFrom`, `shareBasepath`, `readSource`, `useShare` |
+| `dashboard/src/api.ts` | `fetchShare`, and an "unreachable" message that doesn't mention `shakedown view` on share pages |
+| `dashboard/src/router.tsx`, `main.tsx` | Queries go through the source; `basepath` for the share's folder; the share header, banner and Compare message |
+| `dashboard/src/components/ui.tsx` | `LocalOnly`: renders nothing on a share page. Wraps every "run `shakedown …`" hint on the pages |
+| `core/src/report/share.ts` | `readShareBundle`: reads a bundle file back, with the share schema |
+| `cli/src/view/server.ts`, `commands/view.ts` | `ViewData`: the output folder or one bundle. `view --share <file>` serves `/bundle.json` and an `index.html` with the meta tag, and no API |
+| Tests | `source.test.ts` (8), API (3), pages "share pages" (5), server and command (6), `readShareBundle` (2), Playwright `share.spec.ts` (3) |
+
+### Why it exists
+
+The share service (5.4) will show a shared check with the dashboard's own pages. Those pages fetched from `shakedown view`'s API; a share page has one file. They also told the reader to run commands on a machine the reader doesn't have.
+
+### How it works
+
+**One build, one tag.** Whoever serves a share page adds `<meta name="shakedown-share" content="/s/<id>/bundle.json">` to `index.html`. At start, `readSource(document)` finds it and builds a share source; without it, the local API as before. The service in 5.4 therefore only serves static files.
+
+**A source answers like the API.** The router asks the source for `reports()`, `report(id)` and `run(id)`. The share source fetches the bundle once (a memoized promise, dropped if it fails, so a retry fetches again) and answers from it, throwing the same `ApiError`s the API would: another check, a run left out because its files were missing (from `omitted.unreadableRuns`), or no such run. So `ErrorBox` and every page work unchanged.
+
+**Pages under the bundle's folder.** `/s/abc/bundle.json` → the router's `basepath` is `/s/abc`, so links are `/s/abc/checks/<id>/tasks`. Not hash routing: `#S5` already means "step 5" on the Run page.
+
+**What a reader doesn't need.** The header says "Shared report", with a line on when it was shared and what was redacted; no check picker, no Compare, no trend. Every command hint is wrapped in `LocalOnly`; the sentence before it still says the state. My first grep for hints missed four of them (the Overview's "next stage" line, two on Experiments, one more on Fixes). The test that renders every tab in every state as a share page found them.
+
+**Preview it locally.** `shakedown view --share <file>` serves exactly that: the bundle at `/bundle.json`, `index.html` with the tag, and no API, so nothing else in `.shakedown/` is reachable. It reads no config. The smoke test uses it.
+
+### How to test it manually
+
+```bash
+pnpm shakedown share --dry-run
+pnpm shakedown view --share .shakedown/shares/<checkId>.json
+```
+
+On the Entur bundle, in a browser:
+- it opens on the check with "Shared report" and the banner; no picker, no Compare;
+- "This check was analysed before the score existed." with no command after it;
+- Findings → a run at S21 lands on the step;
+- the network panel shows `/`, two assets and `/bundle.json`, and nothing else while moving between pages; the console has no errors.
+
+```bash
+pnpm test:e2e
+```
+
+9 passed (6 local, 3 share).
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+All pass except the Docker tests (Docker Desktop was stopped).
+
+Guards broken on purpose, 25 of 25 caught:
+
+| Break | Caught by |
+|---|---|
+| `readSource` ignores the tag | "reads the bundle the page names…" |
+| Basepath always `/` / router ignores it (2 breaks) | "is the bundle's folder…", "link within the share's folder" |
+| Bundle fetched per question / a failure kept (2) | "answers every question from one fetch…", "fetches again after a failure…" |
+| `report()` doesn't check the id / left-out run not explained (2) | the two `shareSource` error tests |
+| `LocalOnly` shows hints; Overview, Experiments, Fixes hint unwrapped (4) | "never tell the reader to run a shakedown command, in any state…" |
+| Picker and Compare shown / no banner / trend fed (3) | "say they're a shared, redacted report…" |
+| Compare open on share pages | "explain that Compare needs two checks" |
+| `fetchShare` takes any JSON / blames `shakedown view` (2) | the two `fetchShare` tests |
+| Server: no tag, tag not inserted, no `</head>` check, bundle elsewhere, wrong hint (5) | the four "a share bundle" server tests, and the `--share` command test |
+| `--config` allowed with `--share` | "--share refuses a file that isn't there…" |
+| `readShareBundle` skips the schema / calls a missing file bad JSON (2) | the `readShareBundle` tests and the command test |
+
+The full run also caught one I hadn't planned: the project's error-hints test failed because the `--share` with `--config` error had no hint.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A new page hint not wrapped in `LocalOnly` | A share page tells the reader to run a command | The "any state" test fails if the state is among those it renders; add new states to it |
+| Vite's `index.html` loses `</head>` | `view --share` stops with an internal error | The server test says so; insert the tag elsewhere |
+| A share service serves the bundle from another origin | CSP `connect-src 'self'` blocks it | Serve the bundle from the page's own origin (5.4) |
+| A huge bundle | A slow first page | Size limits come with the upload (5.4) |
+
+### Interview question
+
+**Q: You needed the same React app to run against a local API and against a static file on a CDN. How did you do it without two builds?**
+
+**Model answer:**
+- **Find the seam first.** The pages already took plain props; only one module fetched. So the switch is a data source with the same three questions (list, check, run), injected through React context.
+- **Let the server decide, at runtime.** The page that serves a share adds one meta tag naming the bundle. No tag, local API. One artifact to build, test and ship.
+- **Make the new source fail like the old one.** The share source throws the same error type with the same shape, so error screens, retries and pages needed no change.
+- **Fetch once, but don't cache failure.** A memoized promise that resets on rejection: one request for the whole session, and a flaky network doesn't stick.
+- **Test the absence, not just the presence.** "No command hint on a share page" was enforced by rendering every tab in every state and searching for a command. That test found hints a grep missed.
+
+## Feature: the share service (in the private `shakedown-cloud` repo)
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-5` (this repo: docs only)
+**ADR:** [0060](decisions/0060-share-api.md), the API contract. The service's own ADRs and its full learning-log entry live in `shakedown-cloud`.
+**New dependencies here:** none.
+
+### What we built
+
+The share service: a Cloudflare Worker over R2 that accepts a gzipped share bundle, validates it with this repo's schema (copied in by a sync script pinned to a commit), stores it, and answers with a link and a delete token. Share pages are this repo's dashboard in share mode; the Worker only adds the meta tag. 25 tests there, 26 of 26 guard breaks caught, and the whole flow checked locally in workerd with the real Entur bundle, including the page under `/s/<id>/` in a browser.
+
+### What it taught
+
+- **Measure the platform, not just the code.** Validating the 4 MB Entur bundle takes about 30 ms of CPU, three times the Workers free plan's per-request limit, and about five times its size in memory. So uploads need Workers Paid, and the unpacked cap is 16 MiB, not 50 MB.
+- **The contract belongs with the open side.** The CLI is open source and the service private, so the API is recorded here (ADR 0060) and the service links to it.
+
+### Interview question
+
+**Q: Why put the share service in a private repo when everything else is open source?**
+
+**Model answer:**
+- **What's open is what users run or read:** the CLI, the bundle format, the redactor, and the pages that show their data. Anyone can check what leaves their machine and how it's displayed.
+- **What's private is operations:** limits, abuse handling, deployment config. Keeping them apart means changing a rate limit doesn't need a public release.
+- **The seam is a documented contract** (endpoints, errors, limits) kept in the public repo, with the service validating against a schema copied from a known public commit. Neither side can drift silently.
+
+## Feature: `shakedown share` uploads, `shakedown unshare` deletes
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-5`
+**ADR:** [0061](decisions/0061-share-upload.md) (contract: [0060](decisions/0060-share-api.md))
+**New dependencies:** none. `fetch` is built into Node.
+
+### What we built
+
+`shakedown share` now finishes the job. It writes and summarizes the redacted bundle as `--dry-run` does, asks, uploads those exact bytes gzipped, and prints a link and a delete token. The token is also saved to `.shakedown/shares/uploads/<id>.json` (0600). `shakedown unshare <id or link>` deletes the share with that token.
+
+### Why it's built this way
+
+- **The preview is the upload.** The gzip is made from the file just written. What you read is byte-for-byte what's sent, and served back.
+- **Asking is the default** because a link can be forwarded. Scripts say `--yes`; with no terminal, or with `--json`, nothing is asked and `--yes` is required.
+- **No default address yet.** Guessing one would point every CLI at a name that could end up owned by someone else.
+- **The token is saved before anything is printed.** It's the only way to delete the share, so it must outlive a crash.
+
+### How it works
+
+1. `resolveShareServer` takes `--server` or `SHAKEDOWN_SHARE_URL` and keeps only the origin. It requires https unless the host is this machine. This runs before the bundle is built, so a missing address fails at once.
+2. `writeShareBundle` now also returns the gzipped bytes.
+3. `uploadShare` POSTs them with `redirect: "error"` and a 2-minute timeout. Anything but `201` with the contract's shape and a link on the same origin is `SHARE_FAILED`. The service's own message is cut to one line, and the hint comes from the CLI.
+4. `deleteShare`: `204` means deleted, `404` means already gone (also a success), anything else is `SHARE_FAILED`.
+5. `shareIdFrom` takes an id or a `/s/<id>/…` link. `readUpload` refuses anything that isn't an id, so a typed path can't make it read another file.
+
+### Try it
+
+```bash
+# in the shakedown-cloud checkout
+pnpm -s exec wrangler dev --port 8799 --ip 127.0.0.1
+```
+
+```bash
+# here, in another terminal
+pnpm shakedown share --server http://127.0.0.1:8799
+```
+
+Answer `y`, open the link, then run the `shakedown unshare <id>` it prints. The link should then return 404. Done for real with the Entur checks:
+- the upload took 1.2 s;
+- the served bundle was identical to the preview file;
+- answering `n` uploaded nothing;
+- a piped run without `--yes` exited 2;
+- a wrong token got `WRONG_TOKEN` (exit 3) and the record stayed;
+- deleting by id and by link both worked, and a second delete said "already gone".
+
+### Guards (break it, see a test fail)
+
+30 breaks, all caught. The first run missed one (any 2xx accepted as an upload), and a test was added for it.
+
+| Break | Caught by |
+|---|---|
+| http allowed to any host; loopback widened to `127.*` | allows plain http only to this machine |
+| credentials kept in the URL; path kept | refuses a URL with credentials…; takes --server over the environment… |
+| empty `SHAKEDOWN_SHARE_URL` treated as set; env beats `--server` | needs a share service…; takes --server over the environment… |
+| server checked after building | --json never asks: it needs --yes |
+| `--public` ignored | --public asks for a listed share… |
+| redirects followed; any 2xx accepted; answer not validated; link on another site trusted | the uploadShare tests |
+| service message multi-line; its hint replaced; timeout not named | keeps the service's message to one bounded line; a refusal is an environment error…; says when the service didn't answer in time |
+| no prompt; any answer is yes; no terminal check; `--json` asks | asks first…; --json never asks… |
+| token not saved; other bytes uploaded | --public asks…; on yes, uploads exactly the bundle file… |
+| 404 on delete fails; no `Authorization`; record kept after delete; saved token or link's site ignored | the unshare tests |
+| `readUpload` / `shareIdFrom` accept any path | never reads a path that isn't a share id; refuses anything else |
+
+### What could break
+
+- **No service is deployed:** sharing needs `--server` until 5.7.
+- **The service's schema lags the CLI's:** a new bundle field gets `INVALID_BUNDLE` until the service is synced and redeployed.
+- **`--token` on the command line lands in shell history.**
+- **The saved tokens can delete the shares.** Anyone who can read `.shakedown/shares/uploads/` can do that, but nothing more.
+
+### Interview question
+
+**Q: The upload gets a `200` with a valid-looking share in the body. Why does the CLI refuse it?**
+
+**Model answer:**
+- **The contract says `201`.** A different success most likely means something else answered: a captive portal, a proxy, or the wrong service at that address.
+- **Accepting it would be worse than failing.** The CLI would hand the user a link and a token for a share that may not exist, and the token might be someone else's made-up value.
+- **It's one of three checks on the answer:** status, shape and origin. Each is cheap, and together they make "Shared: <link>" a statement the CLI can stand behind.
+
+## Feature: the public index (in the private `shakedown-cloud` repo)
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-5` (here: the CLI's wording and warning, and docs)
+**ADR:** the service's ADR 0003; [ADR 0060](decisions/0060-share-api.md) amended for `listed=true`.
+
+### What we built
+
+The share service now has the spec's public index:
+- `/` ranks each tested site by the Shakedown Score of its newest approved check;
+- `/sites/<host>` lists every approved check of that site.
+
+`shakedown share --public` submits a share to it. The maintainer approves or rejects each one, and only scored checks are shown. Here, the CLI now says the share waits for review, and warns when the check has no score.
+
+### What it taught
+
+- **Compare like with like.** The index first kept one row per site, so Entur's newest check (small models, score 0) hid its Haiku check (97). A score depends on the models, so rows are now per site and model set.
+- **A test can pass for the wrong reason.** The first ranking test put the best score on the newest check, so ranking by date passed too. Breaking the code on purpose found it.
+- **Caching is part of a deploy.** A five-minute stylesheet cache hid a CSS fix in the browser. Naming the file by its content means it can be cached forever and still change at once.
+- **The checks in this repo had no saved score:** their analyses predate ADR 0047. `shakedown analyze` would add one, but rerunning it overwrites the saved classifications.
+
+### Interview question
+
+**Q: Anyone can upload. Why is the public index reviewed by hand instead of filtered automatically?**
+
+**Model answer:**
+- **What's at stake is the project's name.** The index is a page the project publishes. One spam or abusive entry costs more trust than a day's wait costs a submitter.
+- **Volume is low at launch.** Hand review is a two-command job (`pnpm review`, then `approve`), with the report one click away.
+- **Nothing is lost by waiting.** The share's link works at once; only its place on the index waits. Automatic filters can come once real submissions show what to filter.
+
+## Review: Phase 5 walkthrough and fixes (step 5.7)
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-5` · **ADRs amended:** [0058](decisions/0058-share-bundle.md), [0061](decisions/0061-share-upload.md); the service's 0003
+
+### What the walkthrough and review found
+
+| # | Problem | Fix |
+|---|---|---|
+| 1 | A `.env` holding an address (say `BASE_URL=https://api.example.com`) made `share` crash with a raw schema dump, exit 70. Every `.env` value of 8+ characters was treated as a secret, and replacing it broke URL fields. Confirmed on a real check. | You chose: skip values that are only an address (`isPlainAddress`); if redaction still breaks a field, stop with `SHARE_FAILED` naming the field and the key |
+| 2 | If saving the delete token failed, the share existed but its token was lost | The token is still printed, with a warning to copy it |
+| 3 | Share service: if writing a listed share's index entry failed, the share stayed but the uploader got a 500 and no token | The share is deleted again before the error is returned |
+| 4 | `unshare http://…/s/<id>/` said "--server must use https" when no `--server` was given | The error names where the address came from: the link, or the saved share |
+| 5 | A newcomer with no share service was only told to set one | The error also suggests `shakedown share --dry-run` |
+| 6 | `--public`'s help didn't mention review | "listed once reviewed" |
+| 7 | The README's "Try it" never mentioned sharing | A paragraph: `share --dry-run`, then `view --share` |
+
+Also checked, nothing to fix: every link a shared page builds from uploaded data is limited to http(s), by the schema or `webHref`, and the share page's CSP blocks `javascript:` anyway. The dashboard renders no raw HTML.
+
+### What it taught
+
+**An address check can let a secret through.** The first hostname pattern accepted a JWT whose last segment happened to be all letters. Hosts are written in lower case; tokens mix cases. Requiring lower case closed it, and the test now lists both kinds.
+
+### Guards
+
+15 public breaks (14 for the fixes, plus the JWT case caught on the first run) and one in the service, all caught: each part of `isPlainAddress`, config keys still listed, the named-key error, the unsaved token, the dry-run hint, the link's name, and the service's rollback.
+
+### Interview question
+
+**Q: Your redactor treats every unknown `.env` value as a secret. Why not, and what did you change?**
+
+**Model answer:**
+- **Over-redacting has a cost.** A base URL is in every request the agent made. Replacing it turned URLs into `https://[secret BASE_URL]/…`, which isn't a URL: the bundle failed its own schema and sharing broke.
+- **So addresses are exempt, narrowly.** Only a lower-case hostname, or an http(s) URL with nothing that can hide a token: no credentials, query or fragment, and no long path segment. Webhook URLs keep their secret in the path, so they stay redacted.
+- **Failures explain themselves.** If a replacement still breaks a field, the error names the field and the key, so the user can act. Leaking was never the risk here: `leaks()` still runs on what's kept.

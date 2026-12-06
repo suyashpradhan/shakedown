@@ -30,6 +30,7 @@ export const ERROR_CODES = {
   LLM_FAILED: "environment",
   DOCS_UNREADABLE: "environment",
   BUDGET_EXCEEDED: "config",
+  SHARE_FAILED: "environment",
   INTERNAL: "internal",
 } as const satisfies Record<string, ErrorCategory>;
 

@@ -1,6 +1,6 @@
 import type { ArmTally, ExperimentRecord, FixKind, ReportBundle } from "@shakedown-dev/schemas";
 import { Link } from "@tanstack/react-router";
-import { Command, Panel, Problems, RateBar } from "../components/ui.js";
+import { Command, LocalOnly, Panel, Problems, RateBar } from "../components/ui.js";
 import { liftText } from "../model/findings.js";
 import { duration, percent, usd } from "../model/format.js";
 
@@ -29,8 +29,12 @@ export function ExperimentsPage({ bundle }: { bundle: ReportBundle }) {
               "No fix to measure yet."
             ) : (
               <>
-                No fix measured yet. To measure them, run{" "}
-                <Command>{`shakedown verify --check ${bundle.checkId}`}</Command>
+                No fix measured yet.
+                <LocalOnly>
+                  {" "}
+                  To measure them, run{" "}
+                  <Command>{`shakedown verify --check ${bundle.checkId}`}</Command>
+                </LocalOnly>
               </>
             )}
           </p>
@@ -72,9 +76,12 @@ function ExperimentCard({ bundle, record }: { bundle: ReportBundle; record: Expe
       <div className="space-y-3 p-3">
         {outdated ? (
           <p role="alert" className="border border-accent/60 bg-accent/10 px-2 py-1 text-sm">
-            This measured an earlier version of the fix, or a fix that's no longer in fixes.json. To
-            measure the fix as it is now, run{" "}
-            <Command>{`shakedown verify ${record.fixId} --check ${bundle.checkId}`}</Command>
+            This measured an earlier version of the fix, or a fix that's no longer in fixes.json.
+            <LocalOnly>
+              {" "}
+              To measure the fix as it is now, run{" "}
+              <Command>{`shakedown verify ${record.fixId} --check ${bundle.checkId}`}</Command>
+            </LocalOnly>
           </p>
         ) : null}
         {record.status === "measured" ? (

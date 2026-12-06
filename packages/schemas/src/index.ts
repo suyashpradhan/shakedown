@@ -15,5 +15,6 @@ export * from "./http.js";
 export * from "./judge.js";
 export * from "./report.js";
 export * from "./run.js";
+export * from "./share-api.js";
 export * from "./task.js";
 export * from "./trajectory.js";

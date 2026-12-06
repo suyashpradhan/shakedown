@@ -2,6 +2,7 @@ import {
   analyzeCheck,
   calibrate,
   dockerVersion,
+  type Fetch,
   findCheck,
   findGeneration,
   fixCheck,
@@ -35,6 +36,8 @@ export interface CliIo {
   stderr: (text: string) => void;
   /** Whether stdout may contain ANSI colors. Default: false. */
   color?: boolean;
+  /** Whether someone is there to answer a question: stdin and stdout are a terminal. Default: false. */
+  interactive?: boolean;
   /** A terminal for the live view of runs (ADR 0049). Unset: one line per event. */
   live?: LiveTarget;
 }
@@ -67,6 +70,7 @@ export const processIo: CliIo = {
   stderr: (text) => process.stderr.write(text),
   // hasColors() is false when piped, and honors NO_COLOR and FORCE_COLOR.
   color: process.stdout.isTTY === true && process.stdout.hasColors(),
+  interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
   ...(process.stderr.isTTY === true && !inCi(process.env)
     ? {
         live: {
@@ -108,6 +112,8 @@ export interface CliDeps {
   openBrowser: (url: string) => Promise<boolean>;
   /** Resolves when `shakedown view` should stop: Ctrl+C or SIGTERM. */
   waitForStop: () => Promise<void>;
+  /** How `share` and `unshare` reach the share service. */
+  fetch: Fetch;
 }
 
 export const defaultDeps: CliDeps = {
@@ -139,6 +145,7 @@ export const defaultDeps: CliDeps = {
   startViewServer: async (options) => (await import("./view/server.js")).startViewServer(options),
   openBrowser,
   waitForStop,
+  fetch: (input, init) => fetch(input, init),
 };
 
 /** Shared by every command for one invocation. */
@@ -169,6 +176,8 @@ export function createContext(
       stdout: () => {},
       stderr: io.stderr,
       color: false,
+      // A question would land in the JSON on stdout: nothing is asked.
+      interactive: false,
       ...(io.live === undefined ? {} : { live: { ...io.live, stdoutIsTerminal: false } }),
     },
     deps,

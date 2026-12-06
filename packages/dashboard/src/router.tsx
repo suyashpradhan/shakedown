@@ -13,7 +13,7 @@ import {
   useParams,
 } from "@tanstack/react-router";
 import { createContext, type ReactNode, useContext, useEffect } from "react";
-import { ApiError, fetchReport, fetchReports, fetchRun } from "./api.js";
+import { ApiError } from "./api.js";
 import { Keyboard } from "./components/Keyboard.js";
 import { defaultPair } from "./model/compare.js";
 import { newestReadable } from "./model/derive.js";
@@ -26,8 +26,10 @@ import { FixesPage } from "./pages/Fixes.js";
 import { CheckHeading, OverviewPage } from "./pages/Overview.js";
 import { RunPage } from "./pages/Run.js";
 import { TasksPage } from "./pages/Tasks.js";
+import { type DataSource, type ShareSource, useShare, useSource } from "./source.js";
 
-// The routes, and the glue between them and the API. Pages get plain props;
+// The routes, and the glue between them and the data source (source.ts):
+// `shakedown view`'s API, or one share bundle. Pages get plain props;
 // everything about loading, errors and URLs lives here.
 //
 //   /                          → the newest check's overview
@@ -37,13 +39,21 @@ import { TasksPage } from "./pages/Tasks.js";
 //   /checks/<checkId>/findings → Findings
 //   /checks/<checkId>/fixes    → Fixes
 //   /checks/<checkId>/experiments → Experiments
-//   /compare?a=<checkId>&b=<checkId> → Compare
+//   /compare?a=<checkId>&b=<checkId> → Compare (not on a share page)
+//
+// On a share page every path is under the bundle's folder (`/s/<id>/checks/…`).
 
-export const reportsQuery = { queryKey: ["reports"], queryFn: fetchReports } as const;
-export const reportQuery = (checkId: string) =>
-  ({ queryKey: ["report", checkId], queryFn: () => fetchReport(checkId) }) as const;
-export const runQuery = (runId: string) =>
-  ({ queryKey: ["run", runId], queryFn: () => fetchRun(runId) }) as const;
+export const reportsQuery = (source: DataSource) =>
+  ({ queryKey: ["reports"], queryFn: () => source.reports() }) as const;
+export const reportQuery = (source: DataSource, checkId: string) =>
+  ({ queryKey: ["report", checkId], queryFn: () => source.report(checkId) }) as const;
+export const runQuery = (source: DataSource, runId: string) =>
+  ({ queryKey: ["run", runId], queryFn: () => source.run(runId) }) as const;
+export const shareQuery = (source: ShareSource) =>
+  ({ queryKey: ["share"], queryFn: () => source.share() }) as const;
+
+const useReports = () => useQuery(reportsQuery(useSource()));
+const useReport = (checkId: string) => useQuery(reportQuery(useSource(), checkId));
 
 const rootRoute = createRootRoute({ component: Root });
 
@@ -59,10 +69,10 @@ const overviewRoute = createRoute({
   getParentRoute: () => checkRoute,
   path: "/",
   component: function OverviewRoute() {
-    const reports = useQuery(reportsQuery);
-    return (
-      <OverviewPage bundle={useBundle()} {...(reports.data ? { listing: reports.data } : {})} />
-    );
+    const reports = useReports();
+    // A share holds one check: no trend across checks.
+    const listing = useShare() === null ? reports.data : undefined;
+    return <OverviewPage bundle={useBundle()} {...(listing ? { listing } : {})} />;
   },
 });
 
@@ -96,7 +106,7 @@ const runRoute = createRoute({
   component: function RunRoute() {
     const bundle = useBundle();
     const { runId } = runRoute.useParams();
-    const run = useQuery(runQuery(runId));
+    const run = useQuery(runQuery(useSource(), runId));
     useFragment(run.isSuccess);
     if (run.isPending) return <Loading />;
     if (run.isError) return <ErrorBox error={run.error} />;
@@ -132,10 +142,12 @@ export const routeTree = rootRoute.addChildren([
   ]),
 ]);
 
-export function makeRouter(history?: RouterHistory) {
+/** `basepath` is where the pages live: a share page's folder, `/` locally. */
+export function makeRouter(history?: RouterHistory, basepath?: string) {
   return createRouter({
     routeTree,
     ...(history ? { history } : {}),
+    ...(basepath ? { basepath } : {}),
     defaultNotFoundComponent: NotFound,
   });
 }
@@ -165,22 +177,32 @@ function useBundle(): ReportBundle {
 }
 
 function Root() {
-  const reports = useQuery(reportsQuery);
+  const reports = useReports();
+  const share = useShare();
   return (
     <div className="min-h-screen">
       <header className="flex items-center gap-4 border-b border-line px-4 py-2">
         <Link to="/" className="font-mono text-sm font-semibold tracking-tight">
           <span className="text-accent">▌</span>shakedown
         </Link>
-        {reports.data && reports.data.length > 0 ? <CheckPicker reports={reports.data} /> : null}
-        <Link
-          to="/compare"
-          className="font-mono text-xs text-dim hover:text-fg"
-          activeProps={{ className: "!text-fg" }}
-        >
-          Compare
-        </Link>
+        {share ? (
+          <span className="font-mono text-xs text-dim">Shared report</span>
+        ) : (
+          <>
+            {reports.data && reports.data.length > 0 ? (
+              <CheckPicker reports={reports.data} />
+            ) : null}
+            <Link
+              to="/compare"
+              className="font-mono text-xs text-dim hover:text-fg"
+              activeProps={{ className: "!text-fg" }}
+            >
+              Compare
+            </Link>
+          </>
+        )}
       </header>
+      {share ? <ShareBanner source={share} /> : null}
       <main className="mx-auto max-w-6xl px-4 py-4">
         <Outlet />
       </main>
@@ -189,9 +211,36 @@ function Root() {
   );
 }
 
+/** What a share page says about itself: when it was made, and what was taken out. */
+function ShareBanner({ source }: { source: ShareSource }) {
+  const share = useQuery(shareQuery(source));
+  if (!share.data) return null;
+  return (
+    <p className="border-b border-line px-4 py-1.5 font-mono text-xs text-dim">
+      Shared {when(share.data.createdAt)} with Shakedown {share.data.shakedownVersion}. Keys,
+      tokens, emails and local paths were redacted, and the agents' calls to their model provider
+      keep only their method, address, status and time.
+    </p>
+  );
+}
+
 function CompareRoute() {
+  if (useShare()) {
+    return (
+      <Message title="Compare isn't available here">
+        Compare needs two checks, and a shared report holds one.{" "}
+        <Link to="/" className="text-fg hover:text-accent">
+          Go to the shared check
+        </Link>
+      </Message>
+    );
+  }
+  return <CompareLocal />;
+}
+
+function CompareLocal() {
   const { a, b } = compareRoute.useSearch();
-  const reports = useQuery(reportsQuery);
+  const reports = useReports();
   if (reports.isPending) return <Loading />;
   if (reports.isError) return <ErrorBox error={reports.error} />;
   if (a === undefined || b === undefined) {
@@ -215,8 +264,8 @@ function CompareRoute() {
 function ComparePicked(props: { a: string; b: string; reports: readonly ReportListing[] }) {
   const { a, b, reports } = props;
   const navigate = useNavigate();
-  const left = useQuery(reportQuery(a));
-  const right = useQuery(reportQuery(b));
+  const left = useReport(a);
+  const right = useReport(b);
   const choose = (side: "a" | "b", checkId: string) => {
     void navigate({ to: "/compare", search: { a, b, [side]: checkId } });
   };
@@ -289,7 +338,7 @@ function CheckPicker({ reports }: { reports: readonly ReportListing[] }) {
 }
 
 function Home() {
-  const reports = useQuery(reportsQuery);
+  const reports = useReports();
   if (reports.isPending) return <Loading />;
   if (reports.isError) return <ErrorBox error={reports.error} />;
   if (reports.data.length === 0) {
@@ -321,7 +370,7 @@ function Home() {
 
 function CheckLayout() {
   const { checkId } = checkRoute.useParams();
-  const report = useQuery(reportQuery(checkId));
+  const report = useReport(checkId);
   useFragment(report.isSuccess);
   if (report.isPending) return <Loading />;
   if (report.isError) return <ErrorBox error={report.error} />;
@@ -405,10 +454,11 @@ export function ErrorBox({ error }: { error: Error }) {
 }
 
 function NotFound() {
+  const share = useShare();
   return (
     <Message title="No such page">
       <Link to="/" className="text-fg hover:text-accent">
-        Go to the newest check
+        {share ? "Go to the shared check" : "Go to the newest check"}
       </Link>
     </Message>
   );

@@ -114,5 +114,32 @@ A run's full record is a separate object, `RunDetailSchema`: `runId`, `meta`, `v
 
 The list of checks is `ReportListingSchema`: `checkId`, and, when `check.json` reads, `startUrl`, `startedAt`, `models` (ids), `runs`, `passRate`, `score` (`null` when not analysed or saved before the score existed) and `costUsd` (the total). Otherwise `problem` says why.
 
-**Planned for Phase 5:** a portable file built from the bundle, with selected trajectories, after the redactor removes API keys, tokens, emails and local file paths. The user sees exactly what will be uploaded and confirms it first.
+## Share bundle
+
+What `shakedown share` uploads, `ShareBundleSchema` ([ADR 0058](decisions/0058-share-bundle.md)). `shakedown share --dry-run` writes it to `.shakedown/shares/<checkId>.json` (pretty-printed, mode `0600`), and the upload sends the same bytes gzipped.
+
+| Field | Contents |
+|---|---|
+| `schemaVersion` | `1` |
+| `kind` | `"shakedown-share"` |
+| `createdAt`, `shakedownVersion` | When and by which version it was built |
+| `report` | The check's report bundle, as above |
+| `runs` | Each run the report links to, as `RunDetailSchema`: the check's runs, then each measured experiment's baseline and fix runs, once each. Requests to the model provider (`category: "llm"`) keep `id`, `startedAt`, `durationMs`, `request.method/url/host`, `response.status` and `secrets`; their bodies and headers are dropped (`headers: {}`) |
+| `omitted` | `modelTraffic` (`true`), and `unreadableRuns`: runs the report names whose files couldn't be read |
+| `redaction` | How many strings the redactor replaced: `secret`, `token`, `header`, `email`, `path` |
+
+Every string in `report` and `runs` has passed through the redactor ([ADR 0057](decisions/0057-redactor.md)).
+
+**What redaction changes.** Strings only: the shapes above stay, so a redacted file parses with the same schemas.
+
+| Found | Becomes |
+|---|---|
+| A key Shakedown knows (model key, config `secrets`), also URL- or base64-encoded | `[secret NAME]` |
+| A well-known token shape (Stripe, OpenRouter/Anthropic/OpenAI, GitHub, AWS, Google, Slack, JWT, private key block) | `[redacted token]` |
+| The credential after `Bearer` or `Basic` | `Bearer [redacted token]` |
+| The value of `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`, `api-key`, `x-auth-token` | `[redacted]` |
+| An email address | `[email]` |
+| The project folder / the rest of the home folder | `.` / `~` |
+
+Kept: the sandbox's placeholders (`…shakedownPlaceholder<hex>`), alone or behind a scheme, and docs stand-ins like `YOUR_API_KEY`. A preview's `totalBytes` still describes the original text.
 

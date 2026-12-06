@@ -58,6 +58,15 @@ pnpm shakedown view
 
 It prints a local address (`http://127.0.0.1:<port>/`) and opens it in your browser: the score, what it found, each run step by step, the fixes as patches, and the measured lift. Everything is read from `.shakedown/` in the folder you ran `check` in; nothing is uploaded.
 
+To share a check, first see exactly what would leave your machine:
+
+```bash
+pnpm shakedown share --dry-run
+pnpm shakedown view --share .shakedown/shares/<checkId>.json
+```
+
+The first writes the check and its runs as one file, with known keys, tokens, emails and local paths replaced, and says what it replaced. The second shows that file as its share page would look. Uploading (`shakedown share`, which asks first and prints a link and a delete token) needs a share service; none is deployed yet ([cli.md](docs/cli.md#shakedown-share-checkid)).
+
 To rerun a stage on its own, with another model or a bigger budget: `shakedown analyze`, `shakedown fix` and `shakedown verify`. Every command takes `--json` for scripts. All of it is in [docs/cli.md](docs/cli.md).
 
 ## Roadmap
@@ -103,6 +112,10 @@ pnpm install
 | `pnpm shakedown check <url>` | Write tasks from a docs site, run agents on them, explain the failures, propose fixes and measure them. Leaves `tasks/` alone ([cli.md](docs/cli.md)) |
 | `pnpm shakedown analyze` / `fix` / `verify` | Run one stage again on a saved check: explain the failures, write fixes, measure them ([cli.md](docs/cli.md)) |
 | `pnpm shakedown view` | Serve the dashboard for the checks in `.shakedown/` on `127.0.0.1` ([cli.md](docs/cli.md#shakedown-view)) |
+| `pnpm shakedown view --share <file>` | Show a share bundle as its share page will look, on `127.0.0.1` ([cli.md](docs/cli.md#previewing-a-share-page)) |
+| `pnpm shakedown share --dry-run` | Write a check's redacted share bundle to `.shakedown/shares/` and say what's in it; uploads nothing ([cli.md](docs/cli.md#shakedown-share-checkid)) |
+| `pnpm shakedown share --server <url>` | Upload it after asking, and print a link and a delete token; no service is deployed yet ([cli.md](docs/cli.md#shakedown-share-checkid)) |
+| `pnpm shakedown unshare <id>` | Delete a share with its saved token ([cli.md](docs/cli.md#shakedown-unshare-share)) |
 | `pnpm shakedown label` / `calibrate` | Label the judge's calibration set by hand, then measure the judge against the labels ([calibration.md](docs/calibration.md)) |
 | `pnpm changeset` | Describe a user-visible change for the next release |
 

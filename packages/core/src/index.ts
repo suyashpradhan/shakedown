@@ -268,6 +268,36 @@ export {
 } from "./orchestrator.js";
 export { listReports, readReport, readRunDetail } from "./report/bundle.js";
 export {
+  createRedactor,
+  type RedactionKind,
+  type Redactor,
+  type RedactorOptions,
+} from "./report/redact.js";
+export {
+  buildShareBundle,
+  readShareBundle,
+  type ShareOptions,
+  shareRunIds,
+  slimModelExchange,
+  type WrittenShare,
+  writeShareBundle,
+} from "./report/share.js";
+export {
+  type DeleteOptions,
+  deleteShare,
+  type Fetch,
+  readUpload,
+  removeUpload,
+  resolveShareServer,
+  type SavedUpload,
+  SavedUploadSchema,
+  SHARE_URL_ENV,
+  saveUpload,
+  shareIdFrom,
+  type UploadOptions,
+  uploadShare,
+} from "./report/share-client.js";
+export {
   newRunId,
   RUN_FILES,
   type RunFile,
@@ -277,6 +307,7 @@ export {
 } from "./run-store.js";
 export {
   inspectSecrets,
+  knownSecrets,
   MODEL_PROVIDERS,
   type ResolvedSecret,
   readEnvFile,

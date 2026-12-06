@@ -79,3 +79,38 @@ export const RunDetailSchema = z.strictObject({
   diff: z.string(),
 });
 export type RunDetail = z.infer<typeof RunDetailSchema>;
+
+/** How many strings of each kind the redactor replaced (ADR 0057). */
+export const RedactionCountsSchema = z.strictObject({
+  secret: z.int().nonnegative(),
+  token: z.int().nonnegative(),
+  header: z.int().nonnegative(),
+  email: z.int().nonnegative(),
+  path: z.int().nonnegative(),
+});
+export type RedactionCounts = z.infer<typeof RedactionCountsSchema>;
+
+/**
+ * What `shakedown share` uploads (ADR 0058): one check's report and every run
+ * it links to, redacted. The share page renders it with the dashboard's own
+ * pages. Model-provider requests keep only their method, URL, status and
+ * timing: their bodies hold the agent's whole conversation, and no page shows them.
+ */
+export const ShareBundleSchema = z.strictObject({
+  schemaVersion: SchemaVersionField,
+  kind: z.literal("shakedown-share"),
+  createdAt: TimestampSchema,
+  shakedownVersion: z.string().min(1),
+  report: ReportBundleSchema,
+  /** The check's runs, then its experiments' runs, each once. */
+  runs: z.array(RunDetailSchema),
+  /** What was left out on purpose, so a share page can say so. */
+  omitted: z.strictObject({
+    /** Bodies and headers of the agent's requests to its model provider. */
+    modelTraffic: z.boolean(),
+    /** Runs the report names whose files couldn't be read. */
+    unreadableRuns: z.array(PathSafeIdSchema),
+  }),
+  redaction: RedactionCountsSchema,
+});
+export type ShareBundle = z.infer<typeof ShareBundleSchema>;
