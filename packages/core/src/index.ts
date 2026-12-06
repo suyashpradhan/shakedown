@@ -3,6 +3,7 @@
 
 // The CLI installs this around `runAll`, so Ctrl+C removes a run's containers.
 export {
+  type AgentProgress,
   dockerVersion,
   installSignalCleanup,
   type SignalCleanupOptions,

@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  type AgentProgress,
   type DockerCliOptions,
   ensureImage,
   makePlaceholder,
@@ -115,6 +116,7 @@ export type AgentRunner = (
     taskId: string;
     maxSteps?: number;
     maxUsd?: number;
+    onProgress?: (progress: AgentProgress) => void;
   },
 ) => Promise<
   Pick<
@@ -136,7 +138,11 @@ export interface FinishedRun {
 }
 
 export type RunEvent =
+  /** Every run this call will try, in order, before any starts (ADR 0049). */
+  | { type: "planned"; runs: readonly PlannedRun[] }
   | { type: "started"; runId: string; run: PlannedRun; position: number; total: number }
+  /** The agent finished a tool call or a model call (ADR 0049). */
+  | ({ type: "progress"; runId: string } & AgentProgress)
   /** The run passed its checks and the judge is reading it. */
   | { type: "judging"; runId: string }
   | ({ type: "finished"; position: number; total: number } & FinishedRun)
@@ -216,6 +222,7 @@ async function runPlan(
   const { loaded, tasks, onEvent = () => {} } = options;
   const store = new RunStore(loaded.paths.outDir);
   const plan = planRuns(tasks, loaded.config, options.arms);
+  onEvent({ type: "planned", runs: plan });
   const runs: FinishedRun[] = [];
   let next = 0;
   let totalCostUsd = 0;
@@ -356,6 +363,7 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
       // Enforced while the agent runs (ADR 0046).
       maxSteps: task.manifest.maxSteps,
       maxUsd: ctx.loaded.config.budget.maxUsdPerRun,
+      onProgress: (progress) => ctx.onEvent({ type: "progress", runId, ...progress }),
     });
     exitReason = result.exitReason;
     costUsd = result.usage.costUsd;

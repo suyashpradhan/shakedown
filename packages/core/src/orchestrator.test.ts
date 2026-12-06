@@ -185,6 +185,7 @@ describe("runAll", () => {
       agent: async (sandbox, spec) => {
         const ls = await sandbox.exec(["ls"], { timeoutMs: 10_000 });
         expect(ls.stdout).toContain("README.md"); // the fixtures were copied in
+        spec.onProgress?.({ modelCalls: 1, costUsd: 0.005, activity: "$ ls" });
         return spec.prompt.startsWith("Task idle")
           ? idleAgent(sandbox, spec)
           : goodAgent(sandbox, spec);
@@ -201,6 +202,21 @@ describe("runAll", () => {
     expect(outcome.totalCostUsd).toBeCloseTo(0.02);
     expect(events.filter((e) => e.type === "started")).toHaveLength(2);
     expect(events.filter((e) => e.type === "finished")).toHaveLength(2);
+    // The plan comes first; each run's progress comes between its start and its end.
+    const [planned] = events;
+    expect(planned?.type === "planned" && planned.runs.map((r) => r.task.manifest.id)).toEqual([
+      "greet",
+      "idle",
+    ]);
+    for (const run of outcome.runs) {
+      const order = events.filter((e) => "runId" in e && e.runId === run.runId).map((e) => e.type);
+      expect(order).toEqual(["started", "progress", "finished"]);
+    }
+    expect(events.find((e) => e.type === "progress")).toMatchObject({
+      modelCalls: 1,
+      costUsd: 0.005,
+      activity: "$ ls",
+    });
 
     const store = new RunStore(loaded.paths.outDir);
     const [first] = outcome.runs;

@@ -25,7 +25,9 @@ import {
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
+import { duration } from "../format.js";
 import { JSON_OPTION, printJson } from "../json.js";
+import { withLiveView } from "../live/with-live-view.js";
 import { formatAnalysis, printAnalysisEvent, scoreLines } from "./analyze.js";
 import { printFixEvent } from "./fix.js";
 import { dollars, integer, printGenerationEvent } from "./generate.js";
@@ -150,35 +152,36 @@ export function registerCheck(program: Command, ctx: CliContext): void {
       // Proving tasks and running agents need Docker. Find out before paying for any model calls.
       await deps.dockerVersion();
 
-      const uninstall = deps.installSignalCleanup({
-        onSignal: () =>
-          io.stderr("\nStopping: removing sandbox containers. Finished runs are saved.\n"),
-      });
-      let outcome: Awaited<ReturnType<typeof deps.runCheckSession>>;
-      try {
-        outcome = await deps.runCheckSession({
-          startUrl: url,
-          loaded,
-          modelKey: modelKey.secret,
-          secrets,
-          budgetUsd,
-          models,
-          repeats,
-          judge,
-          analyze: options.analyze !== false,
-          fix: options.fix !== false,
-          verify: options.verify !== false,
-          generatorModel: options.generatorModel ?? DEFAULT_GENERATOR_MODEL,
-          classifierModel: options.classifierModel ?? DEFAULT_CLASSIFIER_MODEL,
-          fixerModel: options.fixerModel ?? DEFAULT_FIXER_MODEL,
-          count,
-          maxPages,
-          concurrency,
-          onEvent: (event) => printCheckEvent(event, ctx, color),
+      const outcome = await withLiveView(ctx, async (live) => {
+        const uninstall = deps.installSignalCleanup({
+          onSignal: () =>
+            live.io.stderr("\nStopping: removing sandbox containers. Finished runs are saved.\n"),
         });
-      } finally {
-        uninstall();
-      }
+        try {
+          return await deps.runCheckSession({
+            startUrl: url,
+            loaded,
+            modelKey: modelKey.secret,
+            secrets,
+            budgetUsd,
+            models,
+            repeats,
+            judge,
+            analyze: options.analyze !== false,
+            fix: options.fix !== false,
+            verify: options.verify !== false,
+            generatorModel: options.generatorModel ?? DEFAULT_GENERATOR_MODEL,
+            classifierModel: options.classifierModel ?? DEFAULT_CLASSIFIER_MODEL,
+            fixerModel: options.fixerModel ?? DEFAULT_FIXER_MODEL,
+            count,
+            maxPages,
+            concurrency,
+            onEvent: (event) => printCheckEvent(event, live, live.io.color ?? false),
+          });
+        } finally {
+          uninstall();
+        }
+      });
       io.stdout(
         formatCheckSummary(outcome.check, outcome.dir, color, {
           ...(outcome.analysis === undefined ? {} : { analysis: outcome.analysis }),
@@ -368,13 +371,6 @@ export function formatCheckSummary(
 }
 
 /** `45s`, `3m 05s`, `1h 02m`. */
-export function duration(ms: number): string {
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
-  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
-}
 
 /** How many fixes were proposed, and how many held up when measured. */
 export function fixesLine(
@@ -404,3 +400,5 @@ export function checkExitCode(check: CheckSession, minPassRate: number): ExitCod
   if (check.passRate === null || refused) return ExitCode.EnvironmentError;
   return check.passRate < minPassRate ? ExitCode.TasksFailed : ExitCode.Success;
 }
+
+export { duration };
