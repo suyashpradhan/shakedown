@@ -58,6 +58,15 @@ pnpm shakedown view
 
 It prints a local address (`http://127.0.0.1:<port>/`) and opens it in your browser: the score, what it found, each run step by step, the fixes as patches, and the measured lift. Everything is read from `.shakedown/` in the folder you ran `check` in; nothing is uploaded.
 
+To share a check, first see exactly what would leave your machine:
+
+```bash
+pnpm shakedown share --dry-run
+pnpm shakedown view --share .shakedown/shares/<checkId>.json
+```
+
+The first writes the check and its runs as one file, with known keys, tokens, emails and local paths replaced, and says what it replaced. The second shows that file as its share page would look. Uploading (`shakedown share`, which asks first and prints a link and a delete token) needs a share service; none is deployed yet ([cli.md](docs/cli.md#shakedown-share-checkid)).
+
 To rerun a stage on its own, with another model or a bigger budget: `shakedown analyze`, `shakedown fix` and `shakedown verify`. Every command takes `--json` for scripts. All of it is in [docs/cli.md](docs/cli.md).
 
 ## Roadmap

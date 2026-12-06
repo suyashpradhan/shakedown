@@ -640,7 +640,7 @@ That's real output.
 
 **What changes on the way.**
 - **Model-provider requests** keep only their method, URL, status and timing, which is what the Run page shows. Their bodies hold the agent's whole conversation, and their headers its session ids.
-- **Every string is redacted.** Keys Shakedown knows become `[secret NAME]`. That covers the config's keys from the shell or `.env` (live ones too) and every other `.env` value of 8 characters or more. Token shapes become `[redacted token]`, sensitive header values `[redacted]`, emails `[email]`, the project folder `.` and the home folder `~`. The sandbox's placeholders stay.
+- **Every string is redacted.** Keys Shakedown knows become `[secret NAME]`. That covers the config's keys from the shell or `.env` (live ones too) and every other `.env` value of 8 characters or more, except one that's only an address (a lower-case hostname, or an http(s) URL with no user name, password, query, fragment or path segment over 15 characters), since it appears in every URL to that site. Token shapes become `[redacted token]`, sensitive header values `[redacted]`, emails `[email]`, the project folder `.` and the home folder `~`. The sandbox's placeholders stay.
 
 If a known key's value is still there afterwards, it stops with an internal error and writes nothing.
 
@@ -662,7 +662,7 @@ To delete it: shakedown unshare ju4j5hu4leytt3nwuoyuzi34um
 
 That's real output from the share service running locally (`wrangler dev`), with the token cut short here. Anything but `y` or `yes` uploads nothing. There's no default service until one is deployed: set `SHAKEDOWN_SHARE_URL` or pass `--server`.
 
-The token deletes that one share, and only it can. It's saved where only you can read it (`.shakedown/shares/uploads/<id>.json`), so `shakedown unshare` finds it.
+The token deletes that one share, and only it can. It's saved where only you can read it (`.shakedown/shares/uploads/<id>.json`), so `shakedown unshare` finds it. If it can't be saved, it's still printed, with a warning to copy it.
 
 With `--json`, stdout has `dryRun`, `path`, `bytes`, `gzipBytes`, `runs`, `omitted` and `redaction`; after an upload also `id`, `url`, `listed`, `deleteToken`, `savedTo` and `packedBytes`.
 
@@ -672,7 +672,7 @@ Exit codes:
 |---|---|
 | 0 | The bundle was written, and uploaded unless you said no or `--dry-run` |
 | 2 | No share service set, a bad `--server`, no terminal and no `--yes`, no such check, or a bad config |
-| 3 | A check or run file is damaged, or the share service couldn't be reached or refused the upload (`SHARE_FAILED`) |
+| 3 | A check or run file is damaged, replacing a `.env` value broke a field such as a URL (`SHARE_FAILED`, naming the key), or the share service couldn't be reached or refused the upload (`SHARE_FAILED`) |
 | 70 | A known key survived redaction (a bug: please report it, without the file) |
 
 ### `shakedown unshare <share>`
@@ -741,7 +741,7 @@ hint: See the task format in docs/tasks.md.
 | `DOCS_UNREADABLE` | environment | 3 | No page of the docs URL could be read, or its `robots.txt` disallows it or says no to AI input |
 | `LLM_FAILED` | environment | 3 | A call to the model provider failed, or its answer didn't match the expected shape |
 | `BUDGET_EXCEEDED` | config | 2 | The spend limit for model calls (generating tasks, judging) has been reached |
-| `SHARE_FAILED` | environment | 3 | The share service couldn't be reached, refused the request (its own code is in the message), or answered with something that isn't a share |
+| `SHARE_FAILED` | environment | 3 | The share service couldn't be reached, refused the request (its own code is in the message), or answered with something that isn't a share; or replacing a known value broke the bundle's shape (the message names the key) |
 | `INTERNAL` | internal | 70 | Shakedown detected a state that should be impossible: a bug |
 
 Codes are stable once released; new ones are added as features need them. `shakedown doctor` reports them as failed checks; `shakedown run` stops on them, except a single run's `SANDBOX_FAILED`, which becomes that run's `error` verdict.

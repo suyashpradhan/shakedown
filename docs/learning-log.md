@@ -5582,3 +5582,38 @@ The share service now has the spec's public index:
 - **What's at stake is the project's name.** The index is a page the project publishes. One spam or abusive entry costs more trust than a day's wait costs a submitter.
 - **Volume is low at launch.** Hand review is a two-command job (`pnpm review`, then `approve`), with the report one click away.
 - **Nothing is lost by waiting.** The share's link works at once; only its place on the index waits. Automatic filters can come once real submissions show what to filter.
+
+## Review: Phase 5 walkthrough and fixes (step 5.7)
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-5` · **ADRs amended:** [0058](decisions/0058-share-bundle.md), [0061](decisions/0061-share-upload.md); the service's 0003
+
+### What the walkthrough and review found
+
+| # | Problem | Fix |
+|---|---|---|
+| 1 | A `.env` holding an address (say `BASE_URL=https://api.example.com`) made `share` crash with a raw schema dump, exit 70. Every `.env` value of 8+ characters was treated as a secret, and replacing it broke URL fields. Confirmed on a real check. | You chose: skip values that are only an address (`isPlainAddress`); if redaction still breaks a field, stop with `SHARE_FAILED` naming the field and the key |
+| 2 | If saving the delete token failed, the share existed but its token was lost | The token is still printed, with a warning to copy it |
+| 3 | Share service: if writing a listed share's index entry failed, the share stayed but the uploader got a 500 and no token | The share is deleted again before the error is returned |
+| 4 | `unshare http://…/s/<id>/` said "--server must use https" when no `--server` was given | The error names where the address came from: the link, or the saved share |
+| 5 | A newcomer with no share service was only told to set one | The error also suggests `shakedown share --dry-run` |
+| 6 | `--public`'s help didn't mention review | "listed once reviewed" |
+| 7 | The README's "Try it" never mentioned sharing | A paragraph: `share --dry-run`, then `view --share` |
+
+Also checked, nothing to fix: every link a shared page builds from uploaded data is limited to http(s), by the schema or `webHref`, and the share page's CSP blocks `javascript:` anyway. The dashboard renders no raw HTML.
+
+### What it taught
+
+**An address check can let a secret through.** The first hostname pattern accepted a JWT whose last segment happened to be all letters. Hosts are written in lower case; tokens mix cases. Requiring lower case closed it, and the test now lists both kinds.
+
+### Guards
+
+15 public breaks (14 for the fixes, plus the JWT case caught on the first run) and one in the service, all caught: each part of `isPlainAddress`, config keys still listed, the named-key error, the unsaved token, the dry-run hint, the link's name, and the service's rollback.
+
+### Interview question
+
+**Q: Your redactor treats every unknown `.env` value as a secret. Why not, and what did you change?**
+
+**Model answer:**
+- **Over-redacting has a cost.** A base URL is in every request the agent made. Replacing it turned URLs into `https://[secret BASE_URL]/…`, which isn't a URL: the bundle failed its own schema and sharing broke.
+- **So addresses are exempt, narrowly.** Only a lower-case hostname, or an http(s) URL with nothing that can hide a token: no credentials, query or fragment, and no long path segment. Webhook URLs keep their secret in the path, so they stay redacted.
+- **Failures explain themselves.** If a replacement still breaks a field, the error names the field and the key, so the user can act. Leaking was never the risk here: `leaks()` still runs on what's kept.

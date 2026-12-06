@@ -65,3 +65,11 @@ The upload (step 5.5) will send these same bytes, gzipped, so what the user read
 - `.shakedown/shares/` holds one file per check shared or previewed. A later preview replaces it.
 - Every `.env` value of 8 characters or more is kept from leaving, so a long non-secret value there (a URL, say) is redacted too. That's harmless.
 - Experiment runs whose files were deleted are listed in `omitted.unreadableRuns`, so the share page can say why a link has nothing behind it.
+
+## Amendment (2026-12-06, step 5.7 review)
+
+A `.env` value that's only an address is no longer treated as a secret. That's a lower-case hostname, or an http(s) URL with no user name, password, query, fragment or path segment over 15 characters (`isPlainAddress`).
+
+- **Why:** it appears in every URL to that site. Replacing it broke fields that must be URLs, and `share` crashed with a raw schema error. This was confirmed on a real check with the docs host as the value.
+- **What still counts as a secret:** a URL with credentials, a query or a token-length path segment (a webhook URL, say), and every config key, whatever its value.
+- **If redaction still breaks the bundle's shape,** `share` stops with `SHARE_FAILED`, naming the fields and the key, and writes nothing. If no key is to blame, it's an internal error.

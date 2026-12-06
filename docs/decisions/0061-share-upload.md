@@ -13,7 +13,7 @@
 The user chose four things:
 
 1. **Ask before uploading.** The bundle is written and summarized first, then `Upload it to <service>, unlisted: anyone with the link can read it? [y/N]`. Only `y` or `yes` uploads. `--yes` skips the question. With no terminal (CI, a pipe) or with `--json`, `--yes` is required: there's no one to ask, and a question would land in the JSON.
-2. **The delete token is printed and saved.** It goes to `.shakedown/shares/uploads/<shareId>.json`, mode 0600 in a 0700 folder, inside `.shakedown/` (git-ignored). It's saved before anything is printed, so a crash in between can't lose it.
+2. **The delete token is printed and saved.** It goes to `.shakedown/shares/uploads/<shareId>.json`, mode 0600 in a 0700 folder, inside `.shakedown/` (git-ignored). It's saved before anything is printed, so a crash in between can't lose it. If saving fails, the link and token are still printed, with a warning to copy the token, and the command succeeds: the share exists either way (added in the 5.7 review).
 3. **The service comes from `--server` or `SHAKEDOWN_SHARE_URL`**, with no default until one is deployed (step 5.7). With neither, `share` stops before building anything.
 4. **`shakedown unshare <id or link>`** deletes a share. It uses the saved token unless `--token` is given, and asks `--server`, else the service it was shared to, else the link's own site, else `SHAKEDOWN_SHARE_URL`.
 
