@@ -54,12 +54,13 @@ export function OverviewPage({
             </thead>
             <tbody className="divide-y divide-line">
               {tasks.map((t) => (
-                <tr key={t.taskId}>
+                <tr key={t.taskId} data-nav="" tabIndex={-1}>
                   <td className="py-1.5 pr-3">
                     <Link
                       to="/checks/$checkId/tasks"
                       params={{ checkId: bundle.checkId }}
                       hash={t.taskId}
+                      data-nav-open=""
                       className="hover:text-accent"
                     >
                       {t.title}

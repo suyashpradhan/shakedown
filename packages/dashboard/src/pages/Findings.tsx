@@ -1,8 +1,12 @@
 import type { Finding, FixRecord, ReportBundle } from "@shakedown-dev/schemas";
 import { Link } from "@tanstack/react-router";
+import { useState } from "react";
+import { Filter } from "../components/Filter.js";
 import { Command, Panel, Problems } from "../components/ui.js";
+import { findingText } from "../model/filter.js";
 import { fixAnchor, fixForFinding, groupFindings, targetText } from "../model/findings.js";
 import { webHref } from "../model/format.js";
+import { matchesFilter } from "../model/keys.js";
 import { categoryLabel } from "../model/run.js";
 
 // Why runs failed, grouped by cause (ADR 0053). Each finding links into the
@@ -11,6 +15,9 @@ import { categoryLabel } from "../model/run.js";
 export function FindingsPage({ bundle }: { bundle: ReportBundle }) {
   const { analysis } = bundle;
   const failed = bundle.check.runs.filter((r) => r.status === "fail" || r.status === "incomplete");
+  const [query, setQuery] = useState("");
+  const all = analysis?.findings ?? [];
+  const shown = all.filter((f) => matchesFilter(query, ...findingText(f)));
   return (
     <div className="space-y-4">
       <Problems problems={bundle.problems} />
@@ -35,7 +42,16 @@ export function FindingsPage({ bundle }: { bundle: ReportBundle }) {
             {analysis.classifications.length === 1 ? "run" : "runs"}, ranked by how many runs each
             explains.
           </p>
-          {groupFindings(analysis.findings).map((group, i, groups) => (
+          {all.length > 1 ? (
+            <Filter
+              value={query}
+              onChange={setQuery}
+              shown={shown.length}
+              total={all.length}
+              noun="findings"
+            />
+          ) : null}
+          {groupFindings(shown).map((group, i, groups) => (
             <section key={group.category} className="space-y-2">
               {group.notTheDocs && !groups[i - 1]?.notTheDocs ? (
                 <div className="border-t border-line pt-3">
@@ -78,6 +94,8 @@ function FindingCard(props: {
   return (
     <article
       id={finding.id}
+      data-nav=""
+      tabIndex={-1}
       className="scroll-mt-4 border border-line bg-panel target:border-accent"
     >
       <header className="space-y-1 border-b border-line px-3 py-2">
@@ -155,7 +173,7 @@ function FindingCard(props: {
         <div>
           <h5 className="font-mono text-xs uppercase tracking-wider text-dim">Runs</h5>
           <ul className="mt-1 divide-y divide-line">
-            {finding.runs.map((run) => (
+            {finding.runs.map((run, i) => (
               <li key={run.runId} className="space-y-0.5 py-1.5">
                 <p className="text-sm">{run.rootCause}</p>
                 <p className="flex flex-wrap gap-x-3 font-mono text-xs text-dim">
@@ -163,6 +181,7 @@ function FindingCard(props: {
                     to="/checks/$checkId/runs/$runId"
                     params={{ checkId, runId: run.runId }}
                     {...(run.failureStep === undefined ? {} : { hash: `S${run.failureStep}` })}
+                    {...(i === 0 ? { "data-nav-open": "" } : {})}
                     className="text-fg hover:text-accent"
                   >
                     {run.runId}

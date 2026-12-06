@@ -14,8 +14,12 @@ import {
 } from "@tanstack/react-router";
 import { createContext, type ReactNode, useContext, useEffect } from "react";
 import { ApiError, fetchReport, fetchReports, fetchRun } from "./api.js";
+import { Keyboard } from "./components/Keyboard.js";
+import { defaultPair } from "./model/compare.js";
 import { newestReadable } from "./model/derive.js";
 import { site, when } from "./model/format.js";
+import { TABS } from "./model/keys.js";
+import { ComparePage } from "./pages/Compare.js";
 import { ExperimentsPage } from "./pages/Experiments.js";
 import { FindingsPage } from "./pages/Findings.js";
 import { FixesPage } from "./pages/Fixes.js";
@@ -33,6 +37,7 @@ import { TasksPage } from "./pages/Tasks.js";
 //   /checks/<checkId>/findings → Findings
 //   /checks/<checkId>/fixes    → Fixes
 //   /checks/<checkId>/experiments → Experiments
+//   /compare?a=<checkId>&b=<checkId> → Compare
 
 export const reportsQuery = { queryKey: ["reports"], queryFn: fetchReports } as const;
 export const reportQuery = (checkId: string) =>
@@ -99,8 +104,24 @@ const runRoute = createRoute({
   },
 });
 
+interface CompareSearch {
+  a?: string;
+  b?: string;
+}
+
+const compareRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/compare",
+  validateSearch: (search: Record<string, unknown>): CompareSearch => ({
+    ...(typeof search.a === "string" ? { a: search.a } : {}),
+    ...(typeof search.b === "string" ? { b: search.b } : {}),
+  }),
+  component: CompareRoute,
+});
+
 export const routeTree = rootRoute.addChildren([
   indexRoute,
+  compareRoute,
   checkRoute.addChildren([
     overviewRoute,
     tasksRoute,
@@ -152,10 +173,93 @@ function Root() {
           <span className="text-accent">▌</span>shakedown
         </Link>
         {reports.data && reports.data.length > 0 ? <CheckPicker reports={reports.data} /> : null}
+        <Link
+          to="/compare"
+          className="font-mono text-xs text-dim hover:text-fg"
+          activeProps={{ className: "!text-fg" }}
+        >
+          Compare
+        </Link>
       </header>
       <main className="mx-auto max-w-6xl px-4 py-4">
         <Outlet />
       </main>
+      <Keyboard />
+    </div>
+  );
+}
+
+function CompareRoute() {
+  const { a, b } = compareRoute.useSearch();
+  const reports = useQuery(reportsQuery);
+  if (reports.isPending) return <Loading />;
+  if (reports.isError) return <ErrorBox error={reports.error} />;
+  if (a === undefined || b === undefined) {
+    const pair = defaultPair(reports.data);
+    if (pair === undefined) {
+      return (
+        <Message title="Nothing to compare yet">
+          Compare needs two checks that can be read. Run another, for example after changing the
+          docs:{" "}
+          <code className="bg-line px-1.5 py-0.5 font-mono text-xs">
+            shakedown check &lt;docs url&gt;
+          </code>
+        </Message>
+      );
+    }
+    return <Navigate to="/compare" search={pair} replace />;
+  }
+  return <ComparePicked a={a} b={b} reports={reports.data} />;
+}
+
+function ComparePicked(props: { a: string; b: string; reports: readonly ReportListing[] }) {
+  const { a, b, reports } = props;
+  const navigate = useNavigate();
+  const left = useQuery(reportQuery(a));
+  const right = useQuery(reportQuery(b));
+  const choose = (side: "a" | "b", checkId: string) => {
+    void navigate({ to: "/compare", search: { a, b, [side]: checkId } });
+  };
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3 font-mono text-xs text-dim">
+        <h1 className="text-sm text-fg">Compare</h1>
+        {(["a", "b"] as const).map((side) => (
+          <label key={side} className="flex items-center gap-1.5">
+            {side.toUpperCase()}
+            <select
+              className="max-w-80 border border-line bg-panel px-1.5 py-0.5 text-fg"
+              value={props[side]}
+              onChange={(e) => choose(side, e.target.value)}
+            >
+              {reports.map((r) => (
+                <option key={r.checkId} value={r.checkId} disabled={r.problem !== undefined}>
+                  {r.problem
+                    ? `${r.checkId} (unreadable)`
+                    : `${when(r.startedAt)}  ${site(r.startUrl)}`}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+        <Link
+          to="/compare"
+          search={{ a: b, b: a }}
+          className="border border-line px-2 py-0.5 hover:text-fg"
+        >
+          Swap
+        </Link>
+      </div>
+      {a === b ? <p className="text-sm text-dim">A and B are the same check.</p> : null}
+      {left.isError ? (
+        <ErrorBox error={left.error} />
+      ) : right.isError ? (
+        <ErrorBox error={right.error} />
+      ) : left.isPending || right.isPending ? (
+        <Loading />
+      ) : (
+        <ComparePage a={left.data} b={right.data} />
+      )}
     </div>
   );
 }
@@ -235,14 +339,7 @@ function CheckLayout() {
         >
           Overview
         </Link>
-        {(
-          [
-            ["/checks/$checkId/tasks", "Tasks"],
-            ["/checks/$checkId/findings", "Findings"],
-            ["/checks/$checkId/fixes", "Fixes"],
-            ["/checks/$checkId/experiments", "Experiments"],
-          ] as const
-        ).map(([to, label]) => (
+        {TABS.slice(1).map(({ path: to, label }) => (
           <Link
             key={to}
             to={to}

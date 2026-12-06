@@ -51,6 +51,8 @@ function ExperimentCard({ bundle, record }: { bundle: ReportBundle; record: Expe
   return (
     <article
       id={record.fixId}
+      data-nav=""
+      tabIndex={-1}
       className="scroll-mt-4 border border-line bg-panel target:border-accent"
     >
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-line px-3 py-2">
@@ -59,6 +61,7 @@ function ExperimentCard({ bundle, record }: { bundle: ReportBundle; record: Expe
             to="/checks/$checkId/fixes"
             params={{ checkId: bundle.checkId }}
             hash={record.fixId}
+            data-nav-open=""
             className="hover:text-accent"
           >
             {title}

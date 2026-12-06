@@ -22,6 +22,27 @@ export function timeline(trajectory: readonly TrajectoryStep[]): TimelineStep[] 
     .sort((a, b) => a.index - b.index);
 }
 
+/** A step's words, for the filter: what it said, ran, called, edited or got back. */
+export function stepText(step: TimelineStep): string {
+  switch (step.kind) {
+    case "message":
+    case "reasoning":
+      return step.text;
+    case "tool_call":
+      return `${step.tool} ${JSON.stringify(step.input)}`;
+    case "tool_result":
+      return step.output.text;
+    case "shell":
+      return `${step.command} ${step.output?.text ?? ""}`;
+    case "file_edit":
+      return `${step.operation} ${step.path}`;
+    case "http":
+      return step.exchangeId;
+    case "error":
+      return `${step.source} ${step.message}`;
+  }
+}
+
 export interface Usage {
   inputTokens: number;
   outputTokens: number;

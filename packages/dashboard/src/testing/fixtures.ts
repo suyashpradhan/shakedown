@@ -565,3 +565,67 @@ export function experiments(): CheckExperiments {
     ],
   };
 }
+
+export const LATER_ID = "20261205-090000-open-meteo-com-later";
+
+/**
+ * A later check of the same site, for Compare: Haiku only, the forecast task
+ * unchanged, the air quality task reworded, and a new geocoding task.
+ */
+export function laterBundle(): ReportBundle {
+  const tasks = [
+    task("hourly-forecast", "Print tomorrow's hourly temperature for Berlin"),
+    {
+      ...task("air-quality", "Show today's air quality index"),
+      prompt: "Write aqi.mjs to print today's European AQI for Berlin.",
+    },
+    task("geocode", "Find Berlin's coordinates"),
+  ];
+  const row = (taskId: string, title: string, pass: number, fail: number) => ({
+    taskId,
+    title,
+    runs: pass + fail,
+    pass,
+    fail,
+    incomplete: 0,
+    error: 0,
+    passRate: pass / (pass + fail),
+    docsPagesRead: 1,
+    passedWithoutDocs: 0,
+  });
+  return bundle({
+    checkId: LATER_ID,
+    check: check({
+      checkId: LATER_ID,
+      startedAt: "2026-12-05T09:00:00.000Z",
+      endedAt: "2026-12-05T09:00:50.000Z",
+      models: [haiku],
+      costUsd: { generation: 0, agents: 0.02, judge: 0, total: 0.02 },
+      runs: [
+        run(1, "hourly-forecast", haiku, "pass"),
+        run(2, "hourly-forecast", haiku, "pass"),
+        run(3, "air-quality", haiku, "pass"),
+        run(4, "air-quality", haiku, "fail"),
+        run(5, "geocode", haiku, "pass"),
+        run(6, "geocode", haiku, "pass"),
+      ],
+      tasks: [
+        row("hourly-forecast", "Print tomorrow's hourly temperature for Berlin", 2, 0),
+        row("air-quality", "Show today's air quality index", 1, 1),
+        row("geocode", "Find Berlin's coordinates", 2, 0),
+      ],
+      passRate: 5 / 6,
+      docsPagesRead: 1,
+      passedWithoutDocs: 0,
+    }),
+    tasks,
+    analysis: {
+      ...analysis({ ...SCORE, value: 90 }),
+      checkId: LATER_ID,
+      classifications: [],
+      findings: [],
+    },
+    fixes: null,
+    experiments: null,
+  });
+}

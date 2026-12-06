@@ -1,18 +1,33 @@
 import type { CheckRun, CheckSpec, ReportBundle } from "@shakedown-dev/schemas";
 import { Link } from "@tanstack/react-router";
+import { useState } from "react";
+import { Filter } from "../components/Filter.js";
 import { Counts, Problems, RateBar, WEAK } from "../components/ui.js";
 import { type TaskRow, taskRows } from "../model/derive.js";
+import { taskText } from "../model/filter.js";
 import { NONE, percent } from "../model/format.js";
+import { matchesFilter } from "../model/keys.js";
 import { runsOfTask } from "../model/run.js";
 
 /** Every task the check ran: its prompt, its checks, how often agents passed it. */
 export function TasksPage({ bundle }: { bundle: ReportBundle }) {
   const rows = taskRows(bundle);
+  const [query, setQuery] = useState("");
+  const shown = rows.filter((row) => matchesFilter(query, ...taskText(row)));
   return (
     <div className="space-y-4">
       <Problems problems={bundle.problems} />
       {rows.length === 0 ? <p className="text-sm text-dim">No task ran.</p> : null}
-      {rows.map((row) => (
+      {rows.length > 1 ? (
+        <Filter
+          value={query}
+          onChange={setQuery}
+          shown={shown.length}
+          total={rows.length}
+          noun="tasks"
+        />
+      ) : null}
+      {shown.map((row) => (
         <TaskCard
           key={row.taskId}
           row={row}
@@ -29,6 +44,8 @@ function TaskCard({ row, runs, checkId }: { row: TaskRow; runs: CheckRun[]; chec
   return (
     <article
       id={row.taskId}
+      data-nav=""
+      tabIndex={-1}
       className="scroll-mt-4 border border-line bg-panel target:border-accent"
     >
       <header className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-b border-line px-3 py-2">
@@ -170,7 +187,7 @@ function Runs({ runs, checkId }: { runs: CheckRun[]; checkId: string }) {
           </tr>
         </thead>
         <tbody>
-          {runs.map((r) => (
+          {runs.map((r, i) => (
             <tr key={r.runId}>
               <td
                 title={r.status}
@@ -184,6 +201,7 @@ function Runs({ runs, checkId }: { runs: CheckRun[]; checkId: string }) {
                 <Link
                   to="/checks/$checkId/runs/$runId"
                   params={{ checkId, runId: r.runId }}
+                  {...(i === 0 ? { "data-nav-open": "" } : {})}
                   className="hover:text-accent"
                 >
                   {r.runId}

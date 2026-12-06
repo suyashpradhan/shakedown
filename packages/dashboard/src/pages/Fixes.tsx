@@ -1,8 +1,11 @@
 import type { Finding, FixKind, FixRecord, ReportBundle } from "@shakedown-dev/schemas";
 import { Link } from "@tanstack/react-router";
+import { useState } from "react";
 import { CopyButton } from "../components/CopyButton.js";
 import { DiffView } from "../components/DiffView.js";
+import { Filter } from "../components/Filter.js";
 import { Command, ExternalLink, Panel, Problems } from "../components/ui.js";
+import { fixText } from "../model/filter.js";
 import {
   experimentForFix,
   findingOf,
@@ -14,6 +17,7 @@ import {
   patchText,
 } from "../model/findings.js";
 import { usd } from "../model/format.js";
+import { matchesFilter } from "../model/keys.js";
 import { categoryLabel } from "../model/run.js";
 
 // What the fixer proposed for each finding (ADR 0053): the change itself, why,
@@ -27,9 +31,20 @@ const KIND_WORDS: Record<FixKind, string> = {
 
 export function FixesPage({ bundle }: { bundle: ReportBundle }) {
   const records = bundle.fixes?.fixes ?? [];
+  const [query, setQuery] = useState("");
+  const shown = records.filter((fix) => matchesFilter(query, ...fixText(bundle, fix)));
   return (
     <div className="space-y-4">
       <Problems problems={bundle.problems} />
+      {records.length > 1 ? (
+        <Filter
+          value={query}
+          onChange={setQuery}
+          shown={shown.length}
+          total={records.length}
+          noun="fixes"
+        />
+      ) : null}
       {records.length === 0 ? (
         <Panel title="Fixes">
           <p className="text-sm text-dim">
@@ -49,7 +64,7 @@ export function FixesPage({ bundle }: { bundle: ReportBundle }) {
           </p>
         </Panel>
       ) : (
-        records.map((fix) => <FixCard key={fixAnchor(fix)} bundle={bundle} fix={fix} />)
+        shown.map((fix) => <FixCard key={fixAnchor(fix)} bundle={bundle} fix={fix} />)
       )}
     </div>
   );
@@ -68,6 +83,8 @@ function FixCard({ bundle, fix }: { bundle: ReportBundle; fix: FixRecord }) {
   return (
     <article
       id={fixAnchor(fix)}
+      data-nav=""
+      tabIndex={-1}
       className="scroll-mt-4 border border-line bg-panel target:border-accent"
     >
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-line px-3 py-2">
@@ -243,6 +260,7 @@ function Measured({ bundle, fix }: { bundle: ReportBundle; fix: ProposedFix }) {
       to="/checks/$checkId/experiments"
       params={{ checkId: bundle.checkId }}
       hash={fix.id}
+      data-nav-open=""
       className={
         record.status === "measured" && record.outcome === "worse"
           ? "text-accent hover:text-fg"

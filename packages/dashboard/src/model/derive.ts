@@ -111,7 +111,8 @@ export function siteTrend(listing: readonly ReportListing[], bundle: ReportBundl
     }));
 }
 
-function hostOf(url: string): string {
+/** A URL's host, or the text itself when it isn't a URL. */
+export function hostOf(url: string): string {
   try {
     return new URL(url).host;
   } catch {

@@ -7,11 +7,14 @@ import {
   FIX_ID,
   fixes,
   judgedRun,
+  LATER_ID,
+  laterBundle,
   listing,
   runDetail,
   SCORE,
 } from "../testing/fixtures.js";
 import { renderApp, renderPage, text } from "../testing/render.js";
+import { ComparePage } from "./Compare.js";
 import { ExperimentsPage } from "./Experiments.js";
 import { FindingsPage } from "./Findings.js";
 import { FixesPage } from "./Fixes.js";
@@ -251,9 +254,9 @@ describe("Run detail", () => {
 
   it("marks the failure step in the timeline", async () => {
     const html = await renderPage(<RunPage bundle={bundle()} run={runDetail()} />);
-    const step = /<li id="S5" class="([^"]*)"/.exec(html);
+    const step = /<li id="S5"[^>]*class="([^"]*)"/.exec(html);
     expect(step?.[1]).toContain("border-accent");
-    expect(/<li id="S6" class="([^"]*)"/.exec(html)?.[1]).not.toContain("border-accent");
+    expect(/<li id="S6"[^>]*class="([^"]*)"/.exec(html)?.[1]).not.toContain("border-accent");
     expect(text(html)).toContain("The failure step");
   });
 
@@ -601,5 +604,133 @@ describe("Experiments", () => {
       await renderPage(<ExperimentsPage bundle={bundle({ experiments: null, fixes: null })} />),
     );
     expect(none).toContain("No fix to measure yet.");
+  });
+});
+
+describe("Compare", () => {
+  it("lines up the headline numbers, the models and the causes, B against A", async () => {
+    const page = text(await renderPage(<ComparePage a={bundle()} b={laterBundle()} />));
+    expect(page).toMatch(/A open-meteo\.com\/en\/docs .* B open-meteo\.com\/en\/docs/);
+    expect(page).toContain("Shakedown Score 54 90 +36 pts");
+    expect(page).toContain("Pass rate 57% 83% +26 pts");
+    expect(page).toContain("Runs 8 6 −2");
+    expect(page).toContain("Took 1m 05s 50s −15s");
+    expect(page).toContain("openrouter/openai/gpt-4.1-nano 33% not run —");
+    expect(page).toContain("Docs gap 2 0 −2");
+    expect(page).toContain("Task defect 1 0 −1");
+  });
+
+  it("compares a task only when both checks ran it word for word", async () => {
+    const html = await renderPage(<ComparePage a={bundle()} b={laterBundle()} />);
+    const page = text(html);
+    expect(page).toContain("Print tomorrow's hourly temperature for Berlin 75% 100% +25 pts");
+    expect(page).toContain(
+      "Same id, but the prompt, checks or limits changed: not compared Show today's air quality index 33% in A, 50% in B",
+    );
+    expect(page).toContain("Only in B Find Berlin's coordinates 100%");
+    expect(page).not.toMatch(/Show today's air quality index 33% 50%/);
+    expect(page).not.toContain("Only in A");
+    expect(page).toContain("1 of 3 tasks are the same in both");
+    expect(html).toContain(`href="/checks/${LATER_ID}/tasks#geocode"`);
+  });
+
+  it("shows a change the wrong way in the accent colour", async () => {
+    const worse = await renderPage(<ComparePage a={laterBundle()} b={bundle()} />);
+    expect(worse).toMatch(/text-accent">−36 pts</);
+    expect(worse).toMatch(/text-accent">\+2</); // more failed runs from a docs gap
+    const better = await renderPage(<ComparePage a={bundle()} b={laterBundle()} />);
+    expect(better).toMatch(/text-dim">\+36 pts</);
+    // Runs and cost have no better direction.
+    expect(better).toMatch(/text-dim">−2</);
+  });
+
+  it("says when causes can't be compared yet", async () => {
+    const page = text(
+      await renderPage(<ComparePage a={bundle({ analysis: null })} b={laterBundle()} />),
+    );
+    expect(page).toContain("Shown once both checks are analysed.");
+  });
+
+  it("is reached from the header, with both checks picked in the address", async () => {
+    const html = await renderApp(`/compare?a=${CHECK_ID}&b=${LATER_ID}`, {
+      reports: listing(),
+      report: bundle(),
+      others: [laterBundle()],
+    });
+    expect(html).toContain('href="/compare"');
+    expect(html).toContain("Shakedown Score");
+    expect(html).toContain(`href="/compare?a=${LATER_ID}&amp;b=${CHECK_ID}"`); // Swap
+    expect(html).toMatch(/<option value="20261202-120000-open-meteo-com-0003" disabled="">/);
+    expect(html).not.toContain("A and B are the same check.");
+  });
+
+  it("says when A and B are the same check", async () => {
+    const html = await renderApp(`/compare?a=${CHECK_ID}&b=${CHECK_ID}`, {
+      reports: listing(),
+      report: bundle(),
+    });
+    expect(text(html)).toContain("A and B are the same check.");
+  });
+
+  it("explains what's missing when fewer than two checks can be read", async () => {
+    const page = text(await renderApp("/compare", { reports: listing().slice(-2) }));
+    expect(page).toContain("Nothing to compare yet");
+    expect(page).toContain("shakedown check <docs url>");
+  });
+});
+
+describe("Keyboard and filters", () => {
+  it("marks each page's items for j and k, and the link Enter opens", async () => {
+    const tasks = await renderPage(<TasksPage bundle={bundle()} />);
+    expect(tasks.match(/<article id="[^"]+" data-nav="" tabindex="-1"/g)).toHaveLength(2);
+    // Enter on a task opens its first run, not its first link (the docs page, in a new tab).
+    expect(tasks.match(/<a data-nav-open="" [^>]*href="[^"]*\/runs\/run-[15]"/g)).toHaveLength(2);
+    expect(tasks.match(/data-nav-open/g)).toHaveLength(2);
+
+    const findings = await renderPage(<FindingsPage bundle={bundle()} />);
+    expect(findings.match(/data-nav=""/g)).toHaveLength(2);
+    // Enter opens a finding's first run, at its failure step.
+    expect(findings).toMatch(/<a data-nav-open="" [^>]*href="[^"]*\/runs\/run-6#S\d+"/);
+    expect(findings.match(/data-nav-open/g)).toHaveLength(2);
+
+    const fixesHtml = await renderPage(<FixesPage bundle={bundle()} />);
+    expect(fixesHtml).toMatch(
+      /<a data-nav-open="" [^>]*href="[^"]*\/experiments#docs-gap-3f2a1c9e-patch"/,
+    );
+
+    const experimentsHtml = await renderPage(<ExperimentsPage bundle={bundle()} />);
+    expect(experimentsHtml).toMatch(
+      /<a data-nav-open="" [^>]*href="[^"]*\/fixes#docs-gap-3f2a1c9e-patch"/,
+    );
+
+    const overview = await renderApp(CHECK_URL, { reports: listing(), report: bundle() });
+    expect(overview.match(/<tr data-nav="" tabindex="-1">/g)).toHaveLength(2);
+    expect(overview.match(/<a data-nav-open="" [^>]*href="[^"]*\/tasks#/g)).toHaveLength(2);
+
+    const run = await renderPage(<RunPage bundle={bundle()} run={runDetail()} />);
+    expect(run).toMatch(/<li id="S0" data-nav="" tabindex="-1"/);
+  });
+
+  it("gives each list a filter box that / focuses, when there's more than one item", async () => {
+    const tasks = await renderPage(<TasksPage bundle={bundle()} />);
+    expect(tasks).toContain('type="search" data-filter="" aria-label="Filter tasks"');
+    const findings = await renderPage(<FindingsPage bundle={bundle()} />);
+    expect(findings).toContain('aria-label="Filter findings"');
+    const run = await renderPage(<RunPage bundle={bundle()} run={runDetail()} />);
+    expect(run).toContain('aria-label="Filter steps"');
+    expect(await renderPage(<FixesPage bundle={bundle()} />)).toContain(
+      'aria-label="Filter fixes"',
+    );
+    // One fix: nothing to filter.
+    const all = fixes();
+    const one = await renderPage(
+      <FixesPage bundle={bundle({ fixes: { ...all, fixes: all.fixes.slice(0, 1) } })} />,
+    );
+    expect(one).not.toContain("data-filter");
+  });
+
+  it("keeps the shortcuts overlay closed until ? is pressed", async () => {
+    const html = await renderApp(CHECK_URL, { reports: listing(), report: bundle() });
+    expect(html).not.toContain('role="dialog"');
   });
 });

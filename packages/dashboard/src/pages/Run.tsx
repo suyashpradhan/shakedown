@@ -9,10 +9,12 @@ import type {
   VerdictStatus,
 } from "@shakedown-dev/schemas";
 import { Link } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { DiffView } from "../components/DiffView.js";
+import { Filter } from "../components/Filter.js";
 import { Command, ExternalLink, Panel } from "../components/ui.js";
 import { duration, NONE, usd, when } from "../model/format.js";
+import { matchesFilter } from "../model/keys.js";
 import {
   categoryLabel,
   checkRunOf,
@@ -23,6 +25,7 @@ import {
   offset,
   requests,
   runDurationMs,
+  stepText,
   type TimelineStep,
   timeline,
   usage,
@@ -319,36 +322,51 @@ function Judge({ judge, run }: { judge: JudgeResult; run: RunDetail }) {
 
 function Timeline({ run, failureStep }: { run: RunDetail; failureStep: number | undefined }) {
   const steps = timeline(run.trajectory);
+  const [query, setQuery] = useState("");
+  const shown = steps.filter((step) => matchesFilter(query, `S${step.index}`, stepText(step)));
   return (
     <Panel title={`Steps (${steps.length})`}>
       {steps.length === 0 ? (
         <p className="text-sm text-dim">The agent took no steps.</p>
       ) : (
-        <ol className="space-y-1">
-          {steps.map((step) => {
-            const failed = step.index === failureStep;
-            return (
-              <li
-                key={step.index}
-                id={`S${step.index}`}
-                className={`grid scroll-mt-4 grid-cols-[3.5rem_3rem_1fr] gap-x-2 border-l-2 py-0.5 pl-2 target:bg-accent/10 ${
-                  failed ? "border-accent" : "border-transparent"
-                }`}
-              >
-                <a href={`#S${step.index}`} className="font-mono text-xs text-dim hover:text-fg">
-                  S{step.index}
-                </a>
-                <span className="font-mono text-xs text-faint">{offset(run.meta, step.at)}</span>
-                <div className="min-w-0">
-                  {failed ? (
-                    <p className="font-mono text-xs text-accent">The failure step</p>
-                  ) : null}
-                  <StepBody step={step} run={run} />
-                </div>
-              </li>
-            );
-          })}
-        </ol>
+        <>
+          <div className="mb-2">
+            <Filter
+              value={query}
+              onChange={setQuery}
+              shown={shown.length}
+              total={steps.length}
+              noun="steps"
+            />
+          </div>
+          <ol className="space-y-1">
+            {shown.map((step) => {
+              const failed = step.index === failureStep;
+              return (
+                <li
+                  key={step.index}
+                  id={`S${step.index}`}
+                  data-nav=""
+                  tabIndex={-1}
+                  className={`grid scroll-mt-4 grid-cols-[3.5rem_3rem_1fr] gap-x-2 border-l-2 py-0.5 pl-2 target:bg-accent/10 ${
+                    failed ? "border-accent" : "border-transparent"
+                  }`}
+                >
+                  <a href={`#S${step.index}`} className="font-mono text-xs text-dim hover:text-fg">
+                    S{step.index}
+                  </a>
+                  <span className="font-mono text-xs text-faint">{offset(run.meta, step.at)}</span>
+                  <div className="min-w-0">
+                    {failed ? (
+                      <p className="font-mono text-xs text-accent">The failure step</p>
+                    ) : null}
+                    <StepBody step={step} run={run} />
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        </>
       )}
     </Panel>
   );

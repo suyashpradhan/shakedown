@@ -16,11 +16,19 @@ import { makeQueryClient, makeRouter, reportQuery, reportsQuery, runQuery } from
 /** The whole app at `path`, with the API's answers already loaded. */
 export async function renderApp(
   path: string,
-  data: { reports?: ReportListing[]; report?: ReportBundle; run?: RunDetail } = {},
+  data: {
+    reports?: ReportListing[];
+    report?: ReportBundle;
+    /** More reports, for pages that load two (Compare). */
+    others?: ReportBundle[];
+    run?: RunDetail;
+  } = {},
 ): Promise<string> {
   const queries = makeQueryClient();
   if (data.reports) queries.setQueryData(reportsQuery.queryKey, data.reports);
-  if (data.report) queries.setQueryData(reportQuery(data.report.checkId).queryKey, data.report);
+  for (const report of [data.report, ...(data.others ?? [])]) {
+    if (report) queries.setQueryData(reportQuery(report.checkId).queryKey, report);
+  }
   if (data.run) queries.setQueryData(runQuery(data.run.runId).queryKey, data.run);
   const router = makeRouter(createMemoryHistory({ initialEntries: [path] }));
   await router.load();
