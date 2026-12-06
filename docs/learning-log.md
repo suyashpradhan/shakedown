@@ -5262,3 +5262,94 @@ Guards broken on purpose, 21 of 21 caught:
 - **Rewrite strings, never structure.** The output still fits the schema, so the same viewer renders it, and nothing downstream needs to know redaction happened.
 - **Keep a hard check separate from the rules.** `leaks()` searches the result for known keys, in every form, and the upload refuses to proceed if it finds one. Rules can have bugs; the check is simple enough to trust.
 - **Test both directions.** Each pattern has a case it must catch and ordinary text it must leave alone. Then break each rule and watch a test fail. One of mine didn't at first: a key containing another key.
+
+## Feature: the share bundle, and `shakedown share --dry-run`
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-5`
+**ADR:** [0058](decisions/0058-share-bundle.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `schemas/src/report.ts` | `ShareBundleSchema`, `RedactionCountsSchema` |
+| `core/src/report/share.ts` | `shareRunIds`, `slimModelExchange`, `buildShareBundle` (read, slim, redact, check), `writeShareBundle` |
+| `core/src/secrets.ts` | `knownSecrets`: every value that must not leave, live keys and other `.env` values included |
+| `cli/src/commands/share.ts` | `shakedown share [checkId] --dry-run`: writes the file, prints what's in it |
+| Tests | `share.test.ts` in core (8) and cli (3), `knownSecrets` (3) |
+
+### Why it exists
+
+The redactor (5.1) cleans strings. Something has to decide what goes into the upload, run it through the redactor, prove nothing known survived, and let the user read the result before anything leaves. That is this step. Upload comes in 5.5.
+
+### How it works
+
+**Measure first.** A full Entur share would be 86 MB, 83 MB of it the agent's model calls. Each call carries the whole conversation so far, and the Run page shows only method, URL, status and time for them. So the bundle keeps exactly that: 4.0 MB as written, 0.6 MB gzipped. Product requests stay whole.
+
+**Every run the pages link to.** The check's runs, then each measured experiment's baseline and fix runs, deduplicated. A run whose files are gone doesn't stop the share; it's listed in `omitted.unreadableRuns`.
+
+**Known secrets, generously.**
+- **Config keys:** every key the config uses, from the shell or `.env`. Live keys are included: `check` refuses to run with one, but an old run could still hold it.
+- **Other `.env` values:** every one of 8 characters or more, because `.env` holds secrets by convention.
+
+**Redact, parse, then check.** The redacted value is parsed with `ShareBundleSchema`. Then `leaks()` searches every string for every known value, in any form. If one is there, nothing is written. To test that path I needed a real way to fail the check: a key whose value is the redactor's own marker (`[email]`) survives redaction by construction.
+
+**The preview is the upload.** The file is pretty-printed so a person can read it, and the reported compressed size is these same bytes gzipped. 5.5 will send exactly them.
+
+### How to test it manually
+
+```bash
+pnpm shakedown share --dry-run
+```
+
+On the Entur check: 56 runs (36 from the check, 20 from experiments), 4.0 MB, 0.6 MB compressed, 1 header value and 18 emails redacted. Then check the file yourself:
+
+```bash
+grep -c "$HOME" .shakedown/shares/*.json
+```
+
+Expect 0. The same for `$(whoami)`, and for an email pattern. `ls -l` shows `-rw-------`.
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+994 passed. The 23 failures are the Docker tests, because Docker Desktop was stopped.
+
+Guards broken on purpose, 19 of 19 caught:
+
+| Break | Caught by |
+|---|---|
+| Model calls not slimmed (**didn't compile at first**; reshaped) | "keeps a model call's method, URL, status and timing…", "redacts the key, emails and paths, and slims model calls" |
+| Model request body / headers / response body kept (3 breaks) | "keeps a model call's method, URL, status and timing…" |
+| Experiment runs left out | "lists the check's runs, then each measured experiment's…" |
+| A run listed twice | the same, and "joins the report and every run it links to…" |
+| An unreadable run sinks the bundle | "joins the report and every run it links to, and lists the runs it couldn't read" |
+| No leak check | "refuses, writing nothing, if a known key's value is still there…" |
+| Report / runs not redacted (2 breaks) | the CLI's `--dry-run` test; "joins the report…" |
+| Paths not passed to the redactor | "redacts the key, emails and paths…" |
+| Compressed size from other bytes | "writes readable JSON… and gives both sizes" |
+| `knownSecrets` ignores the shell / skips other `.env` values / takes short ones / lists a value twice (4 breaks) | the three `knownSecrets` tests |
+| CLI ignores `.env` | "--dry-run writes the redacted bundle…" |
+| CLI runs without `--dry-run` | "refuses to run without --dry-run…" |
+| CLI doesn't print the redaction | "--dry-run writes the redacted bundle…" |
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A page starts showing model-call bodies | Empty on share pages | Keep that field in `slimModelExchange`, and re-measure the size |
+| Product responses grow (bigger previews) | Bigger bundles | The upload limit (5.4) refuses with a clear error |
+| A long, harmless `.env` value | It's redacted where it appears | Accepted; it's the safe direction |
+| A run's files deleted | Listed as unreadable; its link on the share page has nothing | Re-run the check, or accept it |
+
+### Interview question
+
+**Q: Your export was 86 MB. How did you get it to 4 MB without losing anything the viewer shows?**
+
+**Model answer:**
+- **Measure what's big before cutting.** By category, model-provider traffic was 83 of the 86 MB: every call re-sends the whole conversation.
+- **Cut to what the consumer uses.** The Run page already shows only method, URL, status and time for those calls, so the bundle keeps exactly those fields. It's the same schema with fewer fields filled, so the viewer needs no change.
+- **Smaller is also safer.** The dropped bodies are the agent's full prompts and the headers its session ids: the most private part of a run, and now never uploaded.
+- **Keep what the user previews identical to what's sent.** The preview file is the upload's bytes, before gzip. "What you saw is what went" is easy to promise when it's literally the same bytes.

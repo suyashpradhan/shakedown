@@ -590,6 +590,52 @@ Exit codes:
 | 0 | Stopped with Ctrl+C |
 | 2 | A bad option or config, or the `--port` is taken |
 
+### `shakedown share [checkId]`
+
+Builds a check's share bundle: its report and every run it links to, redacted ([ADR 0057](decisions/0057-redactor.md), [ADR 0058](decisions/0058-share-bundle.md)). For now it only works with `--dry-run`, which writes the bundle for you to read and uploads nothing. Uploading arrives with the share service.
+
+| Option | Description |
+|---|---|
+| `[checkId]` | Which check, as named under `.shakedown/checks/`. Default: the newest |
+| `-c, --config <path>` | Config file to use, for its `outDir`, its keys and the folder its `.env` is in. Default: `shakedown.config.ts` here, if there is one |
+| `--dry-run` | Write the bundle to `.shakedown/shares/<checkId>.json` and say what's in it. Required for now |
+
+```
+$ shakedown share 20261204-182216-developer-entur-org-64a5 --dry-run
+Share bundle for 20261204-182216-developer-entur-org-64a5 (https://developer.entur.org/pages-journeyplanner-journeyplanner/)
+  56 runs: 36 from the check, 20 from experiments
+  4.0 MB, 0.6 MB compressed
+Redacted: 0 known keys · 0 tokens · 1 header value · 18 emails · 0 local paths
+Left out: the bodies and headers of the agents' requests to their model provider
+Wrote .shakedown/shares/20261204-182216-developer-entur-org-64a5.json: read it to see exactly what would be uploaded.
+Nothing was uploaded.
+```
+
+That's real output.
+
+**What goes in.**
+- **The report:** the check, tasks, analysis, fixes and experiments.
+- **Every run it links to:** the check's own runs, then each measured experiment's.
+
+**What changes on the way.**
+- **Model-provider requests** keep only their method, URL, status and timing, which is what the Run page shows. Their bodies hold the agent's whole conversation, and their headers its session ids.
+- **Every string is redacted.** Keys Shakedown knows become `[secret NAME]`. That covers the config's keys from the shell or `.env` (live ones too) and every other `.env` value of 8 characters or more. Token shapes become `[redacted token]`, sensitive header values `[redacted]`, emails `[email]`, the project folder `.` and the home folder `~`. The sandbox's placeholders stay.
+
+If a known key's value is still there afterwards, it stops with an internal error and writes nothing.
+
+The file is readable JSON, only you can read it, and it's inside `.shakedown/`, which git ignores. A later preview replaces it. The upload will send the same bytes, compressed.
+
+With `--json`, stdout has `dryRun`, `path`, `bytes`, `gzipBytes`, `runs`, `omitted` and `redaction`.
+
+Exit codes:
+
+| Code | When |
+|---|---|
+| 0 | The bundle was written |
+| 2 | No `--dry-run`, no such check, or a bad config |
+| 3 | A check or run file is damaged |
+| 70 | A known key survived redaction (a bug: please report it, without the file) |
+
 ### Errors
 
 Usage mistakes print a one-line error and a hint to stderr, then exit 2:
@@ -717,7 +763,7 @@ That's real output, on stdout; the usual `error [INVALID_ARGUMENT]: …` and `hi
 |---|---|---|
 | `shakedown runs` | List and inspect past runs | 1 |
 | `shakedown init` | Interactive setup; writes `shakedown.config.ts` | 2 |
-| `shakedown share [reportId]` | Redact, preview, confirm, upload, print link | 5 |
+| `shakedown share [checkId]` (upload) | Confirm, upload, print the link and a delete token | 5 |
 | `shakedown export --format hurdle` | Export tasks to another benchmark format | 7 |
 
 Ctrl+C during any of these will stop gracefully, remove containers and keep partial results, as it does for `shakedown run`.
