@@ -107,6 +107,7 @@ One check's files joined into one object, `ReportBundleSchema` ([ADR 0050](decis
 | `analysis` | `analysis.json`, or `null` before `shakedown analyze` |
 | `fixes` | `fixes.json`, or `null` |
 | `experiments` | `experiments.json`, or `null` |
+| `outdatedExperiments` | Fix ids whose experiment isn't about the fix now in `fixes.json`: the fix was written again since, or is gone. Decided by the CLI's rule (`experimentFor`), so the dashboard doesn't hash fixes ([ADR 0053](decisions/0053-findings-fixes-experiments-pages.md)) |
 | `problems` | Each file that couldn't be read: `file` (e.g. `fixes.json`, `tasks/<id>`), `message`, `hint`. That file's field is `null`; the rest still reads |
 
 A run's full record is a separate object, `RunDetailSchema`: `runId`, `meta`, `verdict` (absent if it never finished), `trajectory`, `http` and `diff` (the text of `workspace.diff`, empty when nothing changed).

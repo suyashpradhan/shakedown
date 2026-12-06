@@ -4549,7 +4549,7 @@ node packages/cli/dist/bin.js view
 
 Expect the browser to open on the newest check's Overview. Then:
 - Switch checks with the picker. The address changes.
-- Click a task name. The Tasks page opens scrolled to that task, with its border red.
+- Click a task name. The Tasks page opens scrolled to that task. (Its red border only showed from step 4.6 on: a route change doesn't set CSS `:target`, see ADR 0053.)
 - Reload on the Tasks page. It still loads.
 - Open the browser's console. There are no errors and no CSP violations.
 
@@ -4727,3 +4727,110 @@ The largest run's API answer is 1.4 MB and took 23 ms.
 - **Link citations only when they resolve.** A model can cite `S99` in a run with 40 steps. A link that goes nowhere looks like evidence; plain text says "this wasn't found".
 - **Keep a Content-Security-Policy as the second line.** No inline scripts and no `javascript:` URLs run even if something slips through. Don't make it the only line.
 - **Know what's in the data before showing it.** Here, request headers looked risky until we checked: they're recorded before the proxy swaps placeholders for keys, so they only hold placeholders.
+
+## Feature: the Findings, Fixes and Experiments pages
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-4`
+**ADR:** [0053](decisions/0053-findings-fixes-experiments-pages.md)
+**New dependencies:** none.
+
+### What we built
+
+| File | Purpose |
+|---|---|
+| `dashboard/src/pages/Findings.tsx` | Findings grouped by category, with "Not about the docs" last; runs linked at their failure step; each finding's fix |
+| `dashboard/src/pages/Fixes.tsx` | Each fix's change, why, citations, measurement; copy buttons |
+| `dashboard/src/pages/Experiments.tsx` | Both sides, lift, outcome, per task, runs; a warning for outdated experiments |
+| `dashboard/src/model/findings.ts` | `groupFindings`, `fixForFinding`, `experimentForFix`, `fixCitation`, `liftText`, `targetText`, `patchText`, `fence`, `issueMarkdown` |
+| `dashboard/src/components/` | `CopyButton`; `DiffView` (moved out of Run detail); `ExternalLink` (moved into `ui.tsx`) |
+| `dashboard/src/router.tsx` | Three routes and tabs; `useFragment` |
+| `schemas/src/report.ts`, `core/src/report/bundle.ts` | `outdatedExperiments` in the bundle, decided by `experimentFor` |
+| Tests | 22 more in the dashboard (`findings.test.ts`, the three pages), 1 in `bundle.test.ts` |
+
+### Why it exists
+
+These pages are where Shakedown's claims are made: this is why agents failed, this is the fix, and this is how much it helped. Each claim links to its evidence: a finding to the runs at the step where they went wrong, a fix to the steps it cites, an experiment to every run on both sides. The copy buttons take a fix out of Shakedown and into the docs team's tracker.
+
+### How it works
+
+**Following a finding to its fix to its measurement:**
+1. Findings: a card shows the finding, its runs (each linked `/runs/<runId>#S21`) and "Fix: Add an AGENTS.md…", linked to `/fixes#<fixId>`.
+2. Fixes: the card shows the `AGENTS.md`, the rationale (with `R1.S21` linked to step 21 of the finding's first run) and "Measured: improved, +40 pts (95% interval +4 to +69)", linked to `/experiments#<fixId>`.
+3. Experiments: 0 of 10 runs without the fix, 4 of 10 with it, and the 20 runs, each linked.
+
+**Why the server says which experiments are outdated.** A fix written again keeps its id. The CLI compares a SHA-256 of the fix's change with the hash the experiment recorded. The browser could compute SHA-256, but only asynchronously, and the canonical JSON would need a second copy that matches core's exactly. So `readReport` runs core's own `experimentFor` and lists the outdated ones. One rule, one place, and an uploaded bundle carries the answer.
+
+**The issue text never overstates.** `issueMarkdown` quotes the lift only when the experiment is current. It always adds that the lift was measured on the tasks the fix was written from. An unverifiable fix (an error message) says it can't be measured by re-running agents.
+
+**Fences that can't break.** The real Entur `AGENTS.md` has its own code blocks. Wrapped in ```` ``` ```` they would end the issue's code block early. `fence` uses one backtick more than the longest run in the text: the real issue came out with four.
+
+**The bug this step found: links to a step on another page.** Clicking "at S66" on Findings opened the run at the top. The router scrolls on navigation, but the run's data loads afterwards, so `#S66` didn't exist yet. A route change (history `pushState`) also doesn't update CSS `:target`, so the highlight never showed. That also affected 4.4's Overview-to-task links. `useFragment` waits for the page's data, then calls `location.replace('#S66')`: a real fragment navigation, which scrolls, sets `:target`, and adds no history entry.
+
+### How to test it manually
+
+```bash
+pnpm -s clean && pnpm -s build && pnpm test
+```
+
+Expect all 76 dashboard tests to pass. Docker Desktop must be running for the sandbox tests. On 6 December it was stopped again: 899 passed, and the 23 failures were the same Docker tests as in 4.5, all "cannot reach the Docker engine".
+
+Free, against your saved checks:
+
+```bash
+node packages/cli/dist/bin.js view
+```
+
+- Pick the Entur check with the small models (`…-64a5`). Open **Experiments**: "Improved: the lift holds", 0 / 10 → 4 / 10, +40 pts (95% interval +4 to +69).
+- Click the fix's title. **Fixes** opens at that fix, with its `AGENTS.md`.
+- Click **Copy as GitHub issue** and paste it somewhere. You'll see the summary as the first line, the finding, the file in a four-backtick fence, and the measured lift.
+- Open **Findings**. Click a run's "at S66". The run opens scrolled to step 66, highlighted. One Back returns to Findings.
+- On the esimadvice check, **Findings** shows only "Not about the docs": two task defects.
+
+Guards broken on purpose (19 of 19 caught; 1 missed at first and its test tightened; 1 pattern fixed after the formatter rewrapped the line):
+
+| Break | Caught by |
+|---|---|
+| Server never marks an experiment outdated | "marks experiments that aren't about the fix now in fixes.json…" |
+| Server treats a removed fix as current | the same |
+| `groupFindings` doesn't put "not the docs" last | "groups by category in the ranking's order…" |
+| `experimentForFix` ignores `outdatedExperiments` | "finds a finding's fix and a fix's experiment…", "doesn't claim a lift…" |
+| `fixCitation` off by one | "links a fixer citation…", the Fixes page test |
+| `fence` always three backticks | "fences text with more backticks than it contains" |
+| The issue quotes an outdated lift | "doesn't claim a lift the fix as written never had" |
+| The issue doesn't say an error-message fix can't be measured | the same |
+| Copy patch copies the wrong thing for an `AGENTS.md` | "copies the patch as the diff, the file or the message" |
+| Findings: a run linked without its failure step | "links each run at its failure step…" (**missed at first**: the evidence link `S5` gave the same address. Now the test checks the run's own link) |
+| Findings: a docs page label (`P1`) linked | the same test |
+| Findings: no `shakedown fix` command | "says how to write a fix that hasn't been…" |
+| Fixes: an outdated experiment shown as the measurement | "says when only an earlier version was measured…" |
+| Fixes: `R1.S5` not linked in the rationale | "shows the change, why…" |
+| Fixes: no issue button | the same |
+| Experiments: no outdated warning | "warns when it measured an earlier version of the fix" |
+| Experiments: "worse" not in red | "shows a fix that made things worse in the accent colour" |
+| Experiments: the optimistic caveat dropped | "shows both sides, the lift…" |
+| Router: Findings not routed | "is reached from the check's tabs" |
+
+`useFragment` and the copy button only run in a browser, so the HTML tests can't break them. Checked by hand instead, in the in-app browser on the real `.shakedown`:
+- before the fix, the link to S66 left the page at the top (`scrollY` 0);
+- after it, S66 was 16 px from the top and `:target`, and Back went straight to Findings;
+- the issue button said "Copied". I swapped the page's clipboard for a recorder first, so your own clipboard wasn't touched;
+- the console stayed empty on every page.
+
+### What could break and how we'd notice
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A check re-analysed after its fixes were written | A fix's `R2.S66` points at a different run | Write the fixes again (`shakedown fix --check <id>`) |
+| The copy fails (no secure context, permission denied) | The button says "Couldn't copy" | Copy from the page instead |
+| `experimentFor`'s rule changes | The server follows it; nothing to change in the dashboard | — |
+| A fix written before ADR 0045 | Sandbox remarks in the `AGENTS.md` | Write it again |
+
+### Interview question
+
+**Q: Your API and your UI both need to know whether a cached result still matches its input, and the check is a hash. Where does the check run?**
+
+**Model answer:**
+- **Where the rule already lives.** The CLI hashes the fix with Node's `crypto`. The server calls the same function and sends the answer as data: `outdatedExperiments`.
+- **Don't duplicate a rule that has to match byte for byte.** A second implementation of canonical JSON + SHA-256 in the browser would work until someone changed one copy. Then the UI would silently claim a lift for a fix that was never measured.
+- **Put the answer in the payload, not behind another endpoint.** The same bundle becomes a shared file in Phase 5. A static page can't ask a server, so the answer has to travel with the data.
+- **Show stale results, marked.** Hiding an outdated experiment loses information. Showing it as current is wrong. Showing it under a warning, with the command to measure again, is honest and actionable.
