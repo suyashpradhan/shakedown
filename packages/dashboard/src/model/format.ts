@@ -37,3 +37,11 @@ export function site(url: string | undefined): string {
   if (!url) return NONE;
   return url.replace(/^https?:\/\//, "").replace(/\/$/, "");
 }
+
+/**
+ * A link target only when it's a web address. Some links come from a model's
+ * answer, and a `javascript:` URL must never become a link.
+ */
+export function webHref(url: string): string | undefined {
+  return /^https?:\/\//i.test(url) ? url : undefined;
+}

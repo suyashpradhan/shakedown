@@ -1,4 +1,4 @@
-import type { ReportBundle, ReportListing } from "@shakedown-dev/schemas";
+import type { ReportBundle, ReportListing, RunDetail } from "@shakedown-dev/schemas";
 
 // The thin data layer (ADR 0051): the only code that knows the dashboard is
 // served by `shakedown view`. Pages take a report bundle as props; a hosted
@@ -52,4 +52,9 @@ export async function fetchReports(): Promise<ReportListing[]> {
 /** One check's report bundle. */
 export function fetchReport(checkId: string): Promise<ReportBundle> {
   return getJson<ReportBundle>(`/api/reports/${encodeURIComponent(checkId)}`);
+}
+
+/** Everything saved for one run: its steps, requests, diff and verdict. */
+export function fetchRun(runId: string): Promise<RunDetail> {
+  return getJson<RunDetail>(`/api/runs/${encodeURIComponent(runId)}`);
 }

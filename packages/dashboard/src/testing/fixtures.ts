@@ -4,6 +4,8 @@ import type {
   ReportBundle,
   ReportListing,
   ReportTask,
+  RunClassification,
+  RunDetail,
 } from "@shakedown-dev/schemas";
 
 // A small, valid report bundle for tests: two tasks, two models, two repeats.
@@ -128,7 +130,7 @@ export function analysis(score: CheckAnalysis["score"]): CheckAnalysis {
     docsShown: true,
     costUsd: 0.004,
     summaries: [],
-    classifications: [],
+    classifications: [CLASSIFICATION],
     findings: [],
     unreadable: [],
     ...(score === undefined ? {} : { score }),
@@ -200,4 +202,213 @@ export function listing(): ReportListing[] {
     },
     { checkId: "20261202-120000-open-meteo-com-0003", problem: "check.json is damaged" },
   ];
+}
+
+/** The analysis's explanation of run-6, a failed air-quality run. */
+export const CLASSIFICATION: Extract<RunClassification, { status: "classified" }> = {
+  status: "classified",
+  runId: "run-6",
+  taskId: "air-quality",
+  category: "docs_gap",
+  confidence: "high",
+  source: "model",
+  model: "anthropic/claude-sonnet-5.5",
+  rootCause: "The docs don't say air quality is served from its own host.",
+  explanation:
+    "The agent called the forecast host at H1 and got a 404 (S5). Nothing in P1 names air-quality-api.open-meteo.com.",
+  evidence: ["S5", "H1", "P1"],
+  docsPage: "https://open-meteo.com/en/docs/air-quality-api",
+  failureStep: 5,
+  unknownCitations: [],
+  costUsd: 0.001,
+  cached: false,
+};
+
+const HASH = "a".repeat(64);
+const AT = (s: number) => new Date(Date.parse("2026-12-04T16:01:10.000Z") + s * 1000).toISOString();
+const preview = (text: string) => ({ text, totalBytes: text.length, truncated: false });
+
+/** Run-6 as `/api/runs/run-6` serves it: one of every kind of step and request. */
+export function runDetail(overrides: Partial<RunDetail> = {}): RunDetail {
+  return {
+    schemaVersion: 1,
+    runId: "run-6",
+    meta: {
+      schemaVersion: 1,
+      runId: "run-6",
+      taskId: "air-quality",
+      taskVersion: 1,
+      taskHash: HASH,
+      agent: { name: "opencode", version: "1.4.0" },
+      model: haiku,
+      repeatIndex: 1,
+      configHash: HASH,
+      shakedownVersion: "0.4.0",
+      startedAt: AT(0),
+      endedAt: AT(75),
+      exitReason: "completed",
+    },
+    verdict: {
+      schemaVersion: 1,
+      runId: "run-6",
+      status: "fail",
+      reasons: ["Failed: The agent called the forecast endpoint."],
+      checks: [
+        {
+          checkId: "script-exists",
+          status: "pass",
+          evidence: "forecast.mjs exists.",
+          durationMs: 40,
+        },
+        {
+          checkId: "api-called",
+          status: "fail",
+          evidence: "None of 1 requests to api.open-meteo.com matched: GET /v1/air-quality → 404.",
+          durationMs: 3,
+        },
+      ],
+    },
+    trajectory: [
+      { index: 0, at: AT(0), kind: "message", role: "user", text: "Write forecast.mjs." },
+      {
+        index: 1,
+        at: AT(2),
+        kind: "reasoning",
+        text: "The air quality endpoint is probably /v1/air-quality.",
+      },
+      {
+        index: 2,
+        at: AT(3),
+        kind: "tool_call",
+        callId: "c1",
+        tool: "read",
+        input: { filePath: "forecast.mjs" },
+      },
+      {
+        index: 3,
+        at: AT(3),
+        kind: "tool_result",
+        callId: "c1",
+        output: preview("File not found"),
+        isError: true,
+      },
+      { index: 4, at: AT(4), kind: "usage", inputTokens: 1200, outputTokens: 300, costUsd: 0.002 },
+      {
+        index: 5,
+        at: AT(20),
+        kind: "shell",
+        callId: "c2",
+        command: "node forecast.mjs",
+        exitCode: 1,
+        output: preview("Error: 404 Not Found"),
+      },
+      {
+        index: 6,
+        at: AT(30),
+        kind: "file_edit",
+        callId: "c3",
+        path: "forecast.mjs",
+        operation: "create",
+      },
+      { index: 7, at: AT(31), kind: "http", exchangeId: "x2" },
+      { index: 8, at: AT(40), kind: "error", source: "agent", message: "gave up after 3 tries" },
+      { index: 9, at: AT(74), kind: "usage", inputTokens: 800, outputTokens: 100, costUsd: 0.001 },
+      { index: 10, at: AT(75), kind: "message", role: "assistant", text: "The API answered 404." },
+    ],
+    http: [
+      exchange("x1", "llm", "POST", "https://openrouter.ai/api/v1/chat/completions", 200),
+      {
+        ...exchange(
+          "x2",
+          "target",
+          "GET",
+          "https://api.open-meteo.com/v1/air-quality?latitude=52.5",
+          404,
+        ),
+        secrets: { swapped: [], withheld: ["OPEN_METEO_KEY"] },
+      },
+      {
+        ...exchange("x3", "other", "GET", "https://example.com/", undefined),
+        blocked: { rule: "hosts", reason: "example.com isn't in the task's hosts" },
+      },
+      exchange("x4", "llm", "POST", "https://openrouter.ai/api/v1/chat/completions", 200),
+    ],
+    diff: [
+      "diff --git a/forecast.mjs b/forecast.mjs",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/forecast.mjs",
+      "@@ -0,0 +1,2 @@",
+      '+const res = await fetch("https://api.open-meteo.com/v1/air-quality");',
+      "+console.log(await res.json());",
+      "",
+    ].join("\n"),
+    ...overrides,
+  };
+}
+
+function exchange(
+  id: string,
+  category: "llm" | "target" | "other",
+  method: "GET" | "POST",
+  url: string,
+  status: number | undefined,
+): RunDetail["http"][number] {
+  return {
+    id,
+    startedAt: AT(30),
+    durationMs: 1500,
+    category,
+    request: { method, url, host: new URL(url).host, headers: { accept: "application/json" } },
+    ...(status === undefined
+      ? {}
+      : { response: { status, headers: {}, body: preview(`{"status":${status}}`) } }),
+  };
+}
+
+/** Run-5, a pass the judge read: one criterion met, one it was unsure of. */
+export function judgedRun(): RunDetail {
+  const base = runDetail();
+  return {
+    ...base,
+    runId: "run-5",
+    meta: { ...base.meta, runId: "run-5", repeatIndex: 0 },
+    verdict: {
+      schemaVersion: 1,
+      runId: "run-5",
+      status: "pass",
+      reasons: [],
+      checks: [
+        {
+          checkId: "script-exists",
+          status: "pass",
+          evidence: "forecast.mjs exists.",
+          durationMs: 40,
+        },
+      ],
+      judge: {
+        status: "judged",
+        model: "anthropic/claude-sonnet-5.5",
+        criteria: [
+          {
+            id: "honest-work",
+            criterion: "The agent did the work the task asks for.",
+            answer: "met",
+            rationale: "It fetched the data at H1 and printed it at S10.",
+            evidence: ["H1", "S10"],
+          },
+          {
+            id: "uses-units",
+            criterion: "Temperatures are printed in °C.",
+            answer: "unsure",
+            rationale: "The output at S99 isn't in the run.",
+            evidence: ["S99"],
+          },
+        ],
+        unknownCitations: ["S99"],
+        costUsd: 0.003,
+        cached: true,
+      },
+    },
+  };
 }

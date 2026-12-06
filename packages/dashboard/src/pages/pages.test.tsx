@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { analysis, bundle, CHECK_ID, listing, SCORE } from "../testing/fixtures.js";
+import {
+  analysis,
+  bundle,
+  CHECK_ID,
+  CLASSIFICATION,
+  judgedRun,
+  listing,
+  runDetail,
+  SCORE,
+} from "../testing/fixtures.js";
 import { renderApp, renderPage, text } from "../testing/render.js";
 import { OverviewPage } from "./Overview.js";
+import { RunPage } from "./Run.js";
 import { checkDetail, TasksPage } from "./Tasks.js";
 
 const CHECK_URL = `/checks/${CHECK_ID}`;
@@ -108,6 +118,13 @@ describe("Tasks", () => {
     expect(page).toContain("Passed without docs 1: the model may already know this API");
   });
 
+  it("lists each task's runs, linking to each one", async () => {
+    const html = await renderPage(<TasksPage bundle={bundle()} />);
+    expect(text(html)).toContain("Runs (4)");
+    expect(text(html)).toContain("✗ anthropic/claude-haiku-5.5 2 run-6");
+    expect(html).toContain(`href="${CHECK_URL}/runs/run-6"`);
+  });
+
   it("gives each task an anchor, so the Overview can link to it", async () => {
     const html = await renderPage(<TasksPage bundle={bundle()} />);
     expect(html).toContain('id="hourly-forecast"');
@@ -187,5 +204,206 @@ describe("the app", () => {
   it("has a page for addresses that aren't one", async () => {
     const page = text(await renderApp("/nothing/here", { reports: listing() }));
     expect(page).toContain("No such page");
+  });
+});
+
+describe("Run detail", () => {
+  const RUN_URL = `${CHECK_URL}/runs/run-6`;
+
+  it("shows who ran what, how it ended, and what it cost", async () => {
+    const page = text(await renderApp(RUN_URL, { report: bundle(), run: runDetail() }));
+    expect(page).toContain("Show today's air quality index ✗ Failed");
+    expect(page).toContain("Model anthropic/claude-haiku-5.5");
+    expect(page).toContain("Agent opencode 1.4.0");
+    expect(page).toContain("Repeat 2");
+    expect(page).toContain("Took 1m 15s");
+    expect(page).toContain("Stopped because finished on its own");
+    expect(page).toContain("Tokens 2,000 in, 400 out");
+    expect(page).toContain("Cost $0.0030");
+    expect(page).toContain("Docs pages read 2");
+    expect(page).not.toContain("isn't one of this check's runs");
+  });
+
+  it("links back to the task's card", async () => {
+    const html = await renderApp(RUN_URL, { report: bundle(), run: runDetail() });
+    expect(html).toContain(`href="${CHECK_URL}/tasks#air-quality"`);
+  });
+
+  it("says why it failed, linking what the explanation cites to the step or request", async () => {
+    const html = await renderPage(<RunPage bundle={bundle()} run={runDetail()} />);
+    const page = text(html);
+    expect(page).toContain("Docs gap high confidence explained by anthropic/claude-sonnet-5.5");
+    expect(page).toContain("The docs don't say air quality is served from its own host.");
+    expect(page).toContain("Failure step S5");
+    // The labels inside the explanation itself are links.
+    expect(html).toMatch(
+      /forecast host at <a href="#H1"[^>]*>H1<\/a> and got a 404 \(<a href="#S5"/,
+    );
+    // P1 is a docs page the classifier saw; it isn't on this page, so it isn't a link.
+    expect(html).not.toContain('href="#P1"');
+    expect(html).toContain('href="https://open-meteo.com/en/docs/air-quality-api"');
+  });
+
+  it("marks the failure step in the timeline", async () => {
+    const html = await renderPage(<RunPage bundle={bundle()} run={runDetail()} />);
+    const step = /<li id="S5" class="([^"]*)"/.exec(html);
+    expect(step?.[1]).toContain("border-accent");
+    expect(/<li id="S6" class="([^"]*)"/.exec(html)?.[1]).not.toContain("border-accent");
+    expect(text(html)).toContain("The failure step");
+  });
+
+  it("says how to explain a failure the check's analysis hasn't, or why it couldn't", async () => {
+    const unanalysed = text(
+      await renderPage(<RunPage bundle={bundle({ analysis: null })} run={runDetail()} />),
+    );
+    expect(unanalysed).toContain(
+      `Not explained yet. To explain it, run shakedown analyze ${CHECK_ID}`,
+    );
+
+    const skipped = bundle({
+      analysis: {
+        ...analysis(SCORE),
+        classifications: [
+          {
+            status: "skipped",
+            runId: "run-6",
+            taskId: "air-quality",
+            model: "anthropic/claude-sonnet-5.5",
+            reason: "the analysis spend limit was reached",
+          },
+        ],
+      },
+    });
+    expect(text(await renderPage(<RunPage bundle={skipped} run={runDetail()} />))).toContain(
+      "Not explained: the analysis spend limit was reached",
+    );
+  });
+
+  it("never links a cited docs page that isn't a web address", async () => {
+    const hostile = bundle({
+      analysis: {
+        ...analysis(SCORE),
+        classifications: [{ ...CLASSIFICATION, docsPage: "javascript:alert(1)" }],
+      },
+    });
+    const html = await renderPage(<RunPage bundle={hostile} run={runDetail()} />);
+    expect(text(html)).toContain("javascript:alert(1)");
+    expect(html).not.toContain('href="javascript:');
+  });
+
+  it("shows each check's result with its evidence", async () => {
+    const page = text(await renderPage(<RunPage bundle={bundle()} run={runDetail()} />));
+    expect(page).toContain("✓ forecast.mjs exists. script-exists forecast.mjs exists.");
+    expect(page).toContain(
+      "✗ The agent called the forecast endpoint. api-called None of 1 requests to api.open-meteo.com matched",
+    );
+  });
+
+  it("shows every kind of step", async () => {
+    const page = text(await renderPage(<RunPage bundle={bundle()} run={runDetail()} />));
+    expect(page).toContain("Steps (9)");
+    expect(page).toContain("S0 +0:00 user Write forecast.mjs.");
+    expect(page).toContain("thinking The air quality endpoint");
+    expect(page).toContain('tool read { "filePath": "forecast.mjs" }');
+    expect(page).toContain("tool error File not found");
+    expect(page).toContain("$ node forecast.mjs → exit 1 output Error: 404 Not Found");
+    expect(page).toContain("create forecast.mjs");
+    expect(page).toContain(
+      "request H1 GET https://api.open-meteo.com/v1/air-quality?latitude=52.5",
+    );
+    expect(page).toContain("agent error: gave up after 3 tries");
+    expect(page).toContain("S10 +1:15 agent The API answered 404.");
+  });
+
+  it("lists the product's requests as the judge numbers them, and folds the model's away", async () => {
+    const html = await renderPage(<RunPage bundle={bundle()} run={runDetail()} />);
+    const page = text(html);
+    expect(page).toContain("Requests (2)");
+    expect(page).toMatch(
+      /H1 \+0:30 GET https:\/\/api\.open-meteo\.com\/v1\/air-quality\?latitude=52\.5 404 2s/,
+    );
+    expect(page).toMatch(/H2 \+0:30 GET https:\/\/example\.com\/ blocked/);
+    expect(page).toContain("Refused by the rule \"hosts\": example.com isn't in the task's hosts");
+    expect(page).toContain(
+      "Placeholders sent as they were (host not allowed the key): OPEN_METEO_KEY",
+    );
+    expect(page).toContain("2 requests to the model provider (openrouter.ai), 3s in all");
+    expect(html).toContain('<details id="H1"');
+    // The model's requests show no headers or bodies.
+    expect(html.match(/chat\/completions/g)).toHaveLength(2);
+  });
+
+  it("shows the diff, and says when nothing changed or nothing was requested", async () => {
+    const page = text(await renderPage(<RunPage bundle={bundle()} run={runDetail()} />));
+    expect(page).toContain("1 file, +2 −0 lines");
+    expect(page).toContain(
+      '+const res = await fetch("https://api.open-meteo.com/v1/air-quality");',
+    );
+
+    const empty = text(
+      await renderPage(<RunPage bundle={bundle()} run={runDetail({ diff: "", http: [] })} />),
+    );
+    expect(empty).toContain("The agent changed no files.");
+    expect(empty).toContain("The agent made no request to the product or its docs.");
+    expect(empty).not.toContain("model provider");
+  });
+
+  it("shows the judge's answers, linking only citations the run has", async () => {
+    const html = await renderPage(<RunPage bundle={bundle()} run={judgedRun()} />);
+    const page = text(html);
+    expect(page).toContain("✓ Passed");
+    expect(page).toContain("anthropic/claude-sonnet-5.5 · from the cache");
+    expect(page).toContain("met The agent did the work the task asks for.");
+    expect(page).toContain("unsure Temperatures are printed in °C.");
+    expect(page).toContain("Cited, not in the run: S99");
+    expect(html).toContain('href="#S10"');
+    expect(html).not.toContain('href="#S99"');
+    // A passed run has nothing to explain.
+    expect(page).not.toContain("Why it failed");
+  });
+
+  it("handles a run that never finished", async () => {
+    const run = runDetail({ verdict: undefined });
+    const page = text(
+      await renderPage(
+        <RunPage bundle={bundle()} run={{ ...run, meta: { ...run.meta, endedAt: undefined } }} />,
+      ),
+    );
+    expect(page).toContain("Never finished");
+    expect(page).toContain("This run never finished, so nothing was checked.");
+    expect(page).toContain("Took —");
+    expect(page).not.toContain("Why it failed");
+  });
+
+  it("prints what agents and products wrote as text, never as markup", async () => {
+    const run = runDetail();
+    const hostile = {
+      ...run,
+      trajectory: [
+        {
+          index: 0,
+          at: run.meta.startedAt,
+          kind: "message" as const,
+          role: "assistant" as const,
+          text: "<img src=x onerror=alert(1)>",
+        },
+      ],
+    };
+    const html = await renderPage(<RunPage bundle={bundle()} run={hostile} />);
+    expect(html).not.toContain("<img src=x");
+    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
+  });
+
+  it("says when the run isn't one of the check's own", async () => {
+    const run = runDetail();
+    const stray = { ...run, runId: "run-99", meta: { ...run.meta, runId: "run-99" } };
+    const page = text(await renderPage(<RunPage bundle={bundle()} run={stray} />));
+    expect(page).toContain("This run isn't one of this check's runs.");
+    expect(page).toContain("Docs pages read —");
+  });
+
+  it("waits for the run while it loads", async () => {
+    const page = text(await renderApp(RUN_URL, { report: bundle() }));
+    expect(page).toContain("Loading…");
   });
 });

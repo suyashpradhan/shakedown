@@ -1,4 +1,4 @@
-import type { ReportBundle, ReportListing } from "@shakedown-dev/schemas";
+import type { ReportBundle, ReportListing, RunDetail } from "@shakedown-dev/schemas";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-router";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { makeQueryClient, makeRouter, reportQuery, reportsQuery } from "../router.js";
+import { makeQueryClient, makeRouter, reportQuery, reportsQuery, runQuery } from "../router.js";
 
 // Rendering to HTML in Node: what a page shows for given data. Clicks and keys
 // are left to the Playwright smoke test (ADR 0051).
@@ -16,11 +16,12 @@ import { makeQueryClient, makeRouter, reportQuery, reportsQuery } from "../route
 /** The whole app at `path`, with the API's answers already loaded. */
 export async function renderApp(
   path: string,
-  data: { reports?: ReportListing[]; report?: ReportBundle } = {},
+  data: { reports?: ReportListing[]; report?: ReportBundle; run?: RunDetail } = {},
 ): Promise<string> {
   const queries = makeQueryClient();
   if (data.reports) queries.setQueryData(reportsQuery.queryKey, data.reports);
   if (data.report) queries.setQueryData(reportQuery(data.report.checkId).queryKey, data.report);
+  if (data.run) queries.setQueryData(runQuery(data.run.runId).queryKey, data.run);
   const router = makeRouter(createMemoryHistory({ initialEntries: [path] }));
   await router.load();
   return renderToStaticMarkup(

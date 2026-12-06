@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, fetchReport, fetchReports } from "./api.js";
+import { ApiError, fetchReport, fetchReports, fetchRun } from "./api.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -12,13 +12,15 @@ function answer(status: number, body: unknown) {
 }
 
 describe("the data layer", () => {
-  it("fetches the list and a bundle, with the check id escaped", async () => {
+  it("fetches the list, a bundle and a run, with ids escaped", async () => {
     const fetch = answer(200, { schemaVersion: 1, reports: [{ checkId: "a" }] });
     expect(await fetchReports()).toEqual([{ checkId: "a" }]);
     await fetchReport("a/../b");
+    await fetchRun("r/../s");
     expect(fetch.mock.calls.map((c) => (c as unknown[])[0])).toEqual([
       "/api/reports",
       "/api/reports/a%2F..%2Fb",
+      "/api/runs/r%2F..%2Fs",
     ]);
   });
 

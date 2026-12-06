@@ -12,10 +12,11 @@ import {
   useParams,
 } from "@tanstack/react-router";
 import { createContext, type ReactNode, useContext } from "react";
-import { ApiError, fetchReport, fetchReports } from "./api.js";
+import { ApiError, fetchReport, fetchReports, fetchRun } from "./api.js";
 import { newestReadable } from "./model/derive.js";
 import { site, when } from "./model/format.js";
 import { CheckHeading, OverviewPage } from "./pages/Overview.js";
+import { RunPage } from "./pages/Run.js";
 import { TasksPage } from "./pages/Tasks.js";
 
 // The routes, and the glue between them and the API. Pages get plain props;
@@ -24,10 +25,13 @@ import { TasksPage } from "./pages/Tasks.js";
 //   /                          → the newest check's overview
 //   /checks/<checkId>          → Overview
 //   /checks/<checkId>/tasks    → Tasks
+//   /checks/<checkId>/runs/<runId> → Run detail
 
 export const reportsQuery = { queryKey: ["reports"], queryFn: fetchReports } as const;
 export const reportQuery = (checkId: string) =>
   ({ queryKey: ["report", checkId], queryFn: () => fetchReport(checkId) }) as const;
+export const runQuery = (runId: string) =>
+  ({ queryKey: ["run", runId], queryFn: () => fetchRun(runId) }) as const;
 
 const rootRoute = createRootRoute({ component: Root });
 
@@ -56,9 +60,22 @@ const tasksRoute = createRoute({
   component: () => <TasksPage bundle={useBundle()} />,
 });
 
+const runRoute = createRoute({
+  getParentRoute: () => checkRoute,
+  path: "/runs/$runId",
+  component: function RunRoute() {
+    const bundle = useBundle();
+    const { runId } = runRoute.useParams();
+    const run = useQuery(runQuery(runId));
+    if (run.isPending) return <Loading />;
+    if (run.isError) return <ErrorBox error={run.error} />;
+    return <RunPage bundle={bundle} run={run.data} />;
+  },
+});
+
 export const routeTree = rootRoute.addChildren([
   indexRoute,
-  checkRoute.addChildren([overviewRoute, tasksRoute]),
+  checkRoute.addChildren([overviewRoute, tasksRoute, runRoute]),
 ]);
 
 export function makeRouter(history?: RouterHistory) {

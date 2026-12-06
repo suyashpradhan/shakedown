@@ -1,7 +1,9 @@
-import type { CheckSpec, ReportBundle } from "@shakedown-dev/schemas";
+import type { CheckRun, CheckSpec, ReportBundle } from "@shakedown-dev/schemas";
+import { Link } from "@tanstack/react-router";
 import { Counts, Problems, RateBar, WEAK } from "../components/ui.js";
 import { type TaskRow, taskRows } from "../model/derive.js";
 import { NONE, percent } from "../model/format.js";
+import { runsOfTask } from "../model/run.js";
 
 /** Every task the check ran: its prompt, its checks, how often agents passed it. */
 export function TasksPage({ bundle }: { bundle: ReportBundle }) {
@@ -11,13 +13,18 @@ export function TasksPage({ bundle }: { bundle: ReportBundle }) {
       <Problems problems={bundle.problems} />
       {rows.length === 0 ? <p className="text-sm text-dim">No task ran.</p> : null}
       {rows.map((row) => (
-        <TaskCard key={row.taskId} row={row} />
+        <TaskCard
+          key={row.taskId}
+          row={row}
+          runs={runsOfTask(bundle, row.taskId)}
+          checkId={bundle.checkId}
+        />
       ))}
     </div>
   );
 }
 
-function TaskCard({ row }: { row: TaskRow }) {
+function TaskCard({ row, runs, checkId }: { row: TaskRow; runs: CheckRun[]; checkId: string }) {
   const manifest = row.task?.manifest;
   return (
     <article
@@ -136,7 +143,57 @@ function TaskCard({ row }: { row: TaskRow }) {
           </div>
         ) : null}
       </div>
+      {runs.length > 0 ? <Runs runs={runs} checkId={checkId} /> : null}
     </article>
+  );
+}
+
+const RUN_MARKS: Record<CheckRun["status"], string> = {
+  pass: "✓",
+  fail: "✗",
+  incomplete: "!",
+  error: "?",
+};
+
+/** The task's runs, each linking to its Run detail page. */
+function Runs({ runs, checkId }: { runs: CheckRun[]; checkId: string }) {
+  return (
+    <div className="border-t border-line px-3 py-2">
+      <h3 className="font-mono text-xs uppercase tracking-wider text-dim">Runs ({runs.length})</h3>
+      <table className="mt-1 w-full font-mono text-xs">
+        <thead className="text-left text-dim">
+          <tr>
+            <th className="w-6 font-normal" aria-label="Status" />
+            <th className="font-normal">Model</th>
+            <th className="font-normal">Docs pages read</th>
+            <th className="font-normal">Run</th>
+          </tr>
+        </thead>
+        <tbody>
+          {runs.map((r) => (
+            <tr key={r.runId}>
+              <td
+                title={r.status}
+                className={r.status === "pass" || r.status === "error" ? "text-dim" : "text-accent"}
+              >
+                {RUN_MARKS[r.status]}
+              </td>
+              <td>{r.model.id}</td>
+              <td>{r.docsPagesRead}</td>
+              <td>
+                <Link
+                  to="/checks/$checkId/runs/$runId"
+                  params={{ checkId, runId: r.runId }}
+                  className="hover:text-accent"
+                >
+                  {r.runId}
+                </Link>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
