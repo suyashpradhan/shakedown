@@ -17,3 +17,7 @@ coverage/
 # OS and editor noise
 .DS_Store
 *.log
+
+# Playwright output (pnpm test:e2e)
+test-results/
+playwright-report/

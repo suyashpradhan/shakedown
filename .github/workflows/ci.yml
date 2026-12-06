@@ -57,3 +57,11 @@ jobs:
 
       - name: Test
         run: pnpm test
+
+      # The dashboard's smoke test (ADR 0055): the real `shakedown view` on a
+      # made-up output folder, in Chromium. Built by the steps above.
+      - name: Install Chromium for the smoke test
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Smoke test the dashboard
+        run: pnpm exec playwright test -c packages/dashboard/playwright.config.ts
