@@ -43,4 +43,4 @@ Scripts: `pnpm changeset` (add one), `pnpm version-packages` (apply them).
 - Verified in a scratch copy of the repo: a `minor` changeset on `core` alone bumped all four packages to `0.1.0`, left the dashboard at `0.0.0`, wrote a `CHANGELOG.md` per package and deleted the changeset. `pnpm pack` then rewrote `workspace:*` to exact `0.1.0` dependency versions.
 - `changeset status` needs a `main` branch with history to compare against. It fails until `main` has its first commit (when Phase 0 merges). CI will run it on PRs after that.
 - Changesets doesn't enforce Conventional Commits; we keep both. Commits are for developers, changesets for users.
-- Publishing (`changeset publish`, npm provenance, tokens) is configured in Phase 6.
+- Publishing (`changeset publish`, npm provenance, tokens) is configured in Phase 6: see [ADR 0065](0065-release-workflow.md). The built-in changelog was kept there.

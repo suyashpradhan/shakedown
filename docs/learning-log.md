@@ -5826,3 +5826,84 @@ All 7 breaks are caught:
 - **Test the artifact, not the source.** I pack each package the way publish does, then install the tarballs with npm into an empty project shaped like a new user's. Then I run the installed binary and import the installed library. That checks the `files` lists, the rewritten versions, the bin entry and the runtime paths together.
 - **Check contents both ways.** The script lists files each package must ship (the runner's Docker image files) and patterns none may ship (tests, fixtures, `.env`). It runs in CI, so a broken package fails a pull request instead of a release.
 - **It found real problems.** Test helpers and fixtures would have been published. There was no README or LICENSE. A user-facing Node warning only showed up in a project without `"type": "module"`, which ours has.
+
+## Step 6.4: the release workflow
+
+**Date:** 2026-12-07 · **Branch:** `feat/phase-6` · **ADR:** [0065](decisions/0065-release-workflow.md) · **Docs:** [releasing.md](releasing.md)
+
+### What we built
+
+- **`.github/workflows/release.yml`,** three jobs on every push to main:
+  - `version` keeps a "chore: version packages" pull request up to date;
+  - `pack` builds, packs and tests the release;
+  - `publish` waits for your approval, then publishes those files with npm trusted publishing.
+- **`scripts/release-check.mjs`** decides whether there's a release, and checks the packed files in both jobs.
+- **`pack-test.mjs --from <dir>`** tests files that are already packed.
+- **`pnpm release:first`** prepares the first version, which you publish by hand.
+- **`release-workflow.test.ts`** keeps the workflow's security rules and tests the check script.
+
+### Why
+
+Publishing is the one step where a mistake reaches every user and can't be undone: npm never lets a version be replaced. And CI jobs that hold publish rights are what recent npm supply-chain attacks went after. So the goals were no stored token, provenance, a human in the loop, and as little code as possible running where a publish token can be had.
+
+### How it works
+
+- **Pack once, publish those bytes.** `changeset pack` writes the tarballs and a `publish-plan.json` with each one's sha256. The pack job tests those exact files. The publish job downloads them, checks the sha256 again (Changesets doesn't), and publishes them with `changeset publish --from-pack-dir`.
+- **Least privilege per job.** Nothing is granted by default.
+  - Only `version` may write pull requests.
+  - Only `publish` may request an identity token (`id-token: write`), and only after approval in the `npm` environment.
+  - The publish job installs with `--ignore-scripts` and runs no build. No release job uses a cache.
+- **How npm trusts the job.** GitHub gives the job a signed token saying which repo, workflow and environment it is. pnpm swaps it with npm for a publish token that lasts minutes. npm accepts the swap only if a package's trusted publisher names exactly that repo, `release.yml` and `npm`. Provenance comes with it: a signed statement, shown on npm, that the package was built from this commit by this workflow.
+- **The first version is the exception.** npm can only trust a workflow for a package that already exists. `pnpm release:first` runs every check the workflow does and prints the four `npm publish` commands for you to run with 2FA. `release-check` refuses 0.0.0, so CI can't take the first release by mistake.
+
+### Manual test
+
+What I ran, in a throwaway git worktree:
+
+```bash
+printf -- '---\n"@shakedownhq/cli": minor\n---\n\nFirst release.\n' > .changeset/first-release.md
+```
+
+```bash
+pnpm version-packages && pnpm build && pnpm exec changeset pack --out-dir release
+```
+
+```bash
+node scripts/release-check.mjs release && node scripts/pack-test.mjs --from release
+```
+
+All four packages went to 0.1.0, and the check said "Ready to publish". Then `changeset publish --from-pack-dir release` ran against a small fake registry on `127.0.0.1`. It received exactly the four tested tarballs (the same sha256 as the plan), and git tags were made. Delete those tags afterwards (`git tag -d '@shakedownhq/cli@0.1.0'` and the others): worktrees share tags with the main checkout.
+
+In the repo as it is (0.0.0), `pnpm release:first` stops and explains what to run first.
+
+### Guards
+
+All 18 breaks are caught:
+
+| Area | Breaks |
+|---|---|
+| Workflow | a `pull_request` trigger; default permissions; an id token in the pack job; no environment; an action pinned to a tag; a cache in the publish job; install scripts in the publish job; a build in the publish job; no re-check before publishing; no pack test; publishing without `--from-pack-dir`; publishing from the version job; packing while changesets wait |
+| release-check | integrity skipped; 0.0.0 published; a missing package allowed; a path outside the folder allowed; tarball contents not compared |
+
+**The tests found a bug first:** a corrupted tarball made `release-check` crash with a raw `tar` error instead of reporting it. Now a changed file is reported and never opened.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A trusted publisher is missing or expired | The publish job fails with `ENEEDAUTH` or 404 | Add it again on npmjs.com, then re-run the job |
+| A trusted publisher doesn't match (file name, environment) | The same | Fix the fields: they're case-sensitive and exact |
+| Some packages publish, one fails | A partial release | Re-run the publish job; versions already on npm are skipped |
+| The repo setting for Actions pull requests is off | The version job fails to open its pull request | Turn it on (releasing.md) |
+| Someone adds a job or step that breaks a rule | `release-workflow.test.ts` fails | Keep the rule, or change it with an ADR |
+
+### Interview question
+
+**Q: How would you set up publishing to npm from CI so that a compromised dependency or CI step can't publish a malicious version?**
+
+**Model answer:**
+- **No long-lived token.** Use trusted publishing: npm swaps the job's short-lived GitHub identity token for a publish token. npm only accepts it from one named workflow and environment, and nothing is stored that could leak.
+- **Shrink what runs with publish rights.** Build and test in a job with read-only permissions. Hand only the packed tarballs to the publish job. That job installs with `--ignore-scripts`, runs no build and uses no cache, so a malicious dependency's install script or a poisoned cache never runs where a token can be requested.
+- **Prove the bytes.** Record each tarball's sha256 when it's packed and check it again just before publishing. The files published are the files that were installed and tested.
+- **A human gate.** The publish job runs in a GitHub environment that needs the maintainer's approval and only allows `main`. Then turn off token publishing on npm entirely.
+- **Know the gaps.** The first version must be published by hand, because npm can't trust a workflow for a package that doesn't exist yet. Approval in GitHub doesn't protect against a stolen GitHub account; npm's staged publishing, approved with 2FA on npmjs.com, would.

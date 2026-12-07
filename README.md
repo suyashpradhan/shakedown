@@ -120,11 +120,11 @@ pnpm install
 | `pnpm shakedown share --server <url>` | Upload it after asking, and print a link and a delete token; no service is deployed yet ([cli.md](docs/cli.md#shakedown-share-checkid)) |
 | `pnpm shakedown unshare <id>` | Delete a share with its saved token ([cli.md](docs/cli.md#shakedown-unshare-share)) |
 | `pnpm shakedown label` / `calibrate` | Label the judge's calibration set by hand, then measure the judge against the labels ([calibration.md](docs/calibration.md)) |
-| `pnpm changeset` | Describe a user-visible change for the next release |
+| `pnpm changeset` | Describe a user-visible change for the next release ([how releases work](docs/releasing.md)) |
 
 Every `shakedown` command except `review`, `label` and `view` takes `--json`: one JSON document on stdout ([cli.md](docs/cli.md#json-output)).
 
-CI runs install, Biome, build, tests and the dashboard's smoke test in Chromium on every pull request, with Node 22.18 and 24.
+CI runs install, Biome, build, tests, the dashboard's smoke test in Chromium and the pack test on every pull request, with Node 22.18 and 24. Merges to main also run the [release workflow](docs/releasing.md).
 
 Eight tests are off by default, because they reach real services. Turn them on with `SHAKEDOWN_LIVE_TESTS=1`:
 
