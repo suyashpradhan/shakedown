@@ -10,8 +10,13 @@ import {
   experimentFor,
   type Finding,
   type FixRecord,
-  LlmGateway,
-  MODEL_PROVIDERS,
+  type HelperModel,
+  helperGateway,
+  helperModelId,
+  helperModelOf,
+  resolveHelper,
+  resolveModel,
+  ShakedownError,
 } from "@shakedownhq/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
@@ -40,7 +45,10 @@ export function registerAnalyze(program: Command, ctx: CliContext): void {
     .description("find out why a check's runs failed, grouped into findings by where to fix them")
     .argument("[checkId]", "which check (default: the newest)")
     .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
-    .option("--model <id>", "OpenRouter model that classifies failures", DEFAULT_CLASSIFIER_MODEL)
+    .option(
+      "--model <id>",
+      `model id that classifies failures, at the helper model's provider (default: the helper model's, or ${DEFAULT_CLASSIFIER_MODEL})`,
+    )
     .option(
       "--budget <usd>",
       "spend limit for classifying failures",
@@ -51,7 +59,6 @@ export function registerAnalyze(program: Command, ctx: CliContext): void {
       const { deps, io } = ctx;
       const color = io.color ?? false;
       const budgetUsd = dollars("--budget", options.budget ?? String(DEFAULT_ANALYZE_BUDGET_USD));
-      const model = options.model ?? DEFAULT_CLASSIFIER_MODEL;
       const loaded = await deps.loadConfigOrDefaults({
         ...(options.config === undefined ? {} : { configPath: options.config }),
         defaultModel: { provider: "openrouter", id: DEFAULT_AGENT_MODEL },
@@ -59,14 +66,26 @@ export function registerAnalyze(program: Command, ctx: CliContext): void {
       const dir = deps.findCheck(loaded.paths.outDir, id);
       const check = deps.readCheck(dir);
 
-      const keyName = MODEL_PROVIDERS.openrouter.keyEnv;
-      const modelKey = deps
-        .resolveSecrets(loaded.config, process.env, deps.readEnvFile(dirname(loaded.path)))
-        .find((s) => s.secret.name === keyName);
+      const secrets = deps.resolveSecrets(
+        loaded.config,
+        process.env,
+        deps.readEnvFile(dirname(loaded.path)),
+      );
+      const keyName = resolveModel(helperModelOf(loaded.config).model).keyEnv;
+      let helper: HelperModel | undefined;
+      try {
+        helper = resolveHelper(loaded.config, secrets);
+      } catch (error) {
+        if (!(error instanceof ShakedownError && error.code === "MISSING_SECRET")) throw error;
+      }
+      const model =
+        helper === undefined
+          ? (options.model ?? DEFAULT_CLASSIFIER_MODEL)
+          : helperModelId(helper, options.model, DEFAULT_CLASSIFIER_MODEL);
       const cwd = process.cwd();
       io.stderr(
         `Analyzing ${displayPath(dir, cwd)} · ${check.runs.length} ${check.runs.length === 1 ? "run" : "runs"}` +
-          (modelKey === undefined
+          (helper === undefined
             ? ` · ${keyName} not set: only the rules run\n`
             : ` · ${model} up to $${budgetUsd.toFixed(2)}\n`),
       );
@@ -76,16 +95,15 @@ export function registerAnalyze(program: Command, ctx: CliContext): void {
         check,
         classify: createClassifier({
           llm:
-            modelKey === undefined
+            helper === undefined
               ? undefined
-              : new LlmGateway({
-                  apiKey: modelKey.secret,
+              : helperGateway(helper, {
                   maxUsd: budgetUsd,
                   cacheDir: join(loaded.paths.outDir, "cache", "llm"),
                 }),
           model,
         }),
-        classifierModel: modelKey === undefined ? null : model,
+        classifierModel: helper === undefined ? null : model,
         onEvent: (event) => printAnalysisEvent(event, ctx, color),
       });
       io.stdout(formatAnalysis(analysis, { path, color }));

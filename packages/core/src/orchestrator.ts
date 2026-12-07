@@ -7,6 +7,7 @@ import {
   ensureImage,
   makePlaceholder,
   OPENCODE_AGENT,
+  type OpenCodeModel,
   type OpenCodeRunResult,
   PROXY_IMAGE,
   type ProxyConfigInput,
@@ -34,8 +35,9 @@ import { decideVerdict, parseHttpRecords, runChecks } from "./checks.js";
 import type { LoadedConfig } from "./config.js";
 import { aboutDuration, HostPauseWatch } from "./host-pause.js";
 import { applyJudge, type JudgeInput, type RunJudge } from "./judge/judge.js";
+import { isLoopback, openCodeModel, resolveModel } from "./model-providers.js";
 import { newRunId, RunStore } from "./run-store.js";
-import { MODEL_PROVIDERS, type ResolvedSecret } from "./secrets.js";
+import type { ResolvedSecret } from "./secrets.js";
 import type { Task } from "./tasks.js";
 import { SHAKEDOWN_VERSION } from "./version.js";
 
@@ -112,7 +114,8 @@ export function planRuns(
 export type AgentRunner = (
   sandbox: Sandbox,
   spec: {
-    model: Model;
+    /** The model as OpenCode addresses it, with its provider entry (ADR 0070). */
+    model: OpenCodeModel;
     prompt: string;
     timeoutMs: number;
     taskId: string;
@@ -206,6 +209,19 @@ export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > MAX_CONCURRENCY) {
     throw new ShakedownError("INVALID_ARGUMENT", `concurrency must be 1 to ${MAX_CONCURRENCY}`);
+  }
+
+  for (const model of options.loaded.config.models) {
+    const { host, baseURL } = resolveModel(model);
+    if (isLoopback(host)) {
+      throw new ShakedownError(
+        "INVALID_CONFIG",
+        `model ${model.id} is at ${baseURL}, on this machine: agents run in a sandbox, which can't reach it yet`,
+        {
+          hint: "Use a model server the sandbox can reach. A local model can still do Shakedown's own work: set it as helperModel.",
+        },
+      );
+    }
   }
 
   throwIfAborted(options.signal);
@@ -337,7 +353,12 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
     taskVersion: task.manifest.version,
     taskHash: task.hash,
     agent: { ...OPENCODE_AGENT },
-    model: { ...model },
+    // Not the address or key name: a run's files can be shared (ADR 0058).
+    model: {
+      provider: model.provider,
+      id: model.id,
+      ...(model.price === undefined ? {} : { price: model.price }),
+    },
     repeatIndex,
     configHash: ctx.loaded.hash,
     shakedownVersion: SHAKEDOWN_VERSION,
@@ -371,7 +392,7 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
     const agent = ctx.agent ?? runOpenCode;
     const agentStarted = ctx.hostPause.now();
     const result = await agent(env, {
-      model,
+      model: openCodeModel(resolveModel(model)),
       prompt: task.prompt,
       timeoutMs: task.manifest.timeoutSec * 1000,
       taskId: task.manifest.id,
@@ -483,7 +504,7 @@ async function closeEnvironment(
 
 /**
  * What the run may reach, and with which keys:
- * - the model provider (`llm`), with the provider's key;
+ * - the model's host (`llm`), with its key, and its port if it isn't 80 or 443;
  * - the task's docs site and API hosts (`target`);
  * - the config's `allowHosts` (`other`).
  * Each key's real value is sent only to its own hosts. The sandbox gets placeholders.
@@ -494,7 +515,10 @@ function networkPolicy(task: Task, model: Model, ctx: RunOneContext, arm?: RunAr
   const add = (host: string, category: "llm" | "target" | "other") => {
     if (!allow.has(host)) allow.set(host, category);
   };
-  for (const host of MODEL_PROVIDERS[model.provider].hosts) add(host, "llm");
+  const llm = resolveModel(model);
+  add(llm.host, "llm");
+  // A gateway on its own port, e.g. https://llm.internal.example.com:8443.
+  const llmPorts = llm.port === 80 || llm.port === 443 ? undefined : [80, 443, llm.port];
   const { target } = task.manifest;
   for (const url of [target.docsUrl, target.llmsTxtUrl, target.openApiUrl]) {
     if (url !== undefined) add(new URL(url).hostname, "target");
@@ -523,7 +547,12 @@ function networkPolicy(task: Task, model: Model, ctx: RunOneContext, arm?: RunAr
   const proxy: ProxyConfigInput = {
     allow: [...allow].map(([host, category]) => {
       const allowed = methods.get(host);
-      return allowed === undefined ? { host, category } : { host, category, methods: allowed };
+      return {
+        host,
+        category,
+        ...(allowed === undefined ? {} : { methods: allowed }),
+        ...(host === llm.host && llmPorts !== undefined ? { ports: llmPorts } : {}),
+      };
     }),
     secrets,
     serve,

@@ -6,7 +6,7 @@ import {
   type ExperimentRecord,
   type Lift,
   MAX_CONCURRENCY,
-  MODEL_PROVIDERS,
+  modelKeys,
   ShakedownError,
   VERIFY_REPEATS,
   type VerifyEvent,
@@ -76,11 +76,12 @@ export function registerVerify(program: Command, ctx: CliContext): void {
         process.env,
         deps.readEnvFile(dirname(loaded.path)),
       );
-      const keyName = MODEL_PROVIDERS.openrouter.keyEnv;
-      if (!secrets.some((s) => s.secret.name === keyName)) {
-        throw new ShakedownError("MISSING_SECRET", `not set: ${keyName}`, {
-          hint: "verify runs the agents again, through OpenRouter. Add the key to .env or your shell.",
-        });
+      for (const keyName of modelKeys(loaded.config).keys()) {
+        if (!secrets.some((s) => s.secret.name === keyName)) {
+          throw new ShakedownError("MISSING_SECRET", `not set: ${keyName}`, {
+            hint: "verify runs the agents again, with the config's models. Add the key to .env or your shell.",
+          });
+        }
       }
       await deps.dockerVersion();
 

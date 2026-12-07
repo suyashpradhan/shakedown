@@ -62,6 +62,26 @@ describe("openCodeInvocation", () => {
   });
 });
 
+describe("openCodeInvocation with a provider entry (ADR 0070)", () => {
+  it("passes the entry to OpenCode as its config, and nothing without one", () => {
+    const providerConfig = {
+      npm: "@ai-sdk/openai-compatible",
+      options: { baseURL: "https://llm.example.test/v1" },
+    };
+    const { command, env } = openCodeInvocation({
+      model: { provider: "shakedown", id: "m", providerConfig },
+      prompt: "p",
+    });
+    expect(command.at(-1)).toBe("shakedown/m");
+    expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? "")).toEqual({
+      provider: { shakedown: providerConfig },
+    });
+    expect(
+      openCodeInvocation({ model: { provider: "openrouter", id: "m" }, prompt: "p" }).env,
+    ).not.toHaveProperty("OPENCODE_CONFIG_CONTENT");
+  });
+});
+
 describe("parseOpenCodeOutput", () => {
   it("turns a real run into valid trajectory steps", () => {
     const { steps, usage, errors, unrecognized } = parseOpenCodeOutput(

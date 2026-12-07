@@ -230,6 +230,13 @@ export {
 } from "./generate/review.js";
 export type { SolutionFile, ValidTask } from "./generate/validate.js";
 export {
+  type HelperModel,
+  helperGateway,
+  helperModelId,
+  productKeys,
+  resolveHelper,
+} from "./helper-model.js";
+export {
   aboutDuration,
   HOST_PAUSE_GAP_MS,
   HOST_PAUSE_SLACK_MS,
@@ -266,6 +273,20 @@ export {
   type StructuredRequest,
   type StructuredResult,
 } from "./llm-gateway.js";
+export {
+  costFromPrice,
+  DEFAULT_HELPER_MODEL,
+  describePrice,
+  helperModelOf,
+  isLoopback,
+  MODEL_PRESETS,
+  type ModelWire,
+  modelKeys,
+  modelsFromIds,
+  openCodeModel,
+  type ResolvedModel,
+  resolveModel,
+} from "./model-providers.js";
 export {
   type AgentRunner,
   DEFAULT_CONCURRENCY,
@@ -323,7 +344,6 @@ export {
 export {
   inspectSecrets,
   knownSecrets,
-  MODEL_PROVIDERS,
   type ResolvedSecret,
   readEnvFile,
   resolveSecrets,

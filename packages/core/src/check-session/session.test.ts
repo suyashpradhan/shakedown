@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { LoadedConfig } from "../config.js";
 import type { RunGenerationOptions } from "../generate/generation.js";
 import { writeTaskFolder } from "../generate/prove.js";
+import { resolveHelper } from "../helper-model.js";
 import { manifest } from "../judge/fixtures.test-helpers.js";
 import {
   type FinishedRun,
@@ -189,7 +190,7 @@ function options(
   return {
     startUrl: DOCS,
     loaded,
-    modelKey,
+    helper: resolveHelper(loaded.config, secrets),
     secrets,
     budgetUsd: 5,
     models: [{ provider: "openrouter", id: "m/agent" }],

@@ -6,15 +6,99 @@ export const EnvVarNameSchema = z
   .string()
   .regex(/^[A-Z_][A-Z0-9_]*$/, "use an UPPER_SNAKE_CASE environment variable name");
 
-/** Model providers Shakedown can route agent traffic through. */
-export const ModelProviderSchema = z.enum(["openrouter"]);
+/**
+ * Where a model is called (ADR 0070). `openai`, `anthropic`, `ollama` and
+ * `openrouter` are presets that fill in the address and key name; `custom`
+ * takes any address speaking one of the two protocols.
+ */
+export const ModelProviderSchema = z.enum([
+  "openrouter",
+  "openai",
+  "anthropic",
+  "ollama",
+  "custom",
+]);
 export type ModelProvider = z.infer<typeof ModelProviderSchema>;
 
-export const ModelSchema = z.strictObject({
-  provider: ModelProviderSchema,
-  /** The provider's model id, e.g. `anthropic/claude-sonnet-5.5` on OpenRouter. */
-  id: z.string().min(1),
-});
+/** The two wire formats nearly every model server speaks. */
+export const ModelProtocolSchema = z.enum(["openai", "anthropic"]);
+export type ModelProtocol = z.infer<typeof ModelProtocolSchema>;
+
+/**
+ * What a model costs, in US dollars per million tokens, or `"free"` for a
+ * local model. Only OpenRouter reports cost itself; for every other provider
+ * the spend limits are worked out from this.
+ */
+export const ModelPriceSchema = z.union([
+  z.literal("free"),
+  z.strictObject({
+    inputPerMTok: z.number().nonnegative().max(1000),
+    outputPerMTok: z.number().nonnegative().max(1000),
+  }),
+]);
+export type ModelPrice = z.infer<typeof ModelPriceSchema>;
+
+const ModelBaseUrlSchema = z
+  .url({ protocol: /^https?$/, error: "use an http(s) address, e.g. https://llm.example.com/v1" })
+  // No URL class here: this package is browser-safe without DOM types (ADR 0005).
+  .refine(
+    (url) => !/[?#@]/.test(url),
+    "the address may not hold a query, a fragment or a user name: put keys in keyEnv",
+  );
+
+export const ModelSchema = z
+  .strictObject({
+    provider: ModelProviderSchema,
+    /** The provider's model id, e.g. `anthropic/claude-sonnet-5.5` on OpenRouter, `gpt-4.1-mini` on OpenAI. */
+    id: z.string().min(1),
+    /** Which wire format a `custom` provider speaks. */
+    protocol: ModelProtocolSchema.optional(),
+    /** The API's address, ending where the protocol's paths begin (often `/v1`). Overrides a preset's. */
+    baseURL: ModelBaseUrlSchema.optional(),
+    /** The variable holding the key. Overrides a preset's; leave out for a server that needs none. */
+    keyEnv: EnvVarNameSchema.optional(),
+    /** Required for every provider but OpenRouter, which reports cost itself. */
+    price: ModelPriceSchema.optional(),
+  })
+  .superRefine((model, ctx) => {
+    if (model.provider === "custom") {
+      if (model.protocol === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["protocol"],
+          message: 'a custom provider needs protocol: "openai" or "anthropic"',
+        });
+      }
+      if (model.baseURL === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["baseURL"],
+          message: "a custom provider needs baseURL",
+        });
+      }
+    } else if (model.protocol !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["protocol"],
+        message: `only a custom provider takes protocol; ${model.provider} is fixed`,
+      });
+    }
+    if (model.provider === "openrouter") {
+      if (model.price !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["price"],
+          message: "OpenRouter reports what each call cost: leave price out",
+        });
+      }
+    } else if (model.price === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["price"],
+        message: `${model.provider} doesn't report cost, so the spend limits need price: { inputPerMTok, outputPerMTok } in US dollars, or "free"`,
+      });
+    }
+  });
 export type Model = z.infer<typeof ModelSchema>;
 
 /** Coding agents Shakedown can drive. */
@@ -89,8 +173,8 @@ export const DEFAULT_JUDGE_MODEL = "anthropic/claude-sonnet-5.5";
  * for every run that passes its checks. `judge: {}` turns it on with defaults.
  */
 const JudgeConfigSchema = z.strictObject({
-  /** OpenRouter model id. */
-  model: z.string().min(1).default(DEFAULT_JUDGE_MODEL),
+  /** A model id at `helperModel`'s provider. Default: `helperModel`'s id, or `DEFAULT_JUDGE_MODEL` on OpenRouter. */
+  model: z.string().min(1).optional(),
   /** Stop judging once judge calls have cost this much, in US dollars. Later passes stand unjudged. */
   maxUsd: z.number().positive().max(100).default(2),
 });
@@ -109,6 +193,11 @@ export const ShakedownConfigSchema = z.strictObject({
   outDir: z.string().min(1).default(".shakedown"),
   agents: z.array(AgentNameSchema).min(1).default(["opencode"]),
   models: z.array(ModelSchema).min(1),
+  /**
+   * The model Shakedown's own calls use: writing tasks, the judge, the
+   * analysis, fixes. Default: OpenRouter, with a default model per job.
+   */
+  helperModel: ModelSchema.optional(),
   /** How many times each task × agent × model runs. Agents are nondeterministic. */
   repeats: z.int().min(1).max(20).default(1),
   budget: BudgetSchema.prefault({}),

@@ -10,6 +10,7 @@ import {
   ShakedownError,
 } from "@shakedownhq/schemas";
 import { canonicalJson, sha256Hex } from "./hash.js";
+import { modelKeys } from "./model-providers.js";
 
 /** File names Shakedown looks for, in the directory it runs from. */
 export const CONFIG_FILE_NAMES = [
@@ -64,6 +65,7 @@ export async function loadConfig(
     code: "INVALID_CONFIG",
     source: path,
   });
+  checkKeyRoles(config, path);
   const dir = dirname(path);
   return {
     path,
@@ -204,4 +206,27 @@ function hintForImportError(error: unknown): string | undefined {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * A variable can't be both a model's key and a product key: the model's host
+ * needs every method, a product key is read-only by default (ADR 0069), and
+ * one variable has one set of hosts and methods. Checking a model vendor's
+ * own docs then needs the same value under a second name.
+ *
+ * @throws ShakedownError `INVALID_CONFIG`
+ */
+export function checkKeyRoles(config: ShakedownConfig, source: string): void {
+  const models = modelKeys(config);
+  for (const spec of config.secrets) {
+    if (models.has(spec.env)) {
+      throw new ShakedownError(
+        "INVALID_CONFIG",
+        `${source}: ${spec.env} is a model's key and also listed in secrets`,
+        {
+          hint: `Give the product's key its own variable, e.g. ${spec.env}_FOR_TASKS, even if the value is the same.`,
+        },
+      );
+    }
+  }
 }

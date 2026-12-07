@@ -1,12 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
-import {
-  type ModelProvider,
-  type SecretMethods,
-  type ShakedownConfig,
-  ShakedownError,
-} from "@shakedownhq/schemas";
+import { type SecretMethods, type ShakedownConfig, ShakedownError } from "@shakedownhq/schemas";
+import { modelKeys } from "./model-providers.js";
 
 /**
  * A secret value that refuses to be printed. Only an explicit `reveal()`
@@ -40,11 +36,6 @@ export class Secret {
   }
 }
 
-/** Where each model provider's key comes from, and the hosts it may be sent to. */
-export const MODEL_PROVIDERS = {
-  openrouter: { keyEnv: "OPENROUTER_API_KEY", hosts: ["openrouter.ai"] },
-} as const satisfies Record<ModelProvider, { keyEnv: string; hosts: readonly string[] }>;
-
 /**
  * Key formats that mean "real money or real customers". Agents under test make
  * real API calls, so Shakedown only accepts test-mode keys.
@@ -57,7 +48,7 @@ export interface ResolvedSecret {
   secret: Secret;
   /** The only hosts the proxy will send the real value to. */
   hosts: readonly string[];
-  /** What those hosts may receive (ADR 0069). `"any"` for the model provider's key. */
+  /** What those hosts may receive (ADR 0069). `"any"` for a model provider's key. */
   methods: SecretMethods;
 }
 
@@ -83,7 +74,7 @@ export const MISSING_SECRET_HINT =
 
 /**
  * Checks every secret the config needs, without throwing: the key for each
- * model provider in use, plus `config.secrets`. `shakedown doctor` reports
+ * model in use (agents' and Shakedown's own), plus `config.secrets`. `shakedown doctor` reports
  * these one by one; `resolveSecrets` turns problems into errors.
  *
  * @param env       the real environment, normally `process.env`; wins over `.env`
@@ -95,9 +86,8 @@ export function inspectSecrets(
   envFile: Readonly<Record<string, string | undefined>> = {},
 ): SecretStatus[] {
   const wanted = new Map<string, { hosts: readonly string[]; methods: SecretMethods }>();
-  for (const model of config.models) {
-    const provider = MODEL_PROVIDERS[model.provider];
-    wanted.set(provider.keyEnv, { hosts: provider.hosts, methods: "any" });
+  for (const [keyEnv, hosts] of modelKeys(config)) {
+    wanted.set(keyEnv, { hosts, methods: "any" });
   }
   for (const spec of config.secrets) {
     wanted.set(spec.env, { hosts: spec.hosts, methods: spec.methods });
@@ -164,12 +154,7 @@ export function knownSecrets(
   env: Readonly<Record<string, string | undefined>>,
   envFile: Readonly<Record<string, string | undefined>> = {},
 ): Secret[] {
-  const names = [
-    ...new Set([
-      ...config.models.map((m) => MODEL_PROVIDERS[m.provider].keyEnv),
-      ...config.secrets.map((s) => s.env),
-    ]),
-  ];
+  const names = [...new Set([...modelKeys(config).keys(), ...config.secrets.map((s) => s.env)])];
   const found: Array<[string, string]> = [];
   for (const name of names) {
     const value = env[name] || envFile[name];

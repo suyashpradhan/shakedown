@@ -40,7 +40,10 @@ export function configTemplate(): string {
 // @shakedownhq/core is installed, and Node removes them when the file runs,
 // so this file works with \`npx\` too.
 export default {
-  // The models the agents run on, as OpenRouter ids. Each task runs on each model.
+  // The models the agents run on. Each task runs on each model. OpenRouter
+  // reaches most models with one key; openai, anthropic, ollama and custom
+  // (any OpenAI- or Anthropic-format server) work too, with a price:
+  // { provider: "anthropic", id: "…", price: { inputPerMTok: 3, outputPerMTok: 15 } }
   models: [{ provider: "openrouter", id: "${DEFAULT_AGENT_MODEL}" }],
 
   // Runs per task and model. Agents vary from run to run, so 3 or more gives a pass rate.
@@ -65,6 +68,7 @@ const ENV_EXAMPLE = `# Copy to .env (which git ignores) and fill in. Shakedown r
 
 `;
 const ENV_KEY_LINE = `# For the agents, the task writer and the classifier: https://openrouter.ai/keys
+# (Another provider's models take its own key, e.g. ANTHROPIC_API_KEY.)
 OPENROUTER_API_KEY=
 `;
 

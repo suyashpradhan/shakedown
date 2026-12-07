@@ -7,12 +7,14 @@ import {
   GENERATION_FILE,
   type Generation,
   type GenerationEvent,
-  LlmGateway,
+  helperGateway,
+  helperModelId,
   MAX_CONCURRENCY,
   MAX_MAX_PAGES,
   MAX_TASK_COUNT,
-  MODEL_PROVIDERS,
   narrowRead,
+  productKeys,
+  resolveHelper,
   ShakedownError,
 } from "@shakedownhq/core";
 import type { Command } from "commander";
@@ -52,7 +54,10 @@ export function registerGenerate(program: Command, ctx: CliContext): void {
       `docs pages to read, 1 to ${MAX_MAX_PAGES}`,
       String(DEFAULT_MAX_PAGES),
     )
-    .option("-m, --model <id>", "OpenRouter model that writes the tasks", DEFAULT_GENERATOR_MODEL)
+    .option(
+      "-m, --model <id>",
+      `model id that writes the tasks, at the helper model's provider (default: the helper model's, or ${DEFAULT_GENERATOR_MODEL})`,
+    )
     .option(
       "--max-usd <usd>",
       "stop calling the model once it has cost this much",
@@ -71,7 +76,6 @@ export function registerGenerate(program: Command, ctx: CliContext): void {
       const maxPages = integer("--max-pages", options.maxPages, 1, MAX_MAX_PAGES);
       const concurrency = integer("--concurrency", options.concurrency, 1, MAX_CONCURRENCY);
       const maxUsd = dollars("--max-usd", options.maxUsd ?? String(DEFAULT_GENERATE_MAX_USD));
-      const model = options.model ?? DEFAULT_GENERATOR_MODEL;
       if (!/^https?:\/\//.test(url)) {
         throw new ShakedownError("INVALID_ARGUMENT", `expected an http(s) URL, not "${url}"`, {
           hint: "Pass the docs site's address, starting with https://, e.g. https://resend.com/docs",
@@ -80,25 +84,19 @@ export function registerGenerate(program: Command, ctx: CliContext): void {
 
       const loaded = await deps.loadConfigOrDefaults({
         ...(options.config === undefined ? {} : { configPath: options.config }),
-        defaultModel: { provider: "openrouter", id: model },
+        defaultModel: { provider: "openrouter", id: options.model ?? DEFAULT_GENERATOR_MODEL },
       });
       const secrets = deps.resolveSecrets(
         loaded.config,
         process.env,
         deps.readEnvFile(dirname(loaded.path)),
       );
-      const modelKeyName = MODEL_PROVIDERS.openrouter.keyEnv;
-      const modelKey = secrets.find((s) => s.secret.name === modelKeyName);
-      if (modelKey === undefined) {
-        throw new ShakedownError("MISSING_SECRET", `not set: ${modelKeyName}`, {
-          hint: "Generating tasks calls a model through OpenRouter. Add the key to .env or your shell.",
-        });
-      }
+      const helper = resolveHelper(loaded.config, secrets);
+      const model = helperModelId(helper, options.model, DEFAULT_GENERATOR_MODEL);
       // Proving tasks needs Docker. Find out before paying for any model calls.
       await deps.dockerVersion();
 
-      const llm = new LlmGateway({
-        apiKey: modelKey.secret,
+      const llm = helperGateway(helper, {
         maxUsd,
         cacheDir: join(loaded.paths.outDir, "cache", "llm"),
       });
@@ -112,7 +110,7 @@ export function registerGenerate(program: Command, ctx: CliContext): void {
           startUrl: url,
           loaded,
           llm,
-          keys: secrets.filter((s) => s.secret.name !== modelKeyName),
+          keys: productKeys(loaded.config, secrets),
           model,
           count,
           maxPages,

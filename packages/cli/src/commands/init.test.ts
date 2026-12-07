@@ -86,7 +86,7 @@ describe("initProject", () => {
     const dir = temp();
     writeFileSync(join(dir, ".env.example"), "STRIPE_SECRET_KEY=");
     expect(initProject(dir).files[1]).toMatchObject({ action: "updated" });
-    expect(read(dir, ".env.example")).toMatch(/^STRIPE_SECRET_KEY=\n\n#.*\nOPENROUTER_API_KEY=\n$/);
+    expect(read(dir, ".env.example")).toMatch(/^STRIPE_SECRET_KEY=\n\n(#.*\n)+OPENROUTER_API_KEY=\n$/);
 
     const other = temp();
     writeFileSync(join(other, ".env.example"), "OPENROUTER_API_KEY=x\n");

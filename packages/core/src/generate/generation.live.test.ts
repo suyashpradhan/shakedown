@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 import { DOCKER_LABEL_PREFIX } from "@shakedownhq/runner";
 import { afterAll, describe, expect, it } from "vitest";
 import { loadConfigOrDefaults } from "../config.js";
-import { LlmGateway } from "../llm-gateway.js";
-import { MODEL_PROVIDERS, readEnvFile, resolveSecrets } from "../secrets.js";
+import { helperGateway, resolveHelper } from "../helper-model.js";
+import { readEnvFile, resolveSecrets } from "../secrets.js";
 import { loadTask } from "../tasks.js";
 import { runGeneration } from "./generation.js";
 import { DEFAULT_GENERATOR_MODEL } from "./generator.js";
@@ -37,9 +37,7 @@ describe.skipIf(!LIVE)("runGeneration against Open-Meteo, OpenRouter and Docker 
       defaultModel: { provider: "openrouter", id: DEFAULT_GENERATOR_MODEL },
     });
     const secrets = resolveSecrets(loaded.config, process.env, readEnvFile(repoRoot));
-    const modelKey = secrets.find((s) => s.secret.name === MODEL_PROVIDERS.openrouter.keyEnv);
-    if (modelKey === undefined) throw new Error("no model key resolved");
-    const llm = new LlmGateway({ apiKey: modelKey.secret, maxUsd: 2 });
+    const llm = helperGateway(resolveHelper(loaded.config, secrets), { maxUsd: 2 });
 
     const { generation } = await runGeneration({
       startUrl: "https://open-meteo.com/en/docs",

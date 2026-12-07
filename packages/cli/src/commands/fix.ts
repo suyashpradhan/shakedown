@@ -6,9 +6,9 @@ import {
   DEFAULT_FIXER_MODEL,
   type FixEvent,
   type FixRecord,
-  LlmGateway,
-  MODEL_PROVIDERS,
-  ShakedownError,
+  helperGateway,
+  helperModelId,
+  resolveHelper,
 } from "@shakedownhq/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
@@ -41,14 +41,16 @@ export function registerFix(program: Command, ctx: CliContext): void {
     .argument("[findingId]", "which finding (default: all of them)")
     .option("--check <checkId>", "which check (default: the newest)")
     .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
-    .option("--model <id>", "OpenRouter model that writes fixes", DEFAULT_FIXER_MODEL)
+    .option(
+      "--model <id>",
+      `model id that writes fixes, at the helper model's provider (default: the helper model's, or ${DEFAULT_FIXER_MODEL})`,
+    )
     .option("--budget <usd>", "spend limit for writing fixes", String(DEFAULT_FIX_BUDGET_USD))
     .option(...JSON_OPTION)
     .action(async (findingId: string | undefined, options: FixOptions) => {
       const { deps, io } = ctx;
       const color = io.color ?? false;
       const budgetUsd = dollars("--budget", options.budget ?? String(DEFAULT_FIX_BUDGET_USD));
-      const model = options.model ?? DEFAULT_FIXER_MODEL;
       const loaded = await deps.loadConfigOrDefaults({
         ...(options.config === undefined ? {} : { configPath: options.config }),
         defaultModel: { provider: "openrouter", id: DEFAULT_AGENT_MODEL },
@@ -57,15 +59,11 @@ export function registerFix(program: Command, ctx: CliContext): void {
       const check = deps.readCheck(dir);
       const analysis = deps.readAnalysis(dir);
 
-      const keyName = MODEL_PROVIDERS.openrouter.keyEnv;
-      const modelKey = deps
-        .resolveSecrets(loaded.config, process.env, deps.readEnvFile(dirname(loaded.path)))
-        .find((s) => s.secret.name === keyName);
-      if (modelKey === undefined) {
-        throw new ShakedownError("MISSING_SECRET", `not set: ${keyName}`, {
-          hint: "fix writes fixes with a model through OpenRouter. Add the key to .env or your shell.",
-        });
-      }
+      const helper = resolveHelper(
+        loaded.config,
+        deps.resolveSecrets(loaded.config, process.env, deps.readEnvFile(dirname(loaded.path))),
+      );
+      const model = helperModelId(helper, options.model, DEFAULT_FIXER_MODEL);
       io.stderr(
         `Fixing ${displayPath(dir, process.cwd())} · ${model} up to $${budgetUsd.toFixed(2)}\n`,
       );
@@ -75,8 +73,7 @@ export function registerFix(program: Command, ctx: CliContext): void {
         check,
         analysis,
         fix: createFixer({
-          llm: new LlmGateway({
-            apiKey: modelKey.secret,
+          llm: helperGateway(helper, {
             maxUsd: budgetUsd,
             cacheDir: join(loaded.paths.outDir, "cache", "llm"),
           }),

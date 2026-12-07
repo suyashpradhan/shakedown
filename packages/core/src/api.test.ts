@@ -114,7 +114,11 @@ describe("createShakedown().check()", () => {
       maxPages: 50,
       concurrency: 2,
     });
-    expect(calls[0]?.modelKey.name).toBe("OPENROUTER_API_KEY");
+    expect(calls[0]?.helper.apiKey?.name).toBe("OPENROUTER_API_KEY");
+    expect(calls[0]?.helper.model).toEqual({
+      provider: "openrouter",
+      id: "anthropic/claude-sonnet-5.5",
+    });
     expect(calls[0]?.loaded.paths.outDir).toBe(join(cwd, ".shakedown"));
   });
 

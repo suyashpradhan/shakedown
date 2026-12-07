@@ -16,6 +16,7 @@ import {
   ShakedownError,
 } from "@shakedownhq/schemas";
 import { type LoadedConfig, loadConfig } from "./config.js";
+import { helperModelOf, isLoopback, resolveModel } from "./model-providers.js";
 import { inspectSecrets, liveKeyHint, MISSING_SECRET_HINT, readEnvFile } from "./secrets.js";
 
 /** The lowest Node version Shakedown supports (`engines` in package.json, ADR 0015). */
@@ -79,6 +80,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorChec
     status: "pass",
     summary: `Config ${displayPath(cwd, loaded.path)}: ${describe(loaded)}`,
   });
+  checks.push(...checkModels(loaded));
   checks.push(...checkSecrets(loaded, env));
   return checks;
 }
@@ -145,6 +147,39 @@ async function checkImage(
     summary: `${label} ${ref}${suffix} is not built yet`,
     hint: `It's built before the first run (${build}).`,
   };
+}
+
+/**
+ * Warnings about the models, none when all is well (ADR 0070): a free model
+ * has no spend limit, and an agent model on this machine is out of the
+ * sandbox's reach.
+ */
+export function checkModels(loaded: LoadedConfig): DoctorCheck[] {
+  const checks: DoctorCheck[] = [];
+  const helper = helperModelOf(loaded.config).model;
+  const all = [
+    ...loaded.config.models.map((m) => ({ m, agent: true })),
+    { m: helper, agent: false },
+  ];
+  const seen = new Set<string>();
+  for (const { m, agent } of all) {
+    const resolved = resolveModel(m);
+    if (agent && isLoopback(resolved.host)) {
+      checks.push({
+        status: "warn",
+        summary: `Model ${m.id} is at ${resolved.baseURL}, on this machine: agents run in a sandbox, which can't reach it yet`,
+        hint: "Use it as helperModel for Shakedown's own calls, and a hosted model for the agents.",
+      });
+    }
+    if (resolved.price === "free" && !seen.has(m.id)) {
+      seen.add(m.id);
+      checks.push({
+        status: "warn",
+        summary: `Model ${m.id} is free, so no spend limit applies to it: only each task's maxSteps bounds a run`,
+      });
+    }
+  }
+  return checks;
 }
 
 function checkSecrets(

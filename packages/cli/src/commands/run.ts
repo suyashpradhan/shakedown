@@ -2,13 +2,17 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { styleText } from "node:util";
 import {
   createJudge,
+  DEFAULT_JUDGE_MODEL,
   type FinishedRun,
-  LlmGateway,
+  type HelperModel,
+  helperGateway,
+  helperModelId,
   MAX_CONCURRENCY,
-  MODEL_PROVIDERS,
   type ResolvedSecret,
   type RunAllResult,
   type RunEvent,
+  resolveHelper,
+  type ShakedownConfig,
   ShakedownError,
   type VerdictStatus,
 } from "@shakedownhq/core";
@@ -64,7 +68,7 @@ export function registerRun(program: Command, ctx: CliContext): void {
       const judge =
         options.judge === false || loaded.config.judge === undefined
           ? undefined
-          : makeJudge(loaded.config.judge, secrets, loaded.paths.outDir);
+          : makeJudge(loaded.config, loaded.config.judge, secrets, loaded.paths.outDir);
 
       const result: RunAllResult = await withLiveView(ctx, async (live) => {
         const uninstall = deps.installSignalCleanup({
@@ -109,25 +113,29 @@ export function registerRun(program: Command, ctx: CliContext): void {
     });
 }
 
-/** The judge, with its own spend limit, using the OpenRouter key the agents use. */
+/** The judge, on the helper model (ADR 0070), with its own spend limit. */
 export function makeJudge(
-  config: { model: string; maxUsd: number },
+  config: ShakedownConfig,
+  judge: { model?: string | undefined; maxUsd: number },
   secrets: readonly ResolvedSecret[],
   outDir: string,
 ) {
-  const keyName = MODEL_PROVIDERS.openrouter.keyEnv;
-  const key = secrets.find((s) => s.secret.name === keyName);
-  if (key === undefined) {
-    throw new ShakedownError("MISSING_SECRET", `not set: ${keyName}`, {
-      hint: "The judge calls a model through OpenRouter. Add the key, or pass --no-judge.",
-    });
+  let helper: HelperModel;
+  try {
+    helper = resolveHelper(config, secrets);
+  } catch (error) {
+    if (error instanceof ShakedownError && error.code === "MISSING_SECRET") {
+      throw new ShakedownError("MISSING_SECRET", error.message, {
+        hint: "The judge calls the helper model. Add its key to .env or your shell, or pass --no-judge.",
+      });
+    }
+    throw error;
   }
-  const llm = new LlmGateway({
-    apiKey: key.secret,
-    maxUsd: config.maxUsd,
+  const llm = helperGateway(helper, {
+    maxUsd: judge.maxUsd,
     cacheDir: join(outDir, "cache", "llm"),
   });
-  return createJudge({ llm, model: config.model });
+  return createJudge({ llm, model: helperModelId(helper, judge.model, DEFAULT_JUDGE_MODEL) });
 }
 
 function label(run: FinishedRun["run"]): string {

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DOCKER_LABEL_PREFIX } from "@shakedownhq/runner";
+import { DOCKER_LABEL_PREFIX, type OpenCodeModel } from "@shakedownhq/runner";
 import {
   type ShakedownConfigInput,
   ShakedownConfigSchema,
@@ -618,6 +618,77 @@ describe("runAll", () => {
     }
     expect(leftovers()).toBe("");
   }, 300_000);
+
+  it("runs a model at any address: OpenCode gets its provider entry, the proxy its host, port and key (ADR 0070)", async () => {
+    const gateway = {
+      provider: "custom",
+      protocol: "anthropic",
+      baseURL: "https://llm.example.test:8443/v1",
+      keyEnv: "GATEWAY_KEY",
+      id: "gateway-model",
+      price: { inputPerMTok: 3, outputPerMTok: 15 },
+    } as const;
+    const { loaded, tasks } = project(["greet"], { models: [gateway] });
+    const gatewayValue = "gw_REALVALUEforTheOrchestratorGateway0001";
+    const gatewaySecrets = [
+      {
+        secret: new Secret("GATEWAY_KEY", gatewayValue),
+        hosts: ["llm.example.test"],
+        methods: "any" as const,
+      },
+    ];
+    let model: OpenCodeModel | undefined;
+    const caller: AgentRunner = async (sandbox, agentSpec) => {
+      model = agentSpec.model;
+      await sandbox.exec(
+        [
+          "sh",
+          "-c",
+          'curl -s -X POST -H "x-api-key: $GATEWAY_KEY" https://llm.example.test:8443/v1/messages; ' +
+            "curl -s https://llm.example.test:9443/v1/messages",
+        ],
+        { timeoutMs: 30_000 },
+      );
+      return goodAgent(sandbox, agentSpec);
+    };
+    const outcome = await runAll({ loaded, tasks, secrets: gatewaySecrets, labels, agent: caller });
+
+    expect(model).toMatchObject({
+      provider: "anthropic",
+      id: "gateway-model",
+      providerConfig: {
+        options: { baseURL: "https://llm.example.test:8443/v1", apiKey: "{env:GATEWAY_KEY}" },
+        models: { "gateway-model": { cost: { input: 3, output: 15 } } },
+      },
+    });
+    const runId = outcome.runs[0]?.runId ?? "";
+    const store = new RunStore(loaded.paths.outDir);
+    // The run records the model and its price, not the gateway's address or key name.
+    expect(store.read(runId).meta.model).toEqual({
+      provider: "custom",
+      id: "gateway-model",
+      price: { inputPerMTok: 3, outputPerMTok: 15 },
+    });
+    const http = store.readHttp(runId);
+    const sent = http.find((r) => r.request.url.includes(":8443/"));
+    expect(sent?.blocked).toBeUndefined();
+    expect(sent?.secrets).toEqual({ swapped: ["GATEWAY_KEY"], withheld: [] });
+    expect(http.find((r) => r.request.url.includes(":9443"))?.blocked?.rule).toBe("allowlist");
+    for (const file of Object.values(RUN_FILES)) {
+      const text = readFileSync(join(store.runDir(runId), file), "utf8");
+      expect(text).not.toContain(gatewayValue);
+    }
+    expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("refuses an agent model on this machine before touching Docker: the sandbox can't reach it", async () => {
+    const { loaded, tasks } = project(["greet"], {
+      models: [{ provider: "ollama", id: "qwen3-coder", price: "free" }],
+    });
+    await expect(runAll({ loaded, tasks, secrets: [] })).rejects.toThrow(
+      /on this machine: agents run in a sandbox, which can't reach it yet/,
+    );
+  });
 
   it("keeps a run's verdict when its cleanup fails, and warns instead of stopping", async () => {
     const { loaded, tasks } = project(["greet"], { repeats: 2 });
