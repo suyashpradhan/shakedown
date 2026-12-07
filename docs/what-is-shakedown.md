@@ -101,6 +101,7 @@ The architecture choices that shape the product, newest first. Each links to its
 
 | Date | Decision | Why it matters |
 |---|---|---|
+| 2026-12-07 | **Keys are read-only by default** ([0069](decisions/0069-read-only-keys.md), accepted, built) | An agent can't change a production API's data by accident: the proxy refuses writes unless the config allows them |
 | 2026-12-07 | **Phase 8 planned: delivery to any team** (ADRs [0073](decisions/0073-one-public-package.md)–[0076](decisions/0076-delivery-channels.md), proposed) | One package to install, YAML or JSON configs, toolchains for Python, Go and React, a GitHub Action and a container image |
 | 2026-12-07 | **Models from any provider, inside core** ([0070](decisions/0070-models-from-any-provider.md), proposed, revised) | OpenAI, Anthropic, Ollama, OpenRouter or any gateway, with no extra package to install |
 | 2026-12-07 | **Phase 7 planned: in-house APIs** (ADRs [0069](decisions/0069-read-only-keys.md)–[0072](decisions/0072-docker-compatible-engines-only.md), proposed) | Keys are read-only by default. Local and private hosts. Docker-compatible engines instead of dropping the sandbox |

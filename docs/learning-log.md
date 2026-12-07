@@ -6209,3 +6209,33 @@ ADR 0070 was revised before acceptance: instead of one `openai-compatible` provi
 - **Use what users already have.** The tool needs Docker anyway, so shipping it as a container image needs nothing more on their side, and a GitHub Action needs nothing at all.
 - **Meet them where the work happens.** Docs change in pull requests, so results belong in the pull request.
 - **Keep safety in one place.** Per-language images share one base with the proxy settings and certificate, and custom images must start from it.
+
+## Step 7.1: keys are read-only by default (ADR 0069)
+
+A key now limits *what* its hosts may receive, not only *where* it goes. `secrets[].methods` is `"any"` or a list. Left out, it's `GET`, `HEAD`, `OPTIONS`. The proxy answers anything else with a 403 that tells the agent why, records it as `blocked: { rule: "method" }`, and never sends it, so no real key is ever put into a refused request.
+
+### What I learned building it
+
+- **Put the rule where the traffic is.** The proxy already decides hosts and ports, so the method check is ten lines next to them. A prompt alone ("don't write") would be a hope. The prompt line still matters: it keeps the task writer from wasting money on tasks the proxy will refuse.
+- **Guard the host, not the key.** The check doesn't look for the placeholder. A break check that applied it only when the key was present was caught by the "write without the key" test.
+- **Check every name a request carries.** A request to an open host with the read-only host in its `Host` header would slip past a check of the connection host alone. The allowlist already checked both. The method check does too, and a test proves it.
+- **A required field finds every caller.** `ResolvedSecret.methods` is required, not optional with a default. The type checker listed every place a secret is built: all tests, no production code missed. An optional field defaulting to "any" would have quietly switched the guard off wherever someone forgot it.
+- **A break check must compile to prove anything.** Two of the first breaks left unreachable code, so the type checker failed the build, not a test. They were redone as breaks that compile, and the tests caught them.
+- **Name collisions:** `@shakedownhq/schemas` already had an `HttpMethodSchema` (any upper-case token, for recordings). The new one is `AllowedMethodSchema`, a closed list.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A config whose key writes, after upgrading | Agents get "Blocked by Shakedown: POST is not allowed…" | Add `methods: "any"` (sandbox or test key) or list the methods |
+| A GraphQL API with a read-only key | Every query is refused, since GraphQL reads use `POST` | `methods: ["GET", "POST"]`, knowing mutations are allowed too |
+| An API that changes data on `GET` | Not stopped | Use a sandbox key; the guard is by method |
+
+### Interview question
+
+**Q: Why is the default read-only, when it breaks existing configs?**
+
+**Model answer:**
+- **Failing closed beats failing open when the cost is someone's production data.** A forgotten setting should cost a confusing 403, not a deleted user.
+- **The break is loud and cheap to fix.** The refusal names the method, the host and what's allowed. The changeset and docs name the one-line fix.
+- **We're at 0.x.** This is the time to choose a safe default, before many configs exist.

@@ -1,7 +1,7 @@
 # 0069. Keys are read-only unless the config allows writes
 
-- Status: proposed
-- Date: 2026-12-07
+- Status: accepted
+- Date: 2026-12-07 (proposed and accepted, built in step 7.1)
 - Builds on: [ADR 0016](0016-handling-secrets.md) (secrets scoped to hosts), [ADR 0018](0018-recording-proxy.md) (the recording proxy), [ADR 0031](0031-proving-generated-tasks.md) (proving tasks)
 
 ## Context
@@ -47,3 +47,14 @@ secrets: [
 - **GraphQL and RPC-style APIs need `POST`,** and allowing it allows mutations too. The docs say so plainly. Telling a GraphQL query from a mutation is left for a later ADR if users need it (option 4).
 - **Read-only narrows what can be checked.** "Create a webhook" can't be tested against a production-only API. That's the honest limit: we can't test writes safely without a sandbox.
 - The guard is a safety net, not a permission system. It doesn't stop a `GET` with side effects; an API that changes state on `GET` needs a sandbox.
+
+## As built (step 7.1)
+
+- **Config:** `methods` on each secret is `"any"` or a list from `GET`, `HEAD`, `OPTIONS`, `POST`, `PUT`, `PATCH`, `DELETE` (upper case, no repeats). The default is `READ_ONLY_METHODS`, exported from `@shakedownhq/schemas`.
+- **Proxy contract:** each `allow` entry may carry `methods`. The orchestrator fills it from the run's keys (`hostMethods`): a host no key names isn't limited, and a host two keys name gets what either allows, so one key's explicit `"any"` is honoured. The model provider's key is `"any"`.
+- **Addon:** the method check runs after the host and port check, against both the connection's host and the `Host` header, before any served page and before keys are swapped. A refused request is answered `403` with `Blocked by Shakedown: DELETE is not allowed for <host>, which only accepts GET, HEAD, OPTIONS.` and recorded with `blocked: { rule: "method" }`. No key is ever put into it.
+- **Task writer:** each read-only key's line in the prompt says its hosts accept only those methods, and that tasks using it must only read.
+- **`doctor`:** `…, scoped to <hosts>, read-only (GET, HEAD, OPTIONS)`, or `limited to GET, POST` when writes are listed.
+- **Tests:** the addon's unit tests in the real proxy image (a read passes with the key swapped in; a write is refused with and without the key; a write can't get through by naming the host in `Host`; unlimited hosts take any method), a real sandbox run where `curl -X DELETE` is refused and the agent sees why, and units for the schema, `hostMethods`, the prompt and `doctor`. Eight break checks, one per guard, each caught.
+- **Breaking:** configs whose keys write (the Stripe example) add `methods: "any"`. Released as a minor version.
+

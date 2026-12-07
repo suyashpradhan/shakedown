@@ -59,7 +59,7 @@ It checks, in order:
 2. **Docker**: the `docker` CLI is on PATH and reaches its engine (whichever context is active, or `DOCKER_HOST`), and the engine runs Linux containers.
 3. **Images**: the recording proxy and the sandbox (with its OpenCode version) are built, one line each. A missing image is a warning (`!`), not a failure: it's built before the first run.
 4. **Config**: the file loads and is valid. See [configuration.md](configuration.md).
-5. **Keys**: every variable the config needs is set, and none is a live key. Doctor prints the variable's name and where it was found (shell or `.env`), never its value.
+5. **Keys**: every variable the config needs is set, and none is a live key. Doctor prints the variable's name, where it was found (shell or `.env`) and whether its hosts are read-only ([read-only keys](configuration.md#read-only-keys)), never its value.
 
 ```
 $ shakedown doctor

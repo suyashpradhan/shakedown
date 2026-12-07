@@ -8,7 +8,7 @@ import { defineConfig } from "@shakedownhq/core";
 export default defineConfig({
   models: [{ provider: "openrouter", id: "anthropic/claude-sonnet-5.5" }],
   repeats: 3,
-  secrets: [{ env: "STRIPE_SECRET_KEY", hosts: ["api.stripe.com"] }],
+  secrets: [{ env: "STRIPE_SECRET_KEY", hosts: ["api.stripe.com"], methods: "any" }],
 });
 ```
 
@@ -27,7 +27,7 @@ export default defineConfig({
 | `budget.maxUsdTotal` | `10` | No new runs start once total cost reaches this. Runs already going finish, so with `--concurrency` above 1 the total can go a little over |
 | `allowHosts` | `[]` | Extra hosts the sandbox may reach. The model provider and each task's target are allowed already |
 | `judge` | off | Turns on the judge for runs that pass their checks: `{ model, maxUsd }`. See [Judge](#judge) |
-| `secrets` | `[]` | Keys the product under test needs: `{ env, hosts }`. See below |
+| `secrets` | `[]` | Keys the product under test needs: `{ env, hosts, methods }`. See below |
 
 Unknown fields are errors, so a typo such as `repeat: 3` fails instead of being ignored. Every problem is reported at once, with its path:
 
@@ -79,5 +79,30 @@ Shakedown reports every missing variable in one message (`MISSING_SECRET`, exit 
 How keys are protected ([ADR 0016](decisions/0016-handling-secrets.md)):
 
 - **The sandbox never holds a real key.** The agent sees a placeholder. The recording proxy swaps in the real value, and only on HTTPS requests to that key's `hosts` ([ADR 0027](decisions/0027-keys-only-over-https.md)). An agent tricked into sending the key elsewhere, or using `http://`, sends the placeholder.
+- **Keys are read-only unless you say otherwise.** A key's `hosts` accept only `GET`, `HEAD` and `OPTIONS` by default ([ADR 0069](decisions/0069-read-only-keys.md)). See [Read-only keys](#read-only-keys).
 - **Live keys are refused.** Agents under test make real API calls, so Stripe keys must be test-mode (`sk_test_…`). `sk_live_`, `rk_live_` and `pk_live_` keys fail with `LIVE_KEY_REFUSED`.
 - **Keys don't print.** Inside Shakedown a key is held in a `Secret` object that shows as `[secret NAME]` in logs, errors and JSON. Error messages name variables, never values.
+
+### Read-only keys
+
+Agents under test make real API calls, so a key's hosts accept only reads unless the config allows more:
+
+```ts
+secrets: [
+  { env: "ZLURI_API_KEY", hosts: ["api-ext.zluri.com"] },                    // GET, HEAD, OPTIONS only
+  { env: "AIPRISE_SANDBOX_KEY", hosts: ["api-sandbox.aiprise.com"], methods: "any" }, // a sandbox: writes are fine
+  { env: "ENTUR_KEY", hosts: ["api.entur.io"], methods: ["GET", "POST"] },   // GraphQL reads use POST
+]
+```
+
+| `methods` | Means |
+|---|---|
+| left out | `["GET", "HEAD", "OPTIONS"]`: read-only |
+| `"any"` | Every method. Use it for a sandbox or test-mode key |
+| a list | Only these, from `GET`, `HEAD`, `OPTIONS`, `POST`, `PUT`, `PATCH`, `DELETE` |
+
+- **The proxy enforces it, for every request to those hosts,** with the key or without. Anything else gets `403` from the proxy and never reaches the API. The answer tells the agent why, and the recording marks it `blocked` with rule `method`.
+- **The task writer is told** which hosts are read-only, so it writes tasks that only read. A task whose own solution tries to write fails when it's proven, and is dropped.
+- **Two keys on one host:** the host accepts what either allows.
+- **`doctor` shows it:** `ZLURI_API_KEY is set (from .env), scoped to api-ext.zluri.com, read-only (GET, HEAD, OPTIONS)`.
+- **What it can't do:** it goes by method. Allowing `POST` for a GraphQL API allows mutations too, and a `GET` that changes data isn't stopped. For those, use a sandbox key.
