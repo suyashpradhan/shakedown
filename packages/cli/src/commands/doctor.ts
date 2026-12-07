@@ -40,10 +40,13 @@ export function formatDoctorReport(checks: readonly DoctorCheck[], color: boolea
     }
   }
   const failed = checks.filter((check) => check.status === "fail").length;
+  const warned = checks.filter((check) => check.status === "warn").length;
   lines.push(
     "",
     failed === 0
-      ? "Ready: all checks passed."
+      ? warned === 0
+        ? "Ready: all checks passed."
+        : `Ready, with ${warned === 1 ? "1 warning" : `${warned} warnings`} above: nothing to fix first.`
       : `${failed} ${failed === 1 ? "problem" : "problems"} found. Fix ${failed === 1 ? "it" : "them"} and run \`shakedown doctor\` again.`,
   );
   return `${lines.join("\n")}\n`;

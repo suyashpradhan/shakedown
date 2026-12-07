@@ -432,7 +432,7 @@ describe("runCheckSession", () => {
     );
     // $4 left after the tasks: a tenth for the classifier, the rest for the agents.
     expect(classifiers).toEqual([{ model: "m/classifier", maxUsd: 0.4 }]);
-    expect(events).toContainEqual({ type: "analyzing", analysisUsd: 0.4 });
+    expect(events).toContainEqual({ type: "analyzing", analysisUsd: 0.4, failedRuns: 1 });
     expect(analysis?.analysis).toMatchObject({
       classifierModel: "m/classifier",
       costUsd: 0.02,

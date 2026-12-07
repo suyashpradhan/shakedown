@@ -6123,3 +6123,48 @@ Removing run-1 from the output makes the test fail in both ways: the heading nev
 - **Treat it as a race until proven otherwise.** Look for something the test triggers but doesn't wait for: a request, a timer, an animation. A faster machine finishes the test before the slow part happens.
 - **Make the race happen locally.** Here, waiting for `networkidle` at the end of the test showed the 404 every time.
 - **Fix the cause, then make the test wait for it.** The missing data was the bug. The loose assertion (`run-\d+`, no wait) is why it hid. A test should end on something that proves the work it started is done.
+
+## First real checks from npm: a narrow-read warning and wording fixes
+
+**Date:** 2026-12-07 · **Branch:** `fix/docs-scope-and-wording`
+
+### What we did
+
+- **Ran the published 0.1.0 like a new user would.** `init`, `doctor` and two real checks, with `npx @shakedownhq/cli`. Open-Meteo: 18 of 18 passed, $0.35 in 3m 29s. Entur's Journey Planner: 18 of 18 passed, $0.05. The whole npm path works.
+- **Read the request logs before trusting a 100.** On Open-Meteo, every agent called the right API host on its first request and read no docs. On Entur, the crawler had read 1 page. Two runs read other docs pages, yet showed "0.0 docs pages".
+- **Found the cause:** the start URL was one page, and Entur's docs pages are its siblings. Both the reader and the counter only count pages at or under the start path (ADR 0029, 0034).
+- **The user chose to keep the rule and say when it bites** (ADR 0068). `narrowRead()` in core flags a read of fewer than 3 pages from below the site root. The crawl line and the check summary both name the URL to start from instead.
+- **Fixed the wording** that the first real run showed:
+  - `doctor` no longer says "all checks passed" under a warning;
+  - "1 page", not "1 pages";
+  - task titles print once;
+  - "Analyzing failures" is gone when nothing failed (the event now carries `failedRuns`).
+
+### Guards
+
+All 6 breaks are caught:
+
+- `narrowRead` never firing;
+- `narrowRead` firing from the site root;
+- `doctor` back to "all passed" with a warning;
+- the analyzing line printed with no failures;
+- `failedRuns` counting every run;
+- the summary never warning.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A narrow start URL with 3+ child pages | No warning, though its siblings are the real docs | Record the out-of-scope links the reader skipped and warn on those (ADR 0068 alternatives) |
+| Code that builds `analyzing` events | A type error after upgrading | Add `failedRuns` |
+| Checks of well-known APIs | 100/100 that says little about the docs | Read the "passes read no docs" line; pick docs the model doesn't know, or a smaller model |
+
+### Interview question
+
+**Q: Your tool reported 100/100 on its first real run. Why didn't you ship that as a success?**
+
+**Model answer:**
+- **A perfect score is a claim, so check the evidence under it.** The request logs showed agents calling the right API with no docs read: the score measured the model's memory, not the docs.
+- **Look at what the numbers are made of.** "0.0 docs pages" on runs that had fetched docs pages meant the counter's rule, not the agents, was wrong for this URL.
+- **Fix the user's path, not just the metric.** Widening the counter alone would hide that the tasks came from one page. Saying it at crawl time lets the user restart before paying.
+- **Separate "the tool works" from "the tool found something".** The npm path works. Whether a check finds docs problems depends on the target and the model, and the output now says when it can't tell.

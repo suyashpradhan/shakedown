@@ -97,6 +97,32 @@ export class DocsScope {
   }
 }
 
+/** Fewer pages than this, from a start URL below the site root, is a narrow read (ADR 0068). */
+export const NARROW_READ_PAGES = 3;
+
+/** Why a read found so few pages, and the URL one level up to check instead. */
+export interface NarrowRead {
+  /** The path pages had to be at or under, with a trailing slash: `/pages-journeyplanner-journeyplanner/`. */
+  scope: string;
+  /** The start URL's parent folder: the site root for a top-level page. */
+  widerUrl: string;
+}
+
+/**
+ * Whether a read was narrow: it started below the site root and found fewer
+ * than `NARROW_READ_PAGES` pages. Pages are read, and docs reads counted, only
+ * at or under the start URL's path, so a start URL that is one page of a site
+ * whose pages are siblings (`/pages-a/`, `/pages-b/`) reads that page alone.
+ * The scope is kept (ADR 0034); this only says so, and where to start instead.
+ */
+export function narrowRead(startUrl: string, pagesRead: number): NarrowRead | undefined {
+  if (pagesRead >= NARROW_READ_PAGES) return undefined;
+  const scope = new DocsScope(new URL(startUrl));
+  if (scope.prefix === "") return undefined;
+  const parent = scope.prefix.slice(0, scope.prefix.lastIndexOf("/") + 1);
+  return { scope: `${scope.prefix}/`, widerUrl: `${scope.origin}${parent}` };
+}
+
 /**
  * Reads a docs site into a page map.
  *

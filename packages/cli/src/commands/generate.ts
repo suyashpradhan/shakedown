@@ -12,11 +12,13 @@ import {
   MAX_MAX_PAGES,
   MAX_TASK_COUNT,
   MODEL_PROVIDERS,
+  narrowRead,
   ShakedownError,
 } from "@shakedownhq/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
+import { plural } from "../format.js";
 import { JSON_OPTION, printJson } from "../json.js";
 import { displayPath } from "./run.js";
 
@@ -152,14 +154,23 @@ export function printGenerationEvent(
         pageMap.truncated ? "stopped at --max-pages" : "",
       ].filter(Boolean);
       say(
-        `Read ${pageMap.pages.length} pages from ${pageMap.startUrl} (found by ${pageMap.discovery})` +
+        `Read ${plural(pageMap.pages.length, "page")} from ${pageMap.startUrl} (found by ${pageMap.discovery})` +
           (extra.length ? paint("dim", ` · ${extra.join(" · ")}`) : ""),
       );
+      const narrow = narrowRead(pageMap.startUrl, pageMap.pages.length);
+      if (narrow !== undefined) {
+        say(
+          paint(
+            "yellow",
+            `  Only pages under ${narrow.scope} are read. To read more of the docs, start from ${narrow.widerUrl}`,
+          ),
+        );
+      }
       return;
     }
     case "generate": {
       const e = event.event;
-      if (e.type === "planned") say(`Writing ${e.ideas.length} tasks: ${e.ideas.join("; ")}`);
+      if (e.type === "planned") say(`Writing ${plural(e.ideas.length, "task")}`);
       else if (e.type === "accepted") say(paint("dim", `  written: ${e.title}`));
       else say(`  ${paint("yellow", "dropped:")} ${e.title}: ${first(e.problems)}`);
       return;
