@@ -37,12 +37,15 @@ const outIndex = args.indexOf("--out");
 const out = resolve(
   outIndex === -1 ? join(ROOT, "docs", "assets", "demo.gif") : (args[outIndex + 1] ?? ""),
 );
-const bundle = args.find((arg, i) => !arg.startsWith("--") && i !== outIndex + 1);
-if (bundle === undefined || !existsSync(bundle)) {
+const bundle = args.find(
+  (arg, i) => !arg.startsWith("--") && (outIndex === -1 || i !== outIndex + 1),
+);
+if (bundle === undefined) {
   fail(
     "give the share bundle to record: node scripts/record-demo.mjs <bundle.json> (write one with `shakedown share --dry-run`)",
   );
 }
+if (!existsSync(bundle)) fail(`no such file: ${bundle}`);
 if (!existsSync(BIN)) fail("build first: pnpm build");
 if (spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status !== 0) {
   fail("ffmpeg isn't on the PATH (brew install ffmpeg, or your package manager)");
@@ -64,7 +67,10 @@ function startView() {
     child.stdout.on("data", onData);
     child.stderr.on("data", onData);
     child.once("exit", (code) => rejectStart(new Error(`view exited with ${code}:\n${output}`)));
-    setTimeout(() => rejectStart(new Error(`view didn't start in 15 s:\n${output}`)), 15_000);
+    setTimeout(
+      () => rejectStart(new Error(`view didn't start in 15 s:\n${output}`)),
+      15_000,
+    ).unref();
   });
 }
 

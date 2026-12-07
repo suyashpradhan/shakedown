@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,5 +41,28 @@ describe("README", () => {
         expect(block, page).not.toMatch(/npx (--yes )?shakedown\b/);
       }
     }
+  });
+});
+
+describe("scripts/record-demo.mjs", () => {
+  const record = (...args: string[]) =>
+    spawnSync(process.execPath, [join(ROOT, "scripts", "record-demo.mjs"), ...args], {
+      encoding: "utf8",
+    });
+
+  it("takes the bundle as its first argument, with or without --out", () => {
+    for (const args of [
+      ["missing.json"],
+      ["missing.json", "--out", "x.gif"],
+      ["--out", "x.gif", "missing.json"],
+    ]) {
+      const result = record(...args);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("no such file: missing.json");
+    }
+  });
+
+  it("asks for a bundle when given none", () => {
+    expect(record("--out", "x.gif").stderr).toContain("give the share bundle");
   });
 });

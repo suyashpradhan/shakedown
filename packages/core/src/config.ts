@@ -129,29 +129,44 @@ function findConfigFile(cwd: string, configPath: string | undefined): string {
   return first;
 }
 
+/** Config files being imported right now, whose typeless-package warning is dropped. */
+const quietUrls = new Set<string>();
+let realEmitWarning: typeof process.emitWarning | undefined;
+
 /**
  * Imports `url` without Node's MODULE_TYPELESS_PACKAGE_JSON warning for it.
  * `npm init` writes a package.json with no "type", and a config written with
  * `import` then makes Node print a four-line warning before loading it as an
  * ES module anyway. The warning is about the user's project, not a problem,
  * so it's dropped for this one file during this one import. Every other
- * warning goes through.
+ * warning goes through. Imports that overlap share one wrapper, and the real
+ * `process.emitWarning` comes back when the last one ends.
  */
 export async function importQuietly(url: string): Promise<unknown> {
-  const original = process.emitWarning;
-  const quiet = (warning: string | Error, ...rest: unknown[]): void => {
-    const [first, second] = rest;
-    const code =
-      typeof first === "object" && first !== null && "code" in first ? first.code : second;
-    const text = typeof warning === "string" ? warning : warning.message;
-    if (code === "MODULE_TYPELESS_PACKAGE_JSON" && text.includes(url)) return;
-    Reflect.apply(original, process, [warning, ...rest]);
-  };
-  process.emitWarning = quiet as typeof process.emitWarning;
+  if (realEmitWarning === undefined) {
+    const original = process.emitWarning;
+    realEmitWarning = original;
+    const quiet = (warning: string | Error, ...rest: unknown[]): void => {
+      const [first, second] = rest;
+      const code =
+        typeof first === "object" && first !== null && "code" in first ? first.code : second;
+      const text = typeof warning === "string" ? warning : warning.message;
+      if (code === "MODULE_TYPELESS_PACKAGE_JSON" && [...quietUrls].some((u) => text.includes(u))) {
+        return;
+      }
+      Reflect.apply(original, process, [warning, ...rest]);
+    };
+    process.emitWarning = quiet as typeof process.emitWarning;
+  }
+  quietUrls.add(url);
   try {
     return await import(url);
   } finally {
-    process.emitWarning = original;
+    quietUrls.delete(url);
+    if (quietUrls.size === 0 && realEmitWarning !== undefined) {
+      process.emitWarning = realEmitWarning;
+      realEmitWarning = undefined;
+    }
   }
 }
 
