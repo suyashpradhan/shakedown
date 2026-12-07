@@ -6042,3 +6042,54 @@ All 8 breaks are caught:
 - **Safe:** record the copy that has been through the redactor, not the raw view. Make the recording script refuse anything else, so a mistake can't publish local paths or secrets. Check the redaction found nothing it shouldn't, with the real secret values loaded.
 - **Maintainable:** script the recording (Playwright plus ffmpeg) instead of capturing it by hand, so a UI change means re-running one command. Pick locators by role and text, so it fails loudly when a page changes shape.
 - **Small:** a README GIF loads on every visit. Use a low frame rate, a reduced palette, and no dithering for flat UIs, and test a size limit.
+
+## Step 6.7: walkthrough and review of Phase 6
+
+**Date:** 2026-12-07 · **Branch:** `feat/phase-6`
+
+### What we did
+
+- **Walked through as an npm user.** I packed the four packages, installed them with npm in an empty folder, and followed getting-started.md step by step. `init`, copying `.env`, `doctor`, `--version`, `view` with no checks, and `share --dry-run` and `run` with nothing to work on all did what the page says, with clear hints. Docker was stopped, and `check` is a paid command, so the walkthrough stopped before the first sandbox run. You run that part.
+- **Reviewed the Phase 6 diff** (against `feat/phase-5`, since this branch was cut from it): the programmatic API and its abort path, the config loader, `init`, the release scripts and workflow, and the example workflow.
+
+### What we found and fixed
+
+| Found by | Problem | Fix |
+|---|---|---|
+| Walkthrough | Every hint writes commands as `shakedown <command>` (`Run a check first: shakedown check <url>`), which someone using npx can't type | getting-started.md says how to type them; `init`'s own steps already use the full name |
+| Review | `record-demo.mjs` without `--out` ignored its bundle argument: with no `--out`, `outIndex + 1` is 0, so the first argument was skipped | Skip an argument only when `--out` is there; a missing file has its own message; tested both ways |
+| Review | Two configs loading at once (two `check()` calls in one program) could leave `process.emitWarning` wrapped for good: each import put back the function it had found, and the second had found the first's wrapper | One shared wrapper and a set of the files being imported; the real function comes back when the last import ends. `config-quiet.test.ts` fails on the old code |
+| Review | `release:first` and a workflow comment called the version pull request "Version Packages"; its title is "chore: version packages" | Wording fixed |
+
+Looked at and left alone:
+- A cached model answer is still returned after an abort, because the cache is read before the signal. It costs nothing and changes nothing.
+- The example workflow's budget on a scheduled run. `inputs.budget` is empty there, but `${{ inputs.budget || '5' }}` already covers it.
+
+### Manual test
+
+```bash
+pnpm build && node scripts/record-demo.mjs missing.json
+```
+
+Expect `record-demo: no such file: missing.json` (before the fix it asked for a bundle). Then follow [getting-started.md](getting-started.md) in an empty folder with the packed CLI. `pnpm test:pack` does the non-paid part.
+
+### Guards
+
+All 3 breaks are caught: `record-demo.mjs` skipping argument 0 again, `process.emitWarning` never restored, and the original per-import restore (run against the old code from git).
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A new hint names a command | npx users can't type it as printed | getting-started.md covers the pattern; a CLI that detected how it was started could print the right form later |
+| A first real `check` from npm | Untested in this walkthrough (no Docker, paid) | Run getting-started with Docker on, with `--budget 1` |
+
+### Interview question
+
+**Q: Your test suite is green. Why still do a manual "stranger" walkthrough before a release, and how do you make it count?**
+
+**Model answer:**
+- **Tests check what you thought of; a walkthrough checks what a user meets.** Here every test passed, but each hint printed a command (`shakedown check`) that an npx user can't type. No test asserted the form of hints, because nobody had pictured that user.
+- **Use the real artifact, the real way.** Pack the packages, install them with npm in an empty folder, and follow the docs word for word. Don't use the repo's own build or your shell history.
+- **Write down every friction, not just failures:** a hint you can't follow, a step the docs skip, an error that doesn't say what to do.
+- **Turn findings into tests where you can,** so the next walkthrough starts further on. Say plainly what the walkthrough didn't cover (here, the paid sandbox run).

@@ -94,7 +94,7 @@ ${published.map(({ json }) => `     npm publish '${tarball(json.name)}' --access
 3. Commit the version change and merge it to main. The release workflow
    sees ${version} on npm and publishes nothing.
 
-4. Before merging the next "Version Packages" pull request, on npmjs.com, for
+4. Before merging the next "chore: version packages" pull request, on npmjs.com, for
    each of the four packages, open Settings → Trusted publishing, choose
    GitHub Actions, and enter:
      Organization or user: ${repo[1]}

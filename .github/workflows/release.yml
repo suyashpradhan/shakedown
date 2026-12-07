@@ -3,7 +3,7 @@ name: Release
 # How a release works (ADR 0065, docs/releasing.md):
 #
 # 1. Pull requests add changesets (`pnpm changeset`).
-# 2. On main, `version` opens or updates a "Version Packages" pull request that
+# 2. On main, `version` opens or updates a "chore: version packages" pull request that
 #    applies them: new versions and changelogs.
 # 3. Merging that pull request leaves main with no changesets and a version
 #    that isn't on npm yet. `pack` builds and packs it, and tests the packed

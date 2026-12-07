@@ -28,7 +28,7 @@ Then copy `.env.example` to `.env` and put your key after `OPENROUTER_API_KEY=`.
 npm install --save-dev @shakedownhq/cli
 ```
 
-Then `npx shakedown` runs the installed one. Without installing, always use the full name: `npx shakedown` alone would fetch a different package of that name from npm.
+Then `npx shakedown` runs the installed one. Without installing, always use the full name: `npx shakedown` alone would fetch a different package of that name from npm. Shakedown's own messages write commands as `shakedown <command>`, for example `Run a check first: shakedown check <url>`; without installing, type them as `npx @shakedownhq/cli <command>`.
 
 ## 2. Check your machine
 
