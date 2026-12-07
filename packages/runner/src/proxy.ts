@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { HostnameSchema } from "@shakedownhq/schemas";
+import { AllowedMethodSchema, HostnameSchema } from "@shakedownhq/schemas";
 import { z } from "zod";
 
 // Paths and names inside the proxy image (images/proxy). Change them together.
@@ -30,6 +30,11 @@ export const ProxyConfigSchema = z
           host: HostnameSchema,
           /** Default: 80 and 443. */
           ports: z.array(PortSchema).min(1).optional(),
+          /**
+           * The only methods this host may receive; anything else is answered
+           * with 403 by the proxy and never sent (ADR 0069). Default: any.
+           */
+          methods: z.array(AllowedMethodSchema).min(1).optional(),
           category: z.enum(["llm", "target", "other"]),
         }),
       )

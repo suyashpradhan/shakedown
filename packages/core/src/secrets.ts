@@ -1,7 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
-import { type ModelProvider, type ShakedownConfig, ShakedownError } from "@shakedownhq/schemas";
+import {
+  type ModelProvider,
+  type SecretMethods,
+  type ShakedownConfig,
+  ShakedownError,
+} from "@shakedownhq/schemas";
 
 /**
  * A secret value that refuses to be printed. Only an explicit `reveal()`
@@ -52,6 +57,8 @@ export interface ResolvedSecret {
   secret: Secret;
   /** The only hosts the proxy will send the real value to. */
   hosts: readonly string[];
+  /** What those hosts may receive (ADR 0069). `"any"` for the model provider's key. */
+  methods: SecretMethods;
 }
 
 /**
@@ -65,7 +72,7 @@ export function readEnvFile(dir: string): Record<string, string | undefined> {
 }
 
 /** Where a secret's value was found, or what's wrong with it. Never holds the value in the clear. */
-export type SecretStatus = { name: string; hosts: readonly string[] } & (
+export type SecretStatus = { name: string; hosts: readonly string[]; methods: SecretMethods } & (
   | { state: "ok"; source: "shell" | ".env"; secret: Secret }
   | { state: "missing" }
   | { state: "live"; source: "shell" | ".env"; service: string; use: string }
@@ -87,27 +94,27 @@ export function inspectSecrets(
   env: Readonly<Record<string, string | undefined>>,
   envFile: Readonly<Record<string, string | undefined>> = {},
 ): SecretStatus[] {
-  const wanted = new Map<string, readonly string[]>();
+  const wanted = new Map<string, { hosts: readonly string[]; methods: SecretMethods }>();
   for (const model of config.models) {
     const provider = MODEL_PROVIDERS[model.provider];
-    wanted.set(provider.keyEnv, provider.hosts);
+    wanted.set(provider.keyEnv, { hosts: provider.hosts, methods: "any" });
   }
   for (const spec of config.secrets) {
-    wanted.set(spec.env, spec.hosts);
+    wanted.set(spec.env, { hosts: spec.hosts, methods: spec.methods });
   }
 
-  return [...wanted].map(([name, hosts]): SecretStatus => {
+  return [...wanted].map(([name, { hosts, methods }]): SecretStatus => {
     // An empty value counts as missing: that's the state of a fresh .env.
     const source = env[name] ? "shell" : envFile[name] ? ".env" : undefined;
     const value = source === "shell" ? env[name] : envFile[name];
     if (source === undefined || !value) {
-      return { name, hosts, state: "missing" };
+      return { name, hosts, methods, state: "missing" };
     }
     const live = LIVE_KEY_PATTERNS.find(({ pattern }) => pattern.test(value));
     if (live !== undefined) {
-      return { name, hosts, state: "live", source, service: live.service, use: live.use };
+      return { name, hosts, methods, state: "live", source, service: live.service, use: live.use };
     }
-    return { name, hosts, state: "ok", source, secret: new Secret(name, value) };
+    return { name, hosts, methods, state: "ok", source, secret: new Secret(name, value) };
   });
 }
 
@@ -210,7 +217,7 @@ export function resolveSecrets(
     if (status.state === "missing") {
       missing.push(status.name);
     } else {
-      resolved.push({ secret: status.secret, hosts: status.hosts });
+      resolved.push({ secret: status.secret, hosts: status.hosts, methods: status.methods });
     }
   }
   if (missing.length > 0) {

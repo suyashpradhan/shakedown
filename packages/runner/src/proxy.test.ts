@@ -38,6 +38,15 @@ describe("ProxyConfigSchema", () => {
     });
   });
 
+  it("limits a host to listed methods, in upper case only", () => {
+    const allow = [{ host: "api.stripe.com", category: "target", methods: ["GET", "HEAD"] }];
+    expect(ProxyConfigSchema.parse({ ...valid, allow }).allow[0]?.methods).toEqual(["GET", "HEAD"]);
+    const lower = [{ ...allow[0], methods: ["get"] }];
+    expect(ProxyConfigSchema.safeParse({ ...valid, allow: lower }).success).toBe(false);
+    const none = [{ ...allow[0], methods: [] }];
+    expect(ProxyConfigSchema.safeParse({ ...valid, allow: none }).success).toBe(false);
+  });
+
   it("rejects a key scoped to a host the proxy doesn't allow", () => {
     const secrets = [{ ...valid.secrets[0], hosts: ["api.example.com"] }];
     const result = ProxyConfigSchema.safeParse({ ...valid, secrets });

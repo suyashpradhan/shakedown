@@ -21,6 +21,7 @@ import {
 } from "@shakedownhq/runner";
 import {
   type AgentName,
+  type AllowedMethod,
   type ExitReason,
   type Model,
   type RunMeta,
@@ -518,12 +519,42 @@ function networkPolicy(task: Task, model: Model, ctx: RunOneContext, arm?: RunAr
     sandboxEnv[secret.name] = placeholder;
     return { name: secret.name, placeholder, value: secret.reveal(), hosts: [...hosts] };
   });
+  const methods = hostMethods(ctx.secrets);
   const proxy: ProxyConfigInput = {
-    allow: [...allow].map(([host, category]) => ({ host, category })),
+    allow: [...allow].map(([host, category]) => {
+      const allowed = methods.get(host);
+      return allowed === undefined ? { host, category } : { host, category, methods: allowed };
+    }),
     secrets,
     serve,
   };
   return { proxy, sandboxEnv };
+}
+
+/**
+ * The methods each key's hosts may receive (ADR 0069). A host no key names
+ * isn't limited. A host two keys name gets what either allows: writes are an
+ * explicit choice in the config, so one key's `"any"` is honoured.
+ */
+export function hostMethods(secrets: readonly ResolvedSecret[]): Map<string, AllowedMethod[]> {
+  const unlimited = new Set<string>();
+  const limited = new Map<string, Set<AllowedMethod>>();
+  for (const { hosts, methods } of secrets) {
+    for (const host of hosts) {
+      if (methods === "any") {
+        unlimited.add(host);
+        continue;
+      }
+      const set = limited.get(host) ?? new Set<AllowedMethod>();
+      for (const method of methods) set.add(method);
+      limited.set(host, set);
+    }
+  }
+  const result = new Map<string, AllowedMethod[]>();
+  for (const [host, set] of limited) {
+    if (!unlimited.has(host)) result.set(host, [...set]);
+  }
+  return result;
 }
 
 const git = (...args: string[]) => [

@@ -123,10 +123,12 @@ describe("shakedown generate", () => {
   const modelKey = {
     secret: new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001"),
     hosts: ["openrouter.ai"],
+    methods: "any" as const,
   };
   const stripeKey = {
     secret: new Secret("STRIPE_SECRET_KEY", "sk_test_not_a_real_key"),
     hosts: ["api.stripe.com"],
+    methods: "any" as const,
   };
 
   function harness(overrides: Partial<CliDeps> = {}) {

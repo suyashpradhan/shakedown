@@ -21,15 +21,51 @@ export type Model = z.infer<typeof ModelSchema>;
 export const AgentNameSchema = z.enum(["opencode"]);
 export type AgentName = z.infer<typeof AgentNameSchema>;
 
+/** HTTP methods a key's hosts may be limited to (ADR 0069). */
+export const AllowedMethodSchema = z.enum([
+  "GET",
+  "HEAD",
+  "OPTIONS",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+]);
+export type AllowedMethod = z.infer<typeof AllowedMethodSchema>;
+
+/** What a key's hosts accept when the config doesn't say: reading only (ADR 0069). */
+export const READ_ONLY_METHODS = [
+  "GET",
+  "HEAD",
+  "OPTIONS",
+] as const satisfies readonly AllowedMethod[];
+
+/** `"any"`, or the methods allowed. Listed methods are upper case. */
+export const SecretMethodsSchema = z.union([
+  z.literal("any"),
+  z
+    .array(AllowedMethodSchema)
+    .min(1)
+    .refine((methods) => new Set(methods).size === methods.length, {
+      message: "each method may appear only once",
+    }),
+]);
+export type SecretMethods = z.infer<typeof SecretMethodsSchema>;
+
 /**
  * A key the product under test needs, e.g. a Stripe test key. The sandbox only
  * ever sees a placeholder; the proxy swaps in the real value, and only on
  * requests to `hosts`, so the key can't be sent anywhere else.
+ *
+ * `methods` limits what those hosts may receive, from any request, with the key
+ * or without. The default is read-only, so a forgotten setting can't let an
+ * agent change data; a sandbox or test-mode key sets `methods: "any"` (ADR 0069).
  */
 export const SecretSpecSchema = z.strictObject({
   /** Name of the variable holding the real value, in the environment or `.env`. */
   env: EnvVarNameSchema,
   hosts: z.array(HostnameSchema).min(1),
+  methods: SecretMethodsSchema.default([...READ_ONLY_METHODS]),
 });
 export type SecretSpec = z.infer<typeof SecretSpecSchema>;
 

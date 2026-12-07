@@ -84,7 +84,13 @@ function project(ids: string[], config: Partial<ShakedownConfigInput> = {}) {
   return { loaded, tasks: loadTasks(loaded.paths.tasksDir) };
 }
 
-const secrets = [{ secret: new Secret("OPENROUTER_API_KEY", REAL_KEY), hosts: ["openrouter.ai"] }];
+const secrets = [
+  {
+    secret: new Secret("OPENROUTER_API_KEY", REAL_KEY),
+    hosts: ["openrouter.ai"],
+    methods: "any" as const,
+  },
+];
 const labels = { [LABEL]: LABEL_VALUE };
 
 type AgentResult = Awaited<ReturnType<AgentRunner>>;
@@ -558,6 +564,58 @@ describe("runAll", () => {
     expect(outcome.runs.map((r) => r.verdict.status)).toEqual(["pass"]);
     const http = new RunStore(loaded.paths.outDir).readHttp(outcome.runs[0]?.runId ?? "");
     expect(http.map((r) => r.request.method)).toContain("M-SEARCH");
+    expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("refuses writes to a read-only key's host inside the sandbox, before they leave (ADR 0069)", async () => {
+    const { loaded, tasks } = project(["greet"], {
+      secrets: [{ env: "EXAMPLE_KEY", hosts: ["api.example.test"] }],
+    });
+    const spec = loaded.config.secrets[0];
+    if (spec === undefined) throw new Error("no secret in the config");
+    const exampleValue = "ex_REALVALUEreadOnlyKeyForTheOrchestrator0001";
+    const withKey = [
+      ...secrets,
+      {
+        secret: new Secret("EXAMPLE_KEY", exampleValue),
+        hosts: spec.hosts,
+        methods: spec.methods,
+      },
+    ];
+    let refusal = "";
+    const writer: AgentRunner = async (sandbox, agentSpec) => {
+      const deleted = await sandbox.exec(
+        [
+          "sh",
+          "-c",
+          'curl -s -X DELETE -H "authorization: Bearer $EXAMPLE_KEY" https://api.example.test/v1/users/42',
+        ],
+        { timeoutMs: 30_000 },
+      );
+      refusal = deleted.stdout;
+      return goodAgent(sandbox, agentSpec);
+    };
+    const outcome = await runAll({ loaded, tasks, secrets: withKey, labels, agent: writer });
+
+    // The agent is told why, in the answer it gets.
+    expect(refusal).toContain("Blocked by Shakedown: DELETE is not allowed for api.example.test");
+    const runId = outcome.runs[0]?.runId ?? "";
+    const http = new RunStore(loaded.paths.outDir).readHttp(runId);
+    const deleted = http.find((r) => r.request.method === "DELETE");
+    expect(deleted?.blocked).toEqual({
+      rule: "method",
+      reason: "DELETE is not allowed for api.example.test, which only accepts GET, HEAD, OPTIONS",
+    });
+    expect(deleted?.response?.status).toBe(403);
+    expect(deleted?.secrets).toBeUndefined(); // nothing was sent, so no key was put in
+    // Reads still go out.
+    expect(http.find((r) => r.request.method === "GET")?.blocked).toBeUndefined();
+    expect(outcome.runs.map((r) => r.verdict.status)).toEqual(["pass"]);
+    for (const file of Object.values(RUN_FILES)) {
+      expect(
+        readFileSync(join(new RunStore(loaded.paths.outDir).runDir(runId), file), "utf8"),
+      ).not.toContain(exampleValue);
+    }
     expect(leftovers()).toBe("");
   }, 300_000);
 

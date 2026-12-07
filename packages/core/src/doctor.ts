@@ -9,7 +9,12 @@ import {
   PROXY_IMAGE,
   SANDBOX_IMAGE,
 } from "@shakedownhq/runner";
-import { type ErrorCategory, ShakedownError } from "@shakedownhq/schemas";
+import {
+  type ErrorCategory,
+  READ_ONLY_METHODS,
+  type SecretMethods,
+  ShakedownError,
+} from "@shakedownhq/schemas";
 import { type LoadedConfig, loadConfig } from "./config.js";
 import { inspectSecrets, liveKeyHint, MISSING_SECRET_HINT, readEnvFile } from "./secrets.js";
 
@@ -150,9 +155,10 @@ function checkSecrets(
   return inspectSecrets(loaded.config, env, envFile).map((status): DoctorCheck => {
     const hosts = status.hosts.join(", ");
     if (status.state === "ok") {
+      const access = accessNote(status.methods);
       return {
         status: "pass",
-        summary: `${status.name} is set (from ${status.source}), scoped to ${hosts}`,
+        summary: `${status.name} is set (from ${status.source}), scoped to ${hosts}${access}`,
       };
     }
     if (status.state === "missing") {
@@ -170,6 +176,14 @@ function checkSecrets(
       category: "environment",
     };
   });
+}
+
+/** How a key's hosts are limited (ADR 0069), for its doctor line: nothing when they aren't. */
+export function accessNote(methods: SecretMethods): string {
+  if (methods === "any") return "";
+  const list = methods.join(", ");
+  const readOnly = methods.every((m) => (READ_ONLY_METHODS as readonly string[]).includes(m));
+  return readOnly ? `, read-only (${list})` : `, limited to ${list}`;
 }
 
 /** Turns an expected error into a failed check; anything else is a bug and propagates. */

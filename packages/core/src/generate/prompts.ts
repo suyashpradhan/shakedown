@@ -1,4 +1,4 @@
-import type { DocsPage, PageMap } from "@shakedownhq/schemas";
+import type { DocsPage, PageMap, SecretMethods } from "@shakedownhq/schemas";
 
 // What the generator tells the model. The rules here are the same ones
 // docs/tasks.md gives human task authors, plus what the sandbox can do.
@@ -11,6 +11,15 @@ export const MAX_INDEX_CHARS = 60_000;
 export interface KeyInfo {
   env: string;
   hosts: readonly string[];
+  /** What the key's hosts accept (ADR 0069). Absent means any method. */
+  methods?: SecretMethods;
+}
+
+/** One line per key: where it's valid, and whether its hosts are read-only. */
+export function keyLine(key: KeyInfo): string {
+  const line = `- ${key.env}, valid for ${key.hosts.join(", ")}`;
+  if (key.methods === undefined || key.methods === "any") return line;
+  return `${line}. These hosts accept only ${key.methods.join(", ")}: anything else is refused before it reaches the API, so a task using this key must only read, never create, change or delete`;
 }
 
 export function systemPrompt(keys: readonly KeyInfo[]): string {
@@ -19,7 +28,7 @@ export function systemPrompt(keys: readonly KeyInfo[]): string {
       ? "No API keys are available. Choose only tasks that work without signing in or a key."
       : [
           "These API keys are available to the agent as environment variables. Use no others, and never invent a key:",
-          ...keys.map((k) => `- ${k.env}, valid for ${k.hosts.join(", ")}`),
+          ...keys.map(keyLine),
           "If a task uses one, the prompt must name the variable, e.g. 'Our key is in STRIPE_SECRET_KEY'.",
         ].join("\n");
 

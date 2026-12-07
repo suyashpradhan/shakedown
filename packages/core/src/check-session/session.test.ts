@@ -42,8 +42,12 @@ const modelKey = new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001");
 const weatherKey = {
   secret: new Secret("WEATHER_API_KEY", "weather_test_0001"),
   hosts: ["api.open-meteo.test"],
+  methods: "any" as const,
 };
-const secrets = [{ secret: modelKey, hosts: ["openrouter.ai"] }, weatherKey];
+const secrets = [
+  { secret: modelKey, hosts: ["openrouter.ai"], methods: "any" as const },
+  weatherKey,
+];
 
 let work: string;
 afterEach(() => rmSync(work, { recursive: true, force: true }));

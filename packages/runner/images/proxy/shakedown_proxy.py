@@ -4,6 +4,8 @@ Every request from the sandbox passes through here. For each one:
 
 1. Refuse hosts and ports that aren't allowed (at CONNECT time for HTTPS, so
    no TLS connection is ever made to a refused host).
+   Refuse methods a host doesn't allow (a read-only key's hosts, ADR 0069),
+   answering 403 here so the request never reaches the API.
 2. Record the request exactly as the agent sent it, with placeholder keys.
 3. Swap placeholders for real keys, but only on HTTPS requests to the hosts
    each key is scoped to.
@@ -71,6 +73,8 @@ class ShakedownProxy:
         for entry in config["allow"]:
             self.allow[entry["host"].lower()] = {
                 "ports": set(entry.get("ports") or DEFAULT_PORTS),
+                # None means any method.
+                "methods": set(entry["methods"]) if entry.get("methods") else None,
                 "category": entry["category"],
             }
         self.secrets = [
@@ -120,6 +124,12 @@ class ShakedownProxy:
         reason = self._refusal(req.host, req.port) or self._refusal(req.pretty_host, req.port)
         if reason is not None:
             self._block(flow, reason)
+            return
+        reason = self._method_refusal(req.host, req.method) or self._method_refusal(
+            req.pretty_host, req.method
+        )
+        if reason is not None:
+            self._block(flow, reason, rule="method")
             return
         page = self.serve.get((req.pretty_host.lower(), _route(req.path)))
         if page is not None and req.method == "GET":
@@ -172,12 +182,19 @@ class ShakedownProxy:
             return f"port {port} is not allowed for {host}"
         return None
 
-    def _block(self, flow: http.HTTPFlow, reason: str) -> None:
+    def _method_refusal(self, host: str, method: str) -> str | None:
+        entry = self.allow.get(host.lower())
+        if entry is None or entry["methods"] is None or method.upper() in entry["methods"]:
+            return None
+        allowed = ", ".join(sorted(entry["methods"]))
+        return f"{method} is not allowed for {host}, which only accepts {allowed}"
+
+    def _block(self, flow: http.HTTPFlow, reason: str, rule: str = "allowlist") -> None:
         flow.metadata["shakedown.request"] = self._snapshot(flow.request)
         flow.response = http.Response.make(
             403, f"Blocked by Shakedown: {reason}.\n", {"Content-Type": "text/plain"}
         )
-        self._record(flow, blocked={"rule": "allowlist", "reason": reason})
+        self._record(flow, blocked={"rule": rule, "reason": reason})
 
     def _serve(self, flow: http.HTTPFlow, page: dict[str, str]) -> None:
         # Answered here: nothing is sent upstream, so no key is swapped in.

@@ -52,6 +52,8 @@ export default {
   // Keys your product's API needs, by environment variable name. Put the values
   // in .env. They never enter the sandbox: the agent sees a placeholder, and the
   // recording proxy swaps in the real value only on requests to these hosts.
+  // Those hosts are read-only unless you allow more: agents make real calls,
+  // so add methods: "any" only for a sandbox or test-mode key.
   // secrets: [{ env: "EXAMPLE_API_KEY", hosts: ["api.example.com"] }],
 } satisfies ShakedownConfigInput;
 `;

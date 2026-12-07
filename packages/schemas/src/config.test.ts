@@ -36,12 +36,37 @@ describe("ShakedownConfigSchema", () => {
       },
     ],
     ["a secret host with a scheme", { models, secrets: [{ env: "K", hosts: ["https://a.b"] }] }],
+    ["a lower-case method", { models, secrets: [{ env: "K", hosts: ["a.b"], methods: ["get"] }] }],
+    ["an unknown method", { models, secrets: [{ env: "K", hosts: ["a.b"], methods: ["TRACE"] }] }],
+    ["no methods at all", { models, secrets: [{ env: "K", hosts: ["a.b"], methods: [] }] }],
+    [
+      "the same method twice",
+      { models, secrets: [{ env: "K", hosts: ["a.b"], methods: ["GET", "GET"] }] },
+    ],
     ["a per-run budget above the total", { models, budget: { maxUsdPerRun: 20, maxUsdTotal: 10 } }],
     ["zero repeats", { models, repeats: 0 }],
     ["a judge with no spend limit", { models, judge: { maxUsd: 0 } }],
     ["an unknown judge key", { models, judge: { model: "m", temperature: 1 } }],
   ])("rejects %s", (_label, input) => {
     expect(ShakedownConfigSchema.safeParse(input).success).toBe(false);
+  });
+});
+
+describe("secrets: methods (ADR 0069)", () => {
+  const secret = (extra: object) =>
+    ShakedownConfigSchema.parse({ models, secrets: [{ env: "K", hosts: ["a.b"], ...extra }] })
+      .secrets[0]?.methods;
+
+  it("are read-only when the config doesn't say: a forgotten setting can't let agents write", () => {
+    expect(secret({})).toEqual(["GET", "HEAD", "OPTIONS"]);
+  });
+
+  it("can allow everything, for a sandbox or test-mode key", () => {
+    expect(secret({ methods: "any" })).toBe("any");
+  });
+
+  it("can list methods, e.g. POST for a GraphQL API that reads with it", () => {
+    expect(secret({ methods: ["GET", "POST"] })).toEqual(["GET", "POST"]);
   });
 });
 

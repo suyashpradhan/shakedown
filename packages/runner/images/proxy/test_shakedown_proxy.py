@@ -19,6 +19,8 @@ from mitmproxy.test import tflow
 
 REAL = "sk_test_REALVALUE0123456789"
 PLACEHOLDER = "sk_test_shakedown_placeholder_0001"
+RO_REAL = "zl_REALREADONLYVALUE0123456789"
+RO_PLACEHOLDER = "zl_shakedown_placeholder_readonly_0001"
 WORK = tempfile.mkdtemp()
 RECORDS = os.path.join(WORK, "http.jsonl")
 CONFIG = {
@@ -27,9 +29,16 @@ CONFIG = {
         {"host": "docs.stripe.com", "category": "target"},
         {"host": "openrouter.ai", "category": "llm"},
         {"host": "localhost", "ports": [8000], "category": "other"},
+        {"host": "api.readonly.example", "methods": ["GET", "HEAD", "OPTIONS"], "category": "target"},
     ],
     "secrets": [
         {"name": "STRIPE_SECRET_KEY", "placeholder": PLACEHOLDER, "value": REAL, "hosts": ["api.stripe.com"]},
+        {
+            "name": "READONLY_KEY",
+            "placeholder": RO_PLACEHOLDER,
+            "value": RO_REAL,
+            "hosts": ["api.readonly.example"],
+        },
     ],
     "serve": [
         {
@@ -114,6 +123,54 @@ class Allowlist(unittest.TestCase):
         proxy.tcp_start(flow)
         self.assertEqual(flow.error.msg, "Connection killed.")
         self.assertEqual(records()[-1]["blocked"]["rule"], "non-http")
+
+
+class Methods(unittest.TestCase):
+    """A read-only key's hosts accept only the methods listed (ADR 0069)."""
+
+    def test_lets_a_read_through_with_the_real_key(self):
+        flow = request_flow(
+            "api.readonly.example", path="/v2/users", method="GET",
+            headers={"api-key": RO_PLACEHOLDER},
+        )
+        proxy.request(flow)
+        self.assertIsNone(flow.response)
+        self.assertEqual(flow.request.headers["api-key"], RO_REAL)
+
+    def test_refuses_a_write_before_it_leaves_and_never_swaps_the_key(self):
+        flow = request_flow(
+            "api.readonly.example", path="/v2/users/42", method="DELETE",
+            headers={"api-key": RO_PLACEHOLDER},
+        )
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
+        self.assertIn(b"DELETE is not allowed for api.readonly.example", flow.response.content)
+        self.assertIn(b"GET, HEAD, OPTIONS", flow.response.content)
+        # Nothing was sent, so the real key was never put in.
+        self.assertEqual(flow.request.headers["api-key"], RO_PLACEHOLDER)
+        record = records()[-1]
+        self.assertEqual(record["blocked"]["rule"], "method")
+        self.assertEqual(record["request"]["method"], "DELETE")
+        self.assertNotIn("secrets", record)
+
+    def test_refuses_a_write_without_the_key_too(self):
+        flow = request_flow("api.readonly.example", path="/v2/users", method="POST")
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
+        self.assertEqual(records()[-1]["blocked"]["rule"], "method")
+
+    def test_refuses_a_write_sent_to_an_open_host_with_the_read_only_host_in_host(self):
+        flow = request_flow("api.stripe.com", method="PUT")
+        # Set after construction: Request.make rewrites Host from the URL.
+        flow.request.headers["Host"] = "api.readonly.example"
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
+        self.assertEqual(records()[-1]["blocked"]["rule"], "method")
+
+    def test_hosts_without_a_limit_accept_any_method(self):
+        flow = request_flow("api.stripe.com", method="DELETE")
+        proxy.request(flow)
+        self.assertIsNone(flow.response)
 
 
 class Keys(unittest.TestCase):

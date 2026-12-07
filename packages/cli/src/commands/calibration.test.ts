@@ -15,7 +15,11 @@ import { formatCalibration } from "./calibration.js";
 
 const cwd = process.cwd();
 const KEY = [
-  { secret: new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001"), hosts: ["openrouter.ai"] },
+  {
+    secret: new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001"),
+    hosts: ["openrouter.ai"],
+    methods: "any" as const,
+  },
 ];
 
 function report(overrides: Partial<CalibrationReport> = {}): CalibrationReport {

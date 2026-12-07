@@ -19,7 +19,11 @@ import { formatExperiments, liftLine, points } from "./verify.js";
 
 const cwd = process.cwd();
 const DIR = join(cwd, ".shakedown", "checks", "20261204-120000-esim-test-cc11");
-const modelKey = { secret: new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001"), hosts: [] };
+const modelKey = {
+  secret: new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001"),
+  hosts: [],
+  methods: "any" as const,
+};
 
 const tally = (passed: number, counted: number, reached = counted, errors = 0) => ({
   passed,

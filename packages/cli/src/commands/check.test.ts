@@ -222,6 +222,7 @@ describe("shakedown check", () => {
   const modelKey = {
     secret: new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001"),
     hosts: ["openrouter.ai"],
+    methods: "any" as const,
   };
 
   function harness(

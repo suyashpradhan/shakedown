@@ -109,7 +109,11 @@ export async function runGeneration(options: RunGenerationOptions): Promise<Gene
   mkdirSync(dir, { recursive: true });
   writeAtomic(join(dir, PAGES_FILE), `${JSON.stringify(pageMap, null, 2)}\n`);
 
-  const keyInfo = options.keys.map((k) => ({ env: k.secret.name, hosts: k.hosts }));
+  const keyInfo = options.keys.map((k) => ({
+    env: k.secret.name,
+    hosts: k.hosts,
+    methods: k.methods,
+  }));
   const generated = await generateTasks({
     pageMap,
     llm,

@@ -10,7 +10,7 @@ import {
 } from "@shakedownhq/runner";
 import { ShakedownError } from "@shakedownhq/schemas";
 import { afterAll, describe, expect, it } from "vitest";
-import { compareVersions, type DoctorCheck, runDoctor } from "./doctor.js";
+import { accessNote, compareVersions, type DoctorCheck, runDoctor } from "./doctor.js";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "shakedown-doctor-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -61,7 +61,10 @@ describe("runDoctor", () => {
       ["pass", `Sandbox image ${imageRef(SANDBOX_IMAGE)} (OpenCode ${OPENCODE_VERSION})`],
       ["pass", "Config shakedown.config.mjs: 1 model, 1 agent, 1 repeat"],
       ["pass", "OPENROUTER_API_KEY is set (from shell), scoped to openrouter.ai"],
-      ["pass", "STRIPE_SECRET_KEY is set (from .env), scoped to api.stripe.com"],
+      [
+        "pass",
+        "STRIPE_SECRET_KEY is set (from .env), scoped to api.stripe.com, read-only (GET, HEAD, OPTIONS)",
+      ],
     ]);
   });
 
@@ -173,6 +176,14 @@ describe("runDoctor", () => {
       ["fail", "STRIPE_SECRET_KEY holds a live Stripe key (from shell)"],
     ]);
     expect(JSON.stringify(checks)).not.toContain(live);
+  });
+});
+
+describe("accessNote (ADR 0069)", () => {
+  it("says read-only only when nothing but reads is allowed", () => {
+    expect(accessNote("any")).toBe("");
+    expect(accessNote(["GET", "HEAD", "OPTIONS"])).toBe(", read-only (GET, HEAD, OPTIONS)");
+    expect(accessNote(["GET", "POST"])).toBe(", limited to GET, POST");
   });
 });
 
