@@ -80,8 +80,11 @@ export type CheckSessionEvent =
   /** The tasks are written; the agents are about to run on them. */
   | { type: "running"; tasks: number; runs: number; agentsUsd: number; judgeUsd: number }
   | { type: "run"; event: RunEvent }
-  /** The runs are done; their failures are about to be analysed. */
-  | { type: "analyzing"; analysisUsd: number }
+  /**
+   * The runs are done; their failures are about to be analysed. `failedRuns`
+   * may be 0: the score is still worked out, without calling the classifier.
+   */
+  | { type: "analyzing"; analysisUsd: number; failedRuns: number }
   | { type: "analysis"; event: AnalysisEvent }
   /** The findings are saved; fixes for the top ones are about to be written. */
   | { type: "fixing"; fixUsd: number }
@@ -324,7 +327,8 @@ export async function runCheckSession(
   if (!options.analyze || runs.length === 0) return { check, dir };
 
   // 4. Why runs failed. check.json is already saved, so a failure here loses no verdicts.
-  emit({ type: "analyzing", analysisUsd });
+  const failedRuns = runs.filter((r) => r.status === "fail" || r.status === "incomplete").length;
+  emit({ type: "analyzing", analysisUsd, failedRuns });
   const classifierModel = options.classifierModel ?? DEFAULT_CLASSIFIER_MODEL;
   const analysis = await analyzeCheck({
     outDir: loaded.paths.outDir,

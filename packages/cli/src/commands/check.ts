@@ -20,12 +20,13 @@ import {
   MAX_TASK_COUNT,
   MODEL_PROVIDERS,
   type Model,
+  narrowRead,
   ShakedownError,
 } from "@shakedownhq/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
-import { duration } from "../format.js";
+import { duration, plural } from "../format.js";
 import { JSON_OPTION, printJson } from "../json.js";
 import { withLiveView } from "../live/with-live-view.js";
 import { formatAnalysis, printAnalysisEvent, scoreLines } from "./analyze.js";
@@ -152,6 +153,7 @@ export function registerCheck(program: Command, ctx: CliContext): void {
       // Proving tasks and running agents need Docker. Find out before paying for any model calls.
       await deps.dockerVersion();
 
+      let pagesRead: number | undefined;
       const outcome = await withLiveView(ctx, async (live) => {
         const uninstall = deps.installSignalCleanup({
           onSignal: () =>
@@ -176,7 +178,12 @@ export function registerCheck(program: Command, ctx: CliContext): void {
             count,
             maxPages,
             concurrency,
-            onEvent: (event) => printCheckEvent(event, live, live.io.color ?? false),
+            onEvent: (event) => {
+              if (event.type === "generation" && event.event.type === "docs") {
+                pagesRead = event.event.pageMap.pages.length;
+              }
+              printCheckEvent(event, live, live.io.color ?? false);
+            },
           });
         } finally {
           uninstall();
@@ -187,6 +194,7 @@ export function registerCheck(program: Command, ctx: CliContext): void {
           ...(outcome.analysis === undefined ? {} : { analysis: outcome.analysis }),
           ...(outcome.fixes === undefined ? {} : { fixes: outcome.fixes }),
           ...(outcome.experiments === undefined ? {} : { experiments: outcome.experiments }),
+          ...(pagesRead === undefined ? {} : { pagesRead }),
           durationMs: Date.now() - ctx.startedAt,
         }),
       );
@@ -216,7 +224,8 @@ export function parseModels(value: string): Model[] {
   return ids.map((id) => ({ provider: "openrouter", id }));
 }
 
-function printCheckEvent(event: CheckSessionEvent, ctx: CliContext, color: boolean): void {
+/** Prints one check event as a line on stderr; the live view draws runs itself. */
+export function printCheckEvent(event: CheckSessionEvent, ctx: CliContext, color: boolean): void {
   if (event.type === "generation") printGenerationEvent(event.event, ctx, color);
   else if (event.type === "run") printRunEvent(event.event, ctx, color);
   else if (event.type === "analysis") printAnalysisEvent(event.event, ctx, color);
@@ -231,7 +240,12 @@ function printCheckEvent(event: CheckSessionEvent, ctx: CliContext, color: boole
       `\nWriting fixes for the top findings · fixer up to $${event.fixUsd.toFixed(2)}\n`,
     );
   } else if (event.type === "analyzing") {
-    ctx.io.stderr(`\nAnalyzing failures · classifier up to $${event.analysisUsd.toFixed(2)}\n`);
+    // No failed run means nothing to classify, so there's nothing to announce.
+    if (event.failedRuns > 0) {
+      ctx.io.stderr(
+        `\nAnalyzing ${plural(event.failedRuns, "failed run")} · classifier up to $${event.analysisUsd.toFixed(2)}\n`,
+      );
+    }
   } else {
     const judge = event.judgeUsd > 0 ? ` · judge up to $${event.judgeUsd.toFixed(2)}` : "";
     ctx.io.stderr(
@@ -250,6 +264,8 @@ export interface CheckSummaryExtras {
   analysis?: { analysis: CheckAnalysis; path: string };
   fixes?: { records: readonly FixRecord[]; path: string };
   experiments?: { records: readonly ExperimentRecord[]; path: string };
+  /** How many docs pages the tasks were written from, when this run read the docs. */
+  pagesRead?: number;
   /** The whole command's wall time. */
   durationMs?: number;
 }
@@ -311,6 +327,17 @@ export function formatCheckSummary(
         "yellow",
         `${check.passedWithoutDocs} ${check.passedWithoutDocs === 1 ? "pass" : "passes"} read no docs: ` +
           `the model may have known the API already, so ${check.passedWithoutDocs === 1 ? "it doesn't" : "they don't"} show the docs work.`,
+      ),
+    );
+  }
+  const narrow =
+    extras.pagesRead === undefined ? undefined : narrowRead(check.startUrl, extras.pagesRead);
+  if (narrow !== undefined) {
+    lines.push(
+      paint(
+        "yellow",
+        `The tasks were written from ${plural(extras.pagesRead ?? 0, "docs page")}, and only pages under ${narrow.scope} count as docs read. ` +
+          `To check more of the docs: shakedown check ${narrow.widerUrl}`,
       ),
     );
   }

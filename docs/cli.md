@@ -147,7 +147,7 @@ Reads a docs site, has a model write tasks from it, and keeps each task only if 
 
 | Option | Description |
 |---|---|
-| `<url>` | The docs site's root, e.g. `https://resend.com/docs`. Only pages at or under it are read, plus the site's `llms.txt` and any OpenAPI document its pages point at on the same site |
+| `<url>` | The docs site's root, e.g. `https://resend.com/docs`. Only pages at or under it are read, plus the site's `llms.txt` and any OpenAPI document its pages point at on the same site. A single page reads that page alone when the other docs pages are its siblings (`/pages-a/`, `/pages-b/`); with fewer than 3 pages read, the output says so and names the folder above to start from instead |
 | `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` here, if there is one |
 | `-n, --count <n>` | Tasks to aim for, 1–20. Default 6. Fewer may survive |
 | `--max-pages <n>` | Docs pages to read, 1–1000. Default 50 |
@@ -161,7 +161,7 @@ It needs `OPENROUTER_API_KEY` and Docker, and checks Docker before the first mod
 ```
 $ shakedown generate https://open-meteo.com/en/docs -n 3
 Read 50 pages from https://open-meteo.com/en/docs (found by links) · stopped at --max-pages
-Writing 3 tasks: Print the current temperature in Berlin; …
+Writing 3 tasks
 Running 3 reference solutions in the sandbox
   ✓ current-temperature-berlin
   ✓ air-quality-pm25
@@ -275,7 +275,7 @@ It needs `OPENROUTER_API_KEY` and Docker, and checks Docker before the first mod
 ```
 $ shakedown check https://open-meteo.com/en/docs -n 3
 Read 50 pages from https://open-meteo.com/en/docs (found by links) · stopped at --max-pages
-Writing 3 tasks: …
+Writing 3 tasks
 Running 3 reference solutions in the sandbox
   ✓ current-temperature-berlin
   …

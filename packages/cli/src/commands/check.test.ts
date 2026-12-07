@@ -13,7 +13,43 @@ import { describe, expect, it } from "vitest";
 import { type CliDeps, defaultDeps } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
 import { run } from "../program.js";
-import { checkExitCode, duration, formatCheckSummary, parseModels } from "./check.js";
+import {
+  checkExitCode,
+  duration,
+  formatCheckSummary,
+  parseModels,
+  printCheckEvent,
+} from "./check.js";
+
+describe("the analyzing line", () => {
+  it("names the failed runs, and is left out when none failed", () => {
+    let err = "";
+    const ctx = { io: { stdout: () => {}, stderr: (t: string) => (err += t) } } as never;
+    printCheckEvent({ type: "analyzing", analysisUsd: 0.3, failedRuns: 1 }, ctx, false);
+    expect(err).toBe("\nAnalyzing 1 failed run · classifier up to $0.30\n");
+    err = "";
+    printCheckEvent({ type: "analyzing", analysisUsd: 0.3, failedRuns: 0 }, ctx, false);
+    expect(err).toBe("");
+  });
+});
+
+describe("a narrow read in the summary", () => {
+  it("says the tasks came from few pages, and which URL to check instead", () => {
+    const text = formatCheckSummary(session(), DIR_FOR_NARROW, false, { pagesRead: 1 });
+    expect(text).toContain(
+      "The tasks were written from 1 docs page, and only pages under /en/docs/ count as docs read. " +
+        "To check more of the docs: shakedown check https://open-meteo.test/en/",
+    );
+    expect(formatCheckSummary(session(), DIR_FOR_NARROW, false, { pagesRead: 12 })).not.toContain(
+      "count as docs read",
+    );
+    expect(formatCheckSummary(session(), DIR_FOR_NARROW, false)).not.toContain(
+      "count as docs read",
+    );
+  });
+});
+
+const DIR_FOR_NARROW = "/tmp/narrow-check";
 
 const cwd = process.cwd();
 const HAIKU = { provider: "openrouter" as const, id: "anthropic/claude-haiku-5.5" };
@@ -349,7 +385,7 @@ describe("shakedown check", () => {
   it("analyses by default, prints the top findings, and can be told not to", async () => {
     const withFindings = harness({}, false, {
       runCheckSession: async (options) => {
-        options.onEvent?.({ type: "analyzing", analysisUsd: 0.44 });
+        options.onEvent?.({ type: "analyzing", analysisUsd: 0.44, failedRuns: 2 });
         return {
           check: session(),
           dir: DIR,
@@ -372,7 +408,7 @@ describe("shakedown check", () => {
       },
     });
     await check(withFindings, "--classifier-model", "m/classifier");
-    expect(withFindings.err()).toContain("Analyzing failures · classifier up to $0.44");
+    expect(withFindings.err()).toContain("Analyzing 2 failed runs · classifier up to $0.44");
     expect(withFindings.out()).toContain("No run failed.");
     expect(withFindings.out()).toContain("analysis.json");
 

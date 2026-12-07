@@ -115,6 +115,9 @@ export {
   DEFAULT_READ_CONCURRENCY,
   DocsScope,
   MAX_MAX_PAGES,
+  NARROW_READ_PAGES,
+  type NarrowRead,
+  narrowRead,
   type ReadDocsOptions,
   readDocs,
 } from "./docs/reader.js";

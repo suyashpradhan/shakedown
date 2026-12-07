@@ -301,7 +301,7 @@ describe("createShakedown().check() events", () => {
         event: { type: "finished", position: 1, total: 1, runId: "r1", run: planned, ...finished },
       },
       { type: "run", event: { type: "stopping", reason: "the budget is spent" } },
-      { type: "analyzing", analysisUsd: 0.5 },
+      { type: "analyzing", analysisUsd: 0.5, failedRuns: 1 },
       { type: "analysis", event: { type: "summarized", runs: 1, failed: 1, unreadable: 0 } },
       { type: "analysis", event: { type: "classified", classification, done: 1, of: 1 } },
       { type: "fixing", fixUsd: 0.5 },

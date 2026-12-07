@@ -2,7 +2,7 @@ import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { PageMapSchema, ShakedownError } from "@shakedownhq/schemas";
 import { afterEach, describe, expect, it } from "vitest";
-import { DocsScope, isOtherVersion, readDocs } from "./reader.js";
+import { DocsScope, isOtherVersion, NARROW_READ_PAGES, narrowRead, readDocs } from "./reader.js";
 
 // The reader against small fake docs sites on 127.0.0.1: real HTTP, real
 // redirects, real timeouts. Each test describes its site as a route table.
@@ -501,6 +501,31 @@ describe("DocsScope", () => {
     expect(scope.contains("https://acme.test/blog")).toBe(false);
     expect(scope.contains("http://acme.test/docs/a")).toBe(false);
     expect(scope.contains("https://www.acme.test/docs/a")).toBe(false);
+  });
+});
+
+describe("narrowRead", () => {
+  it("says a page whose siblings are the docs read alone, and offers the site root", () => {
+    expect(
+      narrowRead("https://developer.entur.org/pages-journeyplanner-journeyplanner/", 1),
+    ).toEqual({
+      scope: "/pages-journeyplanner-journeyplanner/",
+      widerUrl: "https://developer.entur.org/",
+    });
+  });
+
+  it("offers the parent folder of a deeper page", () => {
+    expect(narrowRead("https://acme.test/docs/guides/auth?tab=1#top", 2)).toEqual({
+      scope: "/docs/guides/auth/",
+      widerUrl: "https://acme.test/docs/guides/",
+    });
+  });
+
+  it("is quiet from the site root, or once enough pages were read", () => {
+    expect(narrowRead("https://acme.test/", 1)).toBeUndefined();
+    expect(narrowRead("https://acme.test", 0)).toBeUndefined();
+    expect(narrowRead("https://acme.test/docs/", NARROW_READ_PAGES)).toBeUndefined();
+    expect(narrowRead("https://acme.test/docs/", NARROW_READ_PAGES - 1)).toBeDefined();
   });
 });
 

@@ -13,7 +13,51 @@ import { describe, expect, it } from "vitest";
 import { type CliDeps, defaultDeps } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
 import { run } from "../program.js";
-import { formatGenerationSummary, generationExitCode } from "./generate.js";
+import { formatGenerationSummary, generationExitCode, printGenerationEvent } from "./generate.js";
+
+describe("the docs line", () => {
+  const print = (startUrl: string, pages: number) => {
+    let err = "";
+    const ctx = { io: { stdout: () => {}, stderr: (t: string) => (err += t) } } as never;
+    const pageMap = {
+      startUrl,
+      pages: Array(pages).fill({}),
+      skipped: [],
+      discovery: "links",
+      truncated: false,
+    };
+    printGenerationEvent({ type: "docs", pageMap: pageMap as unknown as PageMap }, ctx, false);
+    return err;
+  };
+
+  it("says when one page alone was in scope, and where to start instead", () => {
+    expect(print("https://developer.entur.org/pages-journeyplanner-journeyplanner/", 1)).toBe(
+      "Read 1 page from https://developer.entur.org/pages-journeyplanner-journeyplanner/ (found by links)\n" +
+        "  Only pages under /pages-journeyplanner-journeyplanner/ are read. " +
+        "To read more of the docs, start from https://developer.entur.org/\n",
+    );
+  });
+
+  it("adds nothing from the site root, or when enough pages were read", () => {
+    expect(print("https://docs.example.test/", 1)).toBe(
+      "Read 1 page from https://docs.example.test/ (found by links)\n",
+    );
+    expect(print("https://open-meteo.test/en/docs", 35)).toBe(
+      "Read 35 pages from https://open-meteo.test/en/docs (found by links)\n",
+    );
+  });
+
+  it("says how many tasks it's writing, without listing them twice", () => {
+    let err = "";
+    const ctx = { io: { stdout: () => {}, stderr: (t: string) => (err += t) } } as never;
+    printGenerationEvent(
+      { type: "generate", event: { type: "planned", ideas: ["A thing", "Another"] } } as never,
+      ctx,
+      false,
+    );
+    expect(err).toBe("Writing 2 tasks\n");
+  });
+});
 
 const cwd = process.cwd();
 

@@ -44,7 +44,7 @@ It checks Node, Docker, the config and the key, and prints a fix for anything th
 npx @shakedownhq/cli check https://docs.example.com --budget 1
 ```
 
-Use the root of your docs site. Shakedown then:
+Use the root of your docs site, not one page of it: only pages at or under the URL you give are read, and only they count as docs an agent read. If very few pages are read, the output says so and names the URL to start from instead. Shakedown then:
 
 1. reads the docs (it follows `llms.txt`, sitemaps, OpenAPI specs and links, and respects `robots.txt`);
 2. writes realistic tasks from them, and keeps only those whose own reference solution passes in the sandbox;

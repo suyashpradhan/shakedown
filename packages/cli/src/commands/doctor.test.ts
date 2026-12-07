@@ -47,7 +47,10 @@ describe("formatDoctorReport", () => {
       false,
     );
     expect(text).toContain("! Proxy image x is not built yet\n    hint: Built on first run.");
-    expect(text).toContain("Ready: all checks passed.");
+    expect(text).toContain("Ready, with 1 warning above: nothing to fix first.");
+    expect(text).not.toContain("all checks passed");
+    const two = { status: "warn", summary: "w" } as const;
+    expect(formatDoctorReport([two, two], false)).toContain("Ready, with 2 warnings above");
   });
 
   it("says so when everything passed", () => {
