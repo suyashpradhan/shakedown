@@ -175,6 +175,21 @@ try {
     `import { defineConfig } from "@shakedownhq/core";\n\nexport default defineConfig({\n  models: [{ provider: "openrouter", id: "anthropic/claude-haiku-5.5" }],\n});\n`,
   );
   const doctor = shakedown("doctor");
+
+  // `shakedown init` in a new folder: the config it writes loads as it is.
+  const started = shakedown("init", "started");
+  check(started.status === 0, "shakedown init starts a project");
+  const startedDoctor = spawnSync(join(project, "node_modules", ".bin", "shakedown"), ["doctor"], {
+    cwd: join(project, "started"),
+    encoding: "utf8",
+    env,
+  });
+  check(
+    /✓ Config shakedown\.config\.ts: 1 model, 1 agent, 3 repeats/.test(
+      `${startedDoctor.stdout}${startedDoctor.stderr}`,
+    ),
+    "and doctor loads the config it wrote",
+  );
   const doctorOut = `${doctor.stdout}${doctor.stderr}`;
   check(
     doctor.status === 0 || doctor.status === 3,
@@ -206,6 +221,22 @@ try {
   check(
     api.stdout.trim() === "ABORTED",
     `createShakedown().check() runs and stops on its signal (${api.stdout.trim() || api.stderr.trim()})`,
+  );
+
+  // The library example, as a user runs it: it reaches the installed library
+  // and stops at the missing key, before Docker or any spending.
+  writeFileSync(
+    join(project, "check-docs.ts"),
+    readFileSync(join(root, "examples", "library", "check-docs.ts"), "utf8"),
+  );
+  const example = spawnSync(process.execPath, ["check-docs.ts", "https://docs.example.test/"], {
+    cwd: project,
+    encoding: "utf8",
+    env,
+  });
+  check(
+    example.status === 2 && example.stderr.includes("MISSING_SECRET"),
+    `examples/library/check-docs.ts runs and stops at the missing key (${example.stderr.trim().split("\n")[0]})`,
   );
 
   // 6. The dashboard, served from the installed package.
