@@ -23,6 +23,7 @@ Every page, by what you want to do.
 | Report a security problem | [Security policy](../SECURITY.md) |
 | See how the pieces fit together | [Architecture](architecture.md) |
 | Know why something is built the way it is | [Decision records](decisions/) |
+| See what's planned next | [Roadmap](roadmap.md) |
 | Publish a release | [Releasing](releasing.md) |
 | Follow how it was built, step by step | [Learning log](learning-log.md) |
 
