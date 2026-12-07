@@ -13,6 +13,7 @@
     "clean": "node scripts/clean.mjs",
     "test": "pnpm -s build && vitest run",
     "test:e2e": "pnpm -s build && playwright test -c packages/dashboard/playwright.config.ts",
+    "test:pack": "pnpm -s clean && pnpm -s build && node scripts/pack-test.mjs",
     "shakedown": "pnpm -s build && node packages/cli/dist/bin.js",
     "test:watch": "vitest",
     "check": "biome check .",
