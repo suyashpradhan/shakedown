@@ -5978,3 +5978,67 @@ All 16 breaks are caught:
 - **Never handle the secret.** Don't prompt for the key or write `.env`: a prompt can end up in shell history or logs, and a written `.env` can be committed before it's ignored. Write `.env.example` and tell the user to copy it.
 - **Work where it will actually run.** Under `npx` the package isn't installed in the project, so the generated config mustn't import it at runtime (`import type` only), and every command it prints must work there too.
 - **Test it as users get it.** Run `init` from the packed package, then load what it wrote.
+
+## Step 6.6: an npm-first README and a demo GIF
+
+**Date:** 2026-12-07 · **Branch:** `feat/phase-6` · **ADR:** [0067](decisions/0067-readme-and-demo-gif.md)
+
+### What we built
+
+- **`docs/assets/demo.gif`:** a 22-second tour of the real Entur check's redacted share page. It goes Overview (score 0) → the "wrong host" finding → the run step where an agent called the wrong host → the `AGENTS.md` fix → its measured lift (+40 points).
+- **`scripts/record-demo.mjs`** re-records it. It drives the share page in Chromium with Playwright, and ffmpeg turns the video into a GIF.
+- **A rewritten README:** the GIF and its caption, a status line, the problem, a four-command quick start with `npx @shakedownhq/cli`, how it works, what you get, and what's beyond the terminal. The development commands and live tests moved to CONTRIBUTING.
+- **`readme.test.ts`** checks the GIF, the order of the quick start, and that no shell block tells npm users to run `npx shakedown`.
+
+### Why
+
+The README is the first page most people see. A GIF of the whole loop — failure, cause, fix, proof — shows what Shakedown does faster than any paragraph. The quick start has to be what an npm user types, not what a contributor types.
+
+### How it works
+
+- **Honest data.** The check is real. Its saved analysis predated the score, so the score was computed from the saved classifications, in a copy of the check, by the same `shakedownScore` function `analyze` uses. Nothing was classified again.
+- **Redacted before recording.** `share --dry-run`, run from the repository so the redactor also had `.env`'s values, wrote the bundle (18 emails and 1 header value replaced, no keys found). The script only serves `view --share`, and stops if the page isn't a share page, so it can't record local paths or unredacted runs.
+- **A visible pointer.** Playwright clicks without drawing a cursor, so pages seemed to change by themselves. The script adds a dot that moves to each target. The dot is styled through the DOM (`el.style`): the page's CSP forbids inline style attributes in markup, but not CSSOM changes.
+- **A small GIF.** 10 frames a second, 960 pixels wide, a 64-colour palette and no dithering: 3.9 MB, down from 6.1 MB with Bayer dithering and a full palette. A dark UI with flat colours needs few of them.
+
+### Manual test
+
+```bash
+pnpm build
+```
+
+```bash
+node scripts/record-demo.mjs <bundle.json> --out /tmp/demo.gif
+```
+
+The bundle is the one `shakedown share --dry-run` wrote for the check (here, from the scored copy). It prints `Wrote /tmp/demo.gif (3.9 MB)`. Open the GIF and check all five stops. A contact sheet of every third second is a quick way to look: `ffmpeg -i /tmp/demo.gif -vf "fps=1/3,scale=640:-1,tile=3x3" -frames:v 1 sheet.png`.
+
+### Guards
+
+All 8 breaks are caught:
+
+| Area | Breaks |
+|---|---|
+| README | the GIF link changed; the quick start out of order; `npx shakedown` in a command block; a link to a missing CONTRIBUTING heading |
+| Getting started | `npx shakedown` in a command block |
+| CONTRIBUTING | the "Commands" heading renamed while linked |
+| GIF | over 5 MB; not a GIF |
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The dashboard changes | The GIF is out of date; no test fails | Re-record; the script fails if a page it clicks has changed shape |
+| A page it clicks through changes | The script stops with a Playwright timeout naming the locator | Update the step in the script |
+| 0.1.0 ships | The GIF's banner still says 0.0.0 | Re-record from a bundle written by 0.1.0 |
+| ffmpeg or Chromium is missing | The script says which | `brew install ffmpeg`, `pnpm exec playwright install chromium` |
+
+### Interview question
+
+**Q: You want a demo GIF for your project's README, built from real customer-like data. How do you make it honest, safe to publish, and maintainable?**
+
+**Model answer:**
+- **Honest:** use a real run, and caption it with the real numbers and how they were measured, including caveats (here, the lift was measured on the same task the fix was written from). If something had to be derived, derive it with the product's own code from saved data, and say so. Never stage numbers.
+- **Safe:** record the copy that has been through the redactor, not the raw view. Make the recording script refuse anything else, so a mistake can't publish local paths or secrets. Check the redaction found nothing it shouldn't, with the real secret values loaded.
+- **Maintainable:** script the recording (Playwright plus ffmpeg) instead of capturing it by hand, so a UI change means re-running one command. Pick locators by role and text, so it fails loudly when a page changes shape.
+- **Small:** a README GIF loads on every visit. Use a low frame rate, a reduced palette, and no dithering for flat UIs, and test a size limit.

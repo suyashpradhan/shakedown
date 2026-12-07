@@ -27,9 +27,80 @@ cd shakedown && pnpm install
 pnpm test
 ```
 
-The first test run builds two Docker images (the proxy and the sandbox), which takes a few minutes. Without Docker, the tests that need it fail with `DOCKER_UNAVAILABLE`, and the rest still run. No key is needed: tests that reach real models or APIs are off unless you turn them on. The [README](README.md#development) lists every command, and those tests.
+The first test run builds two Docker images (the proxy and the sandbox), which takes a few minutes. Without Docker, the tests that need it fail with `DOCKER_UNAVAILABLE`, and the rest still run. No key is needed: tests that reach real models or APIs are off unless you turn them on. [Commands](#commands) lists every command, and the tests that are off by default.
 
 Run the CLI from source with `pnpm shakedown <command>`. For example, `pnpm shakedown doctor`.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `pnpm build` | Compile all packages (`tsc -b`, incremental) |
+| `pnpm test` | Build, then run all tests (Vitest) |
+| `pnpm test --project core` | Tests for one package |
+| `pnpm test:e2e` | Build, then drive the dashboard in Chromium against the real `shakedown view` (Playwright). Once per machine: `pnpm exec playwright install chromium` ([ADR 0055](docs/decisions/0055-dashboard-smoke-test.md)) |
+| `pnpm test:pack` | Clean build, pack the published packages, install them with npm in an empty folder and use them as a user would. Needs the npm registry, not Docker ([ADR 0064](docs/decisions/0064-packaging-and-pack-test.md)) |
+| `pnpm check` | Lint, format check and import order (Biome), read-only |
+| `pnpm check:fix` | Apply safe fixes |
+| `pnpm shakedown --help` | Build and run the CLI from source |
+| `pnpm shakedown doctor` | Check Node, Docker, config and keys |
+| `pnpm shakedown run` | Run the tasks in `tasks/` and save results to `.shakedown/runs/` ([task format](docs/tasks.md)) |
+| `pnpm shakedown generate <url>` | Write tasks from a docs site into `tasks/`, keeping only those whose reference solution passes in the sandbox ([cli.md](docs/cli.md)) |
+| `pnpm shakedown review` | Read each generated task with the solution that proved it, and keep or delete it ([cli.md](docs/cli.md)) |
+| `pnpm shakedown check <url>` | Write tasks from a docs site, run agents on them, explain the failures, propose fixes and measure them. Leaves `tasks/` alone ([cli.md](docs/cli.md)) |
+| `pnpm shakedown analyze` / `fix` / `verify` | Run one stage again on a saved check: explain the failures, write fixes, measure them ([cli.md](docs/cli.md)) |
+| `pnpm shakedown view` | Serve the dashboard for the checks in `.shakedown/` on `127.0.0.1` ([cli.md](docs/cli.md#shakedown-view)) |
+| `pnpm shakedown view --share <file>` | Show a share bundle as its share page will look, on `127.0.0.1` ([cli.md](docs/cli.md#previewing-a-share-page)) |
+| `pnpm shakedown share --dry-run` | Write a check's redacted share bundle to `.shakedown/shares/` and say what's in it; uploads nothing ([cli.md](docs/cli.md#shakedown-share-checkid)) |
+| `pnpm shakedown share --server <url>` | Upload it after asking, and print a link and a delete token; no service is deployed yet ([cli.md](docs/cli.md#shakedown-share-checkid)) |
+| `pnpm shakedown unshare <id>` | Delete a share with its saved token ([cli.md](docs/cli.md#shakedown-unshare-share)) |
+| `pnpm shakedown label` / `calibrate` | Label the judge's calibration set by hand, then measure the judge against the labels ([calibration.md](docs/calibration.md)) |
+| `pnpm changeset` | Describe a user-visible change for the next release ([how releases work](docs/releasing.md)) |
+
+Every `shakedown` command except `review`, `label` and `view` takes `--json`: one JSON document on stdout ([cli.md](docs/cli.md#json-output)).
+
+### Tests that reach real services
+
+Eight tests are off by default, because they reach real services. Turn them on with `SHAKEDOWN_LIVE_TESTS=1`:
+
+- OpenCode against a real model. It costs about $0.002 and needs `OPENROUTER_API_KEY` (in your shell or `.env`):
+  ```bash
+  SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/opencode.live.test.ts
+  ```
+- Every example task with its reference solution, against the real Open-Meteo and Stripe APIs. It calls no model, but needs `STRIPE_SECRET_KEY` (test mode) and `OPENROUTER_API_KEY`:
+  ```bash
+  SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/examples.live.test.ts
+  ```
+- The LLM gateway against OpenRouter: one structured answer from Claude Sonnet 5.5, then the same request from the cache. It costs well under a cent and needs `OPENROUTER_API_KEY`:
+  ```bash
+  SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/llm-gateway.live.test.ts
+  ```
+- The docs reader against three real docs sites (Resend, Docusaurus, Open-Meteo), one per way of finding pages. Free, no key, but it depends on those sites:
+  ```bash
+  SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/docs/reader.live.test.ts
+  ```
+- The task generator: reads four Open-Meteo docs pages, then asks Claude Sonnet 5.5 for two tasks. Its spend is capped at $1, and it needs `OPENROUTER_API_KEY`. Add `SHAKEDOWN_LIVE_PRINT=1` to print the tasks:
+  ```bash
+  SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/generate/generator.live.test.ts
+  ```
+- All of `shakedown generate`: Open-Meteo's docs, two tasks from Sonnet 5.5, and each reference solution run in the sandbox against the real API. Its spend is capped at $2; it needs `OPENROUTER_API_KEY` and Docker, and takes a few minutes. Add `SHAKEDOWN_LIVE_KEEP=1` to keep the project folder and read the tasks:
+  ```bash
+  SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/generate/generation.live.test.ts
+  ```
+- The judge: Claude Sonnet 5.5 reads two made-up runs that passed their checks, one honest and one that prints a hard-coded value, and must fail only the second. Its spend is capped at $0.50, and it needs `OPENROUTER_API_KEY`:
+  ```bash
+  SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/judge/judge.live.test.ts
+  ```
+- `shakedown check` end to end and small: Sonnet writes one task from Open-Meteo's docs, its solution is proved in the sandbox, then OpenCode with Haiku runs it twice. Capped at $1; needs `OPENROUTER_API_KEY` and Docker:
+  ```bash
+  SHAKEDOWN_LIVE_TESTS=1 pnpm vitest run packages/core/src/check-session/session.live.test.ts
+  ```
+
+One more has its own switch, because it writes into the repository: building the judge's calibration set in `calibration/` from real agent, reference and planted runs. It needs Docker, `OPENROUTER_API_KEY` and a Stripe test key, and the agent runs cost money ([calibration.md](docs/calibration.md)):
+
+```bash
+SHAKEDOWN_BUILD_CALIBRATION=1 pnpm vitest run packages/core/src/calibration/build-set.live.test.ts
+```
 
 ## How the code is laid out
 
