@@ -1,15 +1,25 @@
-# Example projects
+# Examples
 
-Two small Shakedown projects you can run as they are, or copy to start your own. Each has a config, task folders, and a reference solution for every task.
+| Example | What it shows |
+|---|---|
+| [`open-meteo/`](open-meteo/) | A project with hand-written tasks for [Open-Meteo](https://open-meteo.com/en/docs), a free weather API with no key: `current-temperature` (easy), `hourly-forecast-csv` (medium), `historical-max-temperature` (hard) |
+| [`stripe/`](stripe/) | The same for [Stripe](https://docs.stripe.com/) in test mode, with the product's key kept out of the sandbox: `create-customer` (easy), `checkout-session` (medium). Needs `STRIPE_SECRET_KEY`, a test-mode key (`sk_test_…`) |
+| [`library/`](library/) | Checking a docs site from code with `createShakedown().check()`: progress events, the report as JSON, a score threshold, Ctrl+C |
+| [`github-actions/`](github-actions/) | A workflow that checks your docs every week and keeps the report |
 
-| Project | API under test | Tasks | Key needed |
-|---|---|---|---|
-| [`open-meteo/`](open-meteo/) | [Open-Meteo](https://open-meteo.com/en/docs), a free weather API | `current-temperature` (easy), `hourly-forecast-csv` (medium), `historical-max-temperature` (hard) | none |
-| [`stripe/`](stripe/) | [Stripe](https://docs.stripe.com/), in test mode | `create-customer` (easy), `checkout-session` (medium) | `STRIPE_SECRET_KEY`, a test-mode key (`sk_test_…`) |
+To start your own project, run `npx @shakedownhq/cli init` in an empty folder ([getting started](../docs/getting-started.md)).
 
-Both use Claude Haiku 5.5 through OpenRouter, so you need `OPENROUTER_API_KEY` too. Each config runs every task 3 times; `-r 1` runs each once.
+## The two task projects
 
-## Running them
+Each has a config, task folders, and a reference solution for every task. Both use Claude Haiku 5.5 through OpenRouter, so you need `OPENROUTER_API_KEY` too. Each config runs every task 3 times; `-r 1` runs each once.
+
+Outside this repository, copy a project's folder and run it with the published command:
+
+```bash
+npx @shakedownhq/cli run --config shakedown.config.ts -r 1
+```
+
+### Running them from the repository
 
 From the repository root, with Docker running and the keys in the root `.env`:
 
@@ -27,7 +37,7 @@ Results go to `.shakedown/runs/` inside each example folder. Stripe runs create 
 
 **Cost.** Mostly the docs pages the agent reads: each page it fetches goes into the model's context. A task that reads no docs costs a fraction of a cent with Haiku. Each config caps the total at $3 (`budget.maxUsdTotal`), and `shakedown run` prints each run's cost.
 
-## Layout
+### Layout
 
 ```
 open-meteo/
@@ -43,7 +53,7 @@ open-meteo/
 
 The task format is in [docs/tasks.md](../docs/tasks.md).
 
-## Reference solutions
+### Reference solutions
 
 `solutions/` sits beside `tasks/`, never inside a task folder, because task folders are copied into the sandbox and the agent would see them. They exist to prove each task is fair: a correct answer passes and a wrong one fails. This test runs them through the real orchestrator, with no model involved:
 

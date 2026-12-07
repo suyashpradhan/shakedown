@@ -7,15 +7,19 @@ import { loadTasks } from "./tasks.js";
 
 // The example projects in examples/ are documentation people copy from, so
 // they must stay valid as the schemas change. Offline: nothing runs here.
-// examples.live.test.ts runs each task with its reference solution.
+// examples.live.test.ts runs each task with its reference solution. The
+// library and GitHub Actions examples have no tasks; their own tests are
+// api-docs.test.ts and examples-workflow.test.ts.
 
 const EXAMPLES = fileURLToPath(new URL("../../../examples/", import.meta.url));
-const projects = readdirSync(EXAMPLES, { withFileTypes: true })
+const examples = readdirSync(EXAMPLES, { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
   .map((entry) => entry.name);
+const projects = examples.filter((name) => existsSync(join(EXAMPLES, name, "tasks")));
 
 describe("example projects", () => {
   it("exist", () => {
+    expect(examples.sort()).toEqual(["github-actions", "library", "open-meteo", "stripe"]);
     expect(projects.sort()).toEqual(["open-meteo", "stripe"]);
   });
 
