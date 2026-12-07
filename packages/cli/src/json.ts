@@ -1,4 +1,4 @@
-import { SCHEMA_VERSION, ShakedownError } from "@shakedown-dev/core";
+import { SCHEMA_VERSION, ShakedownError } from "@shakedownhq/core";
 import { CommanderError } from "commander";
 import type { CliContext } from "./context.js";
 

@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ShakedownError } from "@shakedown-dev/schemas";
+import { ShakedownError } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 import { DAMAGED_FILE_HINT, readJsonFile } from "./json-file.js";
 

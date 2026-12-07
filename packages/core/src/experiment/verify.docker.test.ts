@@ -1,13 +1,13 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DOCKER_LABEL_PREFIX } from "@shakedown-dev/runner";
+import { DOCKER_LABEL_PREFIX } from "@shakedownhq/runner";
 import {
   type CheckSession,
   type FixRecord,
   SCHEMA_VERSION,
   ShakedownConfigSchema,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { afterAll, describe, expect, it } from "vitest";
 import { manifest } from "../analyze/fixtures.test-helpers.js";
 import type { LoadedConfig } from "../config.js";

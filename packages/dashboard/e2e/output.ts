@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ReportBundle, RunDetail } from "@shakedown-dev/schemas";
+import type { ReportBundle, RunDetail } from "@shakedownhq/schemas";
 import { bundle, laterBundle, runDetail, shareBundle } from "../src/testing/fixtures.js";
 
 // A made-up output folder for the smoke test (ADR 0055): the dashboard's own

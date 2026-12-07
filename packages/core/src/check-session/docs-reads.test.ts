@@ -1,4 +1,4 @@
-import type { HttpExchange } from "@shakedown-dev/schemas";
+import type { HttpExchange } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 import { docsPagesRead } from "./docs-reads.js";
 

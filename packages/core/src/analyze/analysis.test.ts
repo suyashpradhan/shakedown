@@ -7,7 +7,7 @@ import {
   type PageMap,
   type RunClassification,
   SCHEMA_VERSION,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { writeTaskFolder } from "../generate/prove.js";
 import { RunStore } from "../run-store.js";

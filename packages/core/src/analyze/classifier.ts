@@ -8,7 +8,7 @@ import {
   ShakedownError,
   type TaskManifest,
   type TrajectoryStep,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { z } from "zod";
 import { docsPageOf } from "../check-session/docs-reads.js";
 import { fenceSafe } from "../fence.js";

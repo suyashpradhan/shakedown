@@ -1,4 +1,4 @@
-import type { DocsPage, PageMap } from "@shakedown-dev/schemas";
+import type { DocsPage, PageMap } from "@shakedownhq/schemas";
 
 // What the generator tells the model. The rules here are the same ones
 // docs/tasks.md gives human task authors, plus what the sandbox can do.

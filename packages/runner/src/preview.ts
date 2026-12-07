@@ -1,4 +1,4 @@
-import type { TextPreview } from "@shakedown-dev/schemas";
+import type { TextPreview } from "@shakedownhq/schemas";
 
 /** Default size of output kept in a trajectory step. The full output stays in the raw events. */
 export const DEFAULT_PREVIEW_BYTES = 4096;

@@ -4,7 +4,7 @@ import type {
   RunSummary,
   TaskManifest,
   TrajectoryStep,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 
 // Rules first (ADR 0038): failures code can explain with certainty, so no
 // model is asked. Each rule is narrow on purpose. A run no rule claims goes

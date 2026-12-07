@@ -4,7 +4,7 @@ import type {
   CalibrationRun,
   JudgedCriterion,
   RunLabel,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 
 // How far the judge agrees with a person (ADR 0033). Each decision is yes or
 // no: does this criterion, or this run, fail? The judge's `unsure` counts as

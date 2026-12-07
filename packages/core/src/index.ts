@@ -1,4 +1,4 @@
-// Public API of @shakedown-dev/core. Schemas are re-exported so users only
+// Public API of @shakedownhq/core. Schemas are re-exported so users only
 // ever need to install and import this one package.
 
 // The CLI installs this around `runAll`, so Ctrl+C removes a run's containers.
@@ -7,8 +7,8 @@ export {
   dockerVersion,
   installSignalCleanup,
   type SignalCleanupOptions,
-} from "@shakedown-dev/runner";
-export * from "@shakedown-dev/schemas";
+} from "@shakedownhq/runner";
+export * from "@shakedownhq/schemas";
 export {
   ANALYSIS_CONCURRENCY,
   ANALYSIS_FILE,
@@ -50,6 +50,18 @@ export {
   type SummarizeInput,
   summarizeRun,
 } from "./analyze/summary.js";
+export {
+  type CheckOptions,
+  type CheckPhase,
+  createShakedown,
+  MAX_CHECK_MODELS,
+  MAX_CHECK_REPEATS,
+  type RunPurpose,
+  type Shakedown,
+  type ShakedownEvent,
+  type ShakedownOptions,
+  type ShakedownReport,
+} from "./api.js";
 export { agreement, compareLabels, labelMismatches, type Pair } from "./calibration/agreement.js";
 export { assembleSet, buildCalibrationSet, type CollectedRun } from "./calibration/build.js";
 export { type CalibrateEvent, calibrate } from "./calibration/calibrate.js";

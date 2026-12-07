@@ -9,7 +9,7 @@ import {
   type ReferenceSolution,
   type RunSummary,
   ShakedownError,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { z } from "zod";
 import { pageKey } from "../analyze/page-key.js";
 import { fenceSafe } from "../fence.js";

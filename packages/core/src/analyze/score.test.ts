@@ -1,4 +1,4 @@
-import type { RunClassification, RunSummary } from "@shakedown-dev/schemas";
+import type { RunClassification, RunSummary } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 import { guessedFirst, shakedownScore } from "./score.js";
 

@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { HttpExchangeSchema, ShakedownError } from "@shakedown-dev/schemas";
+import { HttpExchangeSchema, ShakedownError } from "@shakedownhq/schemas";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sweepStaleResources } from "./cleanup.js";
 import { runDocker } from "./docker.js";

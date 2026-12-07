@@ -1,4 +1,4 @@
-import type { ReportBundle } from "@shakedown-dev/schemas";
+import type { ReportBundle } from "@shakedownhq/schemas";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { Panel } from "../components/ui.js";

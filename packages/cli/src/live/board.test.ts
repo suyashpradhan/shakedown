@@ -1,4 +1,4 @@
-import type { FinishedRun, PlannedRun, RunEvent, VerdictStatus } from "@shakedown-dev/core";
+import type { FinishedRun, PlannedRun, RunEvent, VerdictStatus } from "@shakedownhq/core";
 import { describe, expect, it } from "vitest";
 import { LiveBoard } from "./board.js";
 

@@ -1,4 +1,4 @@
-import type { RunLabel } from "@shakedown-dev/schemas";
+import type { RunLabel } from "@shakedownhq/schemas";
 import { buildEvidence } from "../judge/evidence.js";
 import { criteriaFor, judgePrompt } from "../judge/judge.js";
 import { RunStore } from "../run-store.js";

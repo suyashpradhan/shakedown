@@ -8,7 +8,7 @@ import {
   type Finding,
   type FixRecord,
   SCHEMA_VERSION,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { manifest } from "../analyze/fixtures.test-helpers.js";
 import { writeTaskFolder } from "../generate/prove.js";

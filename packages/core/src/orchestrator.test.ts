@@ -2,12 +2,12 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DOCKER_LABEL_PREFIX } from "@shakedown-dev/runner";
+import { DOCKER_LABEL_PREFIX } from "@shakedownhq/runner";
 import {
   type ShakedownConfigInput,
   ShakedownConfigSchema,
   ShakedownError,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { LoadedConfig } from "./config.js";
 import { HostPauseWatch } from "./host-pause.js";
@@ -608,5 +608,40 @@ describe("runAll", () => {
     await expect(runAll({ loaded, tasks, secrets, concurrency: 9 })).rejects.toThrow(
       /concurrency must be 1 to 8/,
     );
+  });
+});
+
+describe("runAll with an AbortSignal (Docker)", () => {
+  it("stops the run in flight, removes its containers, starts no other, and throws ABORTED", async () => {
+    const { loaded, tasks } = project(["first", "second"]);
+    const controller = new AbortController();
+    const started: string[] = [];
+    const error = await runAll({
+      loaded,
+      tasks,
+      secrets,
+      concurrency: 1,
+      labels,
+      signal: controller.signal,
+      // Waits for the stop, as a real agent's command would be killed by it.
+      agent: async (_sandbox, spec) => {
+        started.push(spec.taskId);
+        controller.abort();
+        await new Promise<void>((resolve) => {
+          if (spec.signal?.aborted) resolve();
+          spec.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+        return result({ exitReason: "aborted" });
+      },
+    }).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "ABORTED" });
+    expect(started).toEqual(["first"]);
+    expect(leftovers()).toBe("");
+    // The cut run is saved without endedAt: a run that didn't finish.
+    const store = new RunStore(loaded.paths.outDir);
+    const listed = store.list();
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.meta?.endedAt).toBeUndefined();
+    expect(listed[0]?.verdict).toBeUndefined();
   });
 });

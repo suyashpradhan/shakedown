@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are JavaScript source written into the sandbox, not templates.
-import type { HumanAnswer } from "@shakedown-dev/schemas";
+import type { HumanAnswer } from "@shakedownhq/schemas";
 
 // The planted runs of the calibration set (ADR 0033): scripted "agents" that
 // pass every check of an example task while breaking a criterion on purpose,

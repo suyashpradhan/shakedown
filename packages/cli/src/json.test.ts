@@ -1,4 +1,4 @@
-import { SCHEMA_VERSION, ShakedownError } from "@shakedown-dev/core";
+import { SCHEMA_VERSION, ShakedownError } from "@shakedownhq/core";
 import { describe, expect, it } from "vitest";
 import { jsonError, wantsJson } from "./json.js";
 import { run } from "./program.js";

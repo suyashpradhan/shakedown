@@ -1,5 +1,5 @@
 import { PassThrough, Writable } from "node:stream";
-import type { PlannedRun } from "@shakedown-dev/core";
+import type { PlannedRun } from "@shakedownhq/core";
 import { describe, expect, it } from "vitest";
 import { printRunEvent } from "../commands/run.js";
 import { type CliContext, createContext, type LiveTarget } from "../context.js";

@@ -1,4 +1,4 @@
-import { ShakedownError } from "@shakedown-dev/schemas";
+import { ShakedownError } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 import { dockerVersion, runDocker } from "./docker.js";
 

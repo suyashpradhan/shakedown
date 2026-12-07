@@ -1,4 +1,4 @@
-import { type CalibrationReport, SCHEMA_VERSION, ShakedownError } from "@shakedown-dev/schemas";
+import { type CalibrationReport, SCHEMA_VERSION, ShakedownError } from "@shakedownhq/schemas";
 import type { RunJudge } from "../judge/judge.js";
 import { mapLimit } from "../map-limit.js";
 import { compareLabels, type JudgedRun, labelMismatches } from "./agreement.js";

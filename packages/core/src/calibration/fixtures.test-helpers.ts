@@ -6,7 +6,7 @@ import {
   type HumanAnswer,
   SCHEMA_VERSION,
   type TaskManifest,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { taskYaml } from "../generate/prove.js";
 import { DIFF, exchange, manifest, results, steps } from "../judge/fixtures.test-helpers.js";
 import { RunStore } from "../run-store.js";

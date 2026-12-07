@@ -7,8 +7,8 @@ import {
   OPENCODE_VERSION,
   PROXY_IMAGE,
   SANDBOX_IMAGE,
-} from "@shakedown-dev/runner";
-import { ShakedownError } from "@shakedown-dev/schemas";
+} from "@shakedownhq/runner";
+import { ShakedownError } from "@shakedownhq/schemas";
 import { afterAll, describe, expect, it } from "vitest";
 import { compareVersions, type DoctorCheck, runDoctor } from "./doctor.js";
 

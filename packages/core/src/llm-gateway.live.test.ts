@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ShakedownConfigSchema } from "@shakedown-dev/schemas";
+import { ShakedownConfigSchema } from "@shakedownhq/schemas";
 import { afterAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { LlmGateway } from "./llm-gateway.js";

@@ -1,4 +1,4 @@
-import { FindingSchema, type RunClassification } from "@shakedown-dev/schemas";
+import { FindingSchema, type RunClassification } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 import { clusterFindings } from "./findings.js";
 

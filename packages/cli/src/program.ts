@@ -1,4 +1,4 @@
-import { SHAKEDOWN_VERSION, ShakedownError } from "@shakedown-dev/core";
+import { SHAKEDOWN_VERSION, ShakedownError } from "@shakedownhq/core";
 import { Command, CommanderError } from "commander";
 import { registerAnalyze } from "./commands/analyze.js";
 import { registerCalibrate, registerLabel } from "./commands/calibration.js";
@@ -6,6 +6,7 @@ import { registerCheck } from "./commands/check.js";
 import { registerDoctor } from "./commands/doctor.js";
 import { registerFix } from "./commands/fix.js";
 import { registerGenerate } from "./commands/generate.js";
+import { registerInit } from "./commands/init.js";
 import { registerReview } from "./commands/review.js";
 import { registerRun } from "./commands/run.js";
 import { registerShare } from "./commands/share.js";
@@ -56,6 +57,7 @@ export function createProgram(ctx: CliContext): Command {
     });
   });
 
+  registerInit(program, ctx);
   registerDoctor(program, ctx);
   registerRun(program, ctx);
   registerGenerate(program, ctx);

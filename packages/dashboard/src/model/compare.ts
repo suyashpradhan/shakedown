@@ -3,7 +3,7 @@ import type {
   ReportBundle,
   ReportListing,
   ReportTask,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { checkDurationMs, hostOf, modelRows, taskRows } from "./derive.js";
 
 // Two checks side by side (ADR 0054): before and after a docs change, or two

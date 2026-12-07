@@ -16,7 +16,7 @@ import {
   ShakedownError,
   type TrajectoryStep,
   type Verdict,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { afterAll, describe, expect, it } from "vitest";
 import { newRunId, RUN_FILES, RunStore } from "./run-store.js";
 import { Secret } from "./secrets.js";

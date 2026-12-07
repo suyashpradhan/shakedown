@@ -1,4 +1,4 @@
-import type { Finding, FixRecord, ReportBundle } from "@shakedown-dev/schemas";
+import type { Finding, FixRecord, ReportBundle } from "@shakedownhq/schemas";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { Filter } from "../components/Filter.js";

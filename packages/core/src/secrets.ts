@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
-import { type ModelProvider, type ShakedownConfig, ShakedownError } from "@shakedown-dev/schemas";
+import { type ModelProvider, type ShakedownConfig, ShakedownError } from "@shakedownhq/schemas";
 
 /**
  * A secret value that refuses to be printed. Only an explicit `reveal()`

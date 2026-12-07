@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DOCKER_LABEL_PREFIX } from "@shakedown-dev/runner";
+import { DOCKER_LABEL_PREFIX } from "@shakedownhq/runner";
 import { afterAll, describe, expect, it } from "vitest";
 import { EXAMPLE_SOLUTION_COMMANDS } from "./calibration/planted.js";
 import { loadConfig } from "./config.js";

@@ -1,0 +1,103 @@
+# Releasing
+
+How a change reaches npm. Why it works this way: [ADR 0065](decisions/0065-release-workflow.md). Version numbers and changelogs: [ADR 0009](decisions/0009-versioning-with-changesets.md).
+
+The four published packages (`@shakedownhq/schemas`, `runner`, `core` and `cli`) always share one version.
+
+## Every release
+
+1. **Each pull request that users would notice adds a changeset:**
+
+   ```bash
+   pnpm changeset
+   ```
+
+   Pick the package(s) the change touches and patch, minor or major, then write one or two sentences for the changelog. Commit the new file in `.changeset/`. Before 1.0.0, a breaking change to the [documented API](api.md) or the CLI is a minor bump.
+
+2. **Merging to main updates a "chore: version packages" pull request.** The [release workflow](../.github/workflows/release.yml) opens it, and keeps it up to date as more changesets land. It holds the new version numbers and the changelog entries, and deletes the changesets it applied.
+
+   CI doesn't run on that pull request on its own, because GitHub doesn't start workflows for pull requests opened by a workflow. It only changes versions and changelogs. The release workflow builds and tests everything again after the merge.
+
+3. **Merging the version pull request starts a release.** The workflow:
+   - packs every package whose version isn't on npm yet;
+   - checks the packed files (`scripts/release-check.mjs`) and installs and runs them (`scripts/pack-test.mjs --from`);
+   - waits for approval of the `npm` environment.
+
+4. **Approve it.** In the repo's Actions tab, open the "Release" run and choose **Review deployments → npm → Approve and deploy**.
+
+5. **The publish job then:**
+   - checks that the downloaded files are the ones that were tested;
+   - publishes them with npm trusted publishing, with provenance and no stored token;
+   - pushes a git tag per package, such as `@shakedownhq/cli@0.2.0`, and makes the GitHub releases.
+
+To see what the version pull request would do, run `pnpm exec changeset status --verbose` locally.
+
+## If something goes wrong
+
+| What happened | Why | What to do |
+|---|---|---|
+| The publish job fails with `ENEEDAUTH` or a 404 | A package's trusted publisher is missing, expired or doesn't match | Check the trusted publisher settings below, then re-run the job |
+| Some packages published and some didn't | npm accepted some uploads before one failed | Re-run the failed job. Changesets skips versions already on npm |
+| The run never asks for approval | Nothing to publish: every version is already on npm, or the packages are still at 0.0.0 | The "Decide whether there is a release" step says which |
+| `release-check` says a tarball changed | The files the publish job downloaded aren't the ones the pack job tested | Don't publish. Re-run the whole workflow and find out what changed them |
+
+A version on npm can't be replaced. To fix a bad release, publish a new patch version. Use `npm deprecate` on the bad one if users should move off it.
+
+## One-time setup
+
+These need the maintainer's own accounts. Nothing in the repo can do them.
+
+### 1. GitHub
+
+- **Settings → Actions → General → Workflow permissions:** turn on "Allow GitHub Actions to create and approve pull requests". The version pull request needs it.
+- **Settings → Environments → New environment `npm`:**
+  - **Required reviewers:** yourself;
+  - **Deployment branches and tags:** selected branches, `main` only.
+
+### 2. npm
+
+- Create the free `@shakedownhq` organization on npmjs.com ([ADR 0062](decisions/0062-npm-scope.md)), and turn on 2FA for your account.
+
+### 3. The first version, by hand
+
+npm can only trust a workflow for a package that already exists, so the first version is published from your machine.
+
+1. On a branch, add a changeset for the first release and apply it:
+
+   ```bash
+   pnpm changeset
+   ```
+
+   ```bash
+   pnpm version-packages
+   ```
+
+2. Run:
+
+   ```bash
+   pnpm release:first
+   ```
+
+   It refuses if the packages are at 0.0.0 or any of them is already on npm. Otherwise it:
+   - builds from clean;
+   - packs, checks and tests the files exactly as the workflow does;
+   - prints four `npm publish <file> --access public` commands.
+
+3. Sign in with `npm login`, and run the four commands in the order printed. npm asks for your 2FA code. This first version has no provenance; every later one does.
+
+4. Commit the version change and merge it to main through a pull request. The release workflow finds that version on npm and publishes nothing.
+
+### 4. Trusted publishing
+
+Do this just before merging the next version pull request. A trusted publisher that hasn't published within 2 days of being added expires.
+
+For each of the four packages, on npmjs.com, go to **Settings → Trusted publishing → GitHub Actions** and enter:
+
+| Field | Value |
+|---|---|
+| Organization or user | `suyashpradhan` |
+| Repository | `shakedown` |
+| Workflow filename | `release.yml` |
+| Environment name | `npm` |
+
+Allow `npm publish`. Then, under **Publishing access**, choose "Require two-factor authentication and disallow tokens". From then on, only the workflow (after your approval) or you with 2FA can publish.

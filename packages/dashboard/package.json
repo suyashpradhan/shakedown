@@ -1,5 +1,5 @@
 {
-  "name": "@shakedown-dev/dashboard",
+  "name": "@shakedownhq/dashboard",
   "version": "0.0.0",
   "license": "Apache-2.0",
   "type": "module",
@@ -23,7 +23,7 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@shakedown-dev/schemas": "workspace:*",
+    "@shakedownhq/schemas": "workspace:*",
     "@tailwindcss/vite": "4.3.5",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",

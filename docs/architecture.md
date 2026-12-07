@@ -2,7 +2,7 @@
 
 The current picture of how Shakedown is built. Updated whenever a step changes it. The reasoning behind each choice lives in the [decision records](decisions/); this page links to them rather than repeating them.
 
-**State as of 2026-12-03 (end of Phase 0):** the monorepo, build, tests, CI and the `shakedown` entry point exist. Everything marked *planned* below is design, not code.
+**State as of 2026-12-07 (Phase 6):** everything below is built. The share service is written but not deployed.
 
 ## System overview
 
@@ -47,11 +47,11 @@ schemas  ◄── runner ◄── core ◄── cli
 
 | Package | npm | Responsibility | Status |
 |---|---|---|---|
-| `@shakedown-dev/schemas` | public | Data shapes for every concept; `SCHEMA_VERSION`; `ShakedownError` | Task, check, run, trajectory, HTTP schemas; typed errors |
-| `@shakedown-dev/runner` | public | Docker sandbox, proxy, agent adapters, cleanup | Skeleton |
-| `@shakedown-dev/core` | public, **the** API | Everything else; re-exports `schemas` | Skeleton (`SHAKEDOWN_VERSION`) |
-| `@shakedown-dev/cli` | public, `bin: shakedown` | Commands, prompts, output, exit codes. Thin: no domain logic | `--help`, `--version`, exit codes |
-| `@shakedown-dev/dashboard` | private, bundled into the CLI | Local web UI over the same data: React, Vite, TanStack Router and Query, Tailwind; built into `cli/dist/dashboard` | Overview, Tasks, Run detail, Findings, Fixes, Experiments, Compare; keyboard navigation ([ADR 0051](decisions/0051-dashboard-shell.md), [ADR 0052](decisions/0052-run-detail-page.md), [ADR 0053](decisions/0053-findings-fixes-experiments-pages.md), [ADR 0054](decisions/0054-compare-and-keyboard.md)); a Playwright smoke test against the real server ([ADR 0055](decisions/0055-dashboard-smoke-test.md)); what a check found and what was spent on it later, on the Overview ([ADR 0056](decisions/0056-what-it-found-and-later-spend.md)); its server and API are in the CLI ([ADR 0050](decisions/0050-report-bundle-and-view-server.md)) |
+| `@shakedownhq/schemas` | public | Data shapes for every concept; `SCHEMA_VERSION`; `ShakedownError` | Task, check, run, trajectory, HTTP schemas; typed errors |
+| `@shakedownhq/runner` | public | Docker sandbox, proxy, agent adapters, cleanup | Skeleton |
+| `@shakedownhq/core` | public, **the** API | Everything else; re-exports `schemas` | Skeleton (`SHAKEDOWN_VERSION`) |
+| `@shakedownhq/cli` | public, `bin: shakedown` | Commands, prompts, output, exit codes. Thin: no domain logic | `--help`, `--version`, exit codes |
+| `@shakedownhq/dashboard` | private, bundled into the CLI | Local web UI over the same data: React, Vite, TanStack Router and Query, Tailwind; built into `cli/dist/dashboard` | Overview, Tasks, Run detail, Findings, Fixes, Experiments, Compare; keyboard navigation ([ADR 0051](decisions/0051-dashboard-shell.md), [ADR 0052](decisions/0052-run-detail-page.md), [ADR 0053](decisions/0053-findings-fixes-experiments-pages.md), [ADR 0054](decisions/0054-compare-and-keyboard.md)); a Playwright smoke test against the real server ([ADR 0055](decisions/0055-dashboard-smoke-test.md)); what a check found and what was spent on it later, on the Overview ([ADR 0056](decisions/0056-what-it-found-and-later-spend.md)); its server and API are in the CLI ([ADR 0050](decisions/0050-report-bundle-and-view-server.md)) |
 
 All four published packages share one version number ([ADR 0009](decisions/0009-versioning-with-changesets.md)).
 
@@ -97,6 +97,7 @@ All four published packages share one version number ([ADR 0009](decisions/0009-
 | Share service | private repo `shakedown-cloud` | Cloudflare Worker + R2: `POST /api/shares` (gzipped bundle, validated, rate- and size-limited) → link and delete token; share pages are this repo's dashboard with the meta tag; delete with the token. Public index at `/` (one row per site and model set, ranked by the score of its newest approved check) and `/sites/<host>`, plain HTML; `--public` shares wait for the maintainer's review. Contract in [ADR 0060](decisions/0060-share-api.md) | 5 (not deployed) |
 | Share bundle | core + cli | `buildShareBundle`: the report and every run it links to, model calls slimmed to what the Run page shows, redacted with every known key (`knownSecrets`), then checked with `leaks()`. `shakedown share --dry-run` writes it to `.shakedown/shares/` ([ADR 0058](decisions/0058-share-bundle.md)) | 5 |
 | Share client | core + cli | `uploadShare` / `deleteShare` against the API in ADR 0060: https only (http to this machine), 201 and the contract's shape required, link on the service's origin. `shakedown share` asks, uploads the preview file's bytes and saves the delete token (0600); `shakedown unshare` deletes ([ADR 0061](decisions/0061-share-upload.md)) | 5 (no default service yet) |
+| Programmatic API | core | `createShakedown().check()`: what `shakedown check` does, with its own small event union mapped from the internal events, a flat report, and an `AbortSignal` that reaches model calls, docs requests and agent runs (`ABORTED`). Only it, its types and `ShakedownError` are covered by semver ([ADR 0063](decisions/0063-programmatic-api.md), [api.md](api.md)) | 6 |
 
 ## Data model
 

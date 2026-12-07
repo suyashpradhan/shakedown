@@ -1,4 +1,4 @@
-import type { ExitReason, TrajectoryStep } from "@shakedown-dev/schemas";
+import type { ExitReason, TrajectoryStep } from "@shakedownhq/schemas";
 import { z } from "zod";
 import { DEFAULT_PREVIEW_BYTES, textPreview } from "./preview.js";
 import type { ExecOptions, ExecResult } from "./run-environment.js";
@@ -343,6 +343,8 @@ export interface OpenCodeRunSpec {
   maxUsd?: number;
   /** Called as the agent works: after each tool call and each model call (ADR 0049). */
   onProgress?: (progress: AgentProgress) => void;
+  /** The caller's: stops the agent as a limit would. Whoever passed it decides what the run then is. */
+  signal?: AbortSignal;
 }
 
 /** How far a run has got, while it runs. */
@@ -525,7 +527,7 @@ export async function runOpenCode(
     env,
     input,
     onStdout: limits.onStdout,
-    signal: abort.signal,
+    signal: spec.signal === undefined ? abort.signal : AbortSignal.any([abort.signal, spec.signal]),
   });
   const endedAt = new Date().toISOString();
   const stop = limits.stop;

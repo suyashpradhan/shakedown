@@ -25,7 +25,7 @@ Option 1.
 - The CLI prints `error [CODE]: message` and `hint: …` to stderr. An error in the `internal` category is printed like any other bug, with the stack and the issues link, and exits 70.
 - Anything thrown that is not a `ShakedownError` is a bug: `bin.ts` reports it and exits 70, as before.
 
-**Where it lives:** in `@shakedown-dev/schemas`, not `core`. Dependencies point `schemas ◄ runner ◄ core` (ADR 0005), so `runner` can't import from `core`, yet `runner` must raise `DOCKER_UNAVAILABLE`. `schemas` is the one package everything depends on, and the error class uses no Node APIs, so it stays browser-safe. `core` re-exports it like everything else in `schemas`.
+**Where it lives:** in `@shakedownhq/schemas`, not `core`. Dependencies point `schemas ◄ runner ◄ core` (ADR 0005), so `runner` can't import from `core`, yet `runner` must raise `DOCKER_UNAVAILABLE`. `schemas` is the one package everything depends on, and the error class uses no Node APIs, so it stays browser-safe. `core` re-exports it like everything else in `schemas`.
 
 ## Consequences
 

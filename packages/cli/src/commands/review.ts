@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { DEFAULT_AGENT_MODEL, REVIEW_FILE } from "@shakedown-dev/core";
+import { DEFAULT_AGENT_MODEL, REVIEW_FILE } from "@shakedownhq/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";

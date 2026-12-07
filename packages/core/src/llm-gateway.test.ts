@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ShakedownError } from "@shakedown-dev/schemas";
+import { ShakedownError } from "@shakedownhq/schemas";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { LlmGateway, type LlmGatewayOptions, type StructuredRequest } from "./llm-gateway.js";
@@ -329,5 +329,25 @@ describe("LlmGateway", () => {
       );
       expect(error.code).toBe("LLM_FAILED");
     });
+  });
+});
+
+describe("LlmGateway with an AbortSignal", () => {
+  it("refuses a call once aborted, without sending it", async () => {
+    const error = await failure(gateway({ signal: AbortSignal.abort() }).generateObject(request()));
+    expect(error.code).toBe("ABORTED");
+    expect(received).toHaveLength(0);
+  });
+
+  it("cancels a call in flight", async () => {
+    const controller = new AbortController();
+    replies.push(() => {
+      controller.abort();
+      return goodAnswer();
+    });
+    const llm = gateway({ signal: controller.signal });
+    const error = await failure(llm.generateObject(request()));
+    expect(error.code).toBe("ABORTED");
+    expect(llm.spentUsd).toBe(0);
   });
 });

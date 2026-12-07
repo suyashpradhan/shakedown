@@ -1,4 +1,4 @@
-import { ReportBundleSchema, ReportListingSchema } from "@shakedown-dev/schemas";
+import { ReportBundleSchema, ReportListingSchema } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 import { analysis, bundle, CHECK_ID, check, listing } from "../testing/fixtures.js";
 import {

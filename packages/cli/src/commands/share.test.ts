@@ -15,7 +15,7 @@ import {
   type LoadedConfig,
   SCHEMA_VERSION,
   ShakedownConfigSchema,
-} from "@shakedown-dev/core";
+} from "@shakedownhq/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type CliDeps, defaultDeps } from "../context.js";
 import { ExitCode } from "../exit-codes.js";

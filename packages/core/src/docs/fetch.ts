@@ -1,3 +1,4 @@
+import { abortedError } from "../abort.js";
 import { absolute } from "./discover.js";
 
 // One GET, with the limits a crawler of someone else's site needs: a timeout,
@@ -8,6 +9,8 @@ export interface FetchLimits {
   timeoutMs: number;
   maxBytes: number;
   userAgent: string;
+  /** The caller's: stops every request, and the read throws ABORTED. */
+  signal?: AbortSignal;
 }
 
 export type Fetched =
@@ -27,13 +30,17 @@ export async function fetchText(
   accept: string,
   limits: FetchLimits,
 ): Promise<Fetched> {
+  if (limits.signal?.aborted) throw abortedError();
   let current = url;
   try {
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const response = await limits.fetch(current, {
         redirect: "manual",
         headers: { accept, "user-agent": limits.userAgent },
-        signal: AbortSignal.timeout(limits.timeoutMs),
+        signal:
+          limits.signal === undefined
+            ? AbortSignal.timeout(limits.timeoutMs)
+            : AbortSignal.any([AbortSignal.timeout(limits.timeoutMs), limits.signal]),
       });
 
       if (response.status >= 300 && response.status < 400) {
@@ -66,6 +73,7 @@ export async function fetchText(
     }
     return { ok: false, url, reason: `more than ${MAX_REDIRECTS} redirects` };
   } catch (error) {
+    if (limits.signal?.aborted) throw abortedError();
     return { ok: false, url, reason: describe(error, limits.timeoutMs) };
   }
 }

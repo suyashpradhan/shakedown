@@ -1,0 +1,71 @@
+name: Bug report
+description: Shakedown crashed, gave a wrong result, or did something the docs say it shouldn't.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. A security problem, such as a key reaching the sandbox, a log or a share, should not be reported here: see [SECURITY.md](https://github.com/suyashpradhan/shakedown/blob/main/SECURITY.md).
+
+        Shakedown never prints key values, but paths, URLs and run output can hold private details. Read what you paste.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: command
+    attributes:
+      label: The command you ran
+      description: The full command, and its output if it's short. For a long run, the error at the end is enough.
+      render: shell
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Shakedown version
+      description: The output of `shakedown --version` (or `npx @shakedownhq/cli --version`).
+      placeholder: 0.1.0
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `shakedown doctor --json`
+      description: Node, Docker, the config and whether each key is set. It never includes a key's value.
+      render: json
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS
+        - Linux
+        - Windows (WSL 2)
+        - Windows (not WSL)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: docs-url
+    attributes:
+      label: Docs site (if the problem is with one)
+      description: The URL you passed to `check` or `generate`, if it's public.
+      placeholder: https://docs.example.com
+
+  - type: textarea
+    id: run
+    attributes:
+      label: Anything else
+      description: For a wrong verdict or classification, the check's id and the run's id help (`shakedown view` shows both). For a problem in the dashboard, a screenshot.

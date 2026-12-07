@@ -1,4 +1,4 @@
-import type { ArmTally, ExperimentRecord, FixKind, ReportBundle } from "@shakedown-dev/schemas";
+import type { ArmTally, ExperimentRecord, FixKind, ReportBundle } from "@shakedownhq/schemas";
 import { Link } from "@tanstack/react-router";
 import { Command, LocalOnly, Panel, Problems, RateBar } from "../components/ui.js";
 import { liftText } from "../model/findings.js";

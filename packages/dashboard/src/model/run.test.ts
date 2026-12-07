@@ -1,4 +1,4 @@
-import { RunDetailSchema } from "@shakedown-dev/schemas";
+import { RunDetailSchema } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 import { bundle, judgedRun, runDetail } from "../testing/fixtures.js";
 import { webHref } from "./format.js";

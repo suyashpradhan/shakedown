@@ -18,7 +18,7 @@ import {
   servedRoute,
   sweepStaleResources,
   type WorkspaceFile,
-} from "@shakedown-dev/runner";
+} from "@shakedownhq/runner";
 import {
   type AgentName,
   type ExitReason,
@@ -27,7 +27,8 @@ import {
   SCHEMA_VERSION,
   ShakedownError,
   type Verdict,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
+import { throwIfAborted } from "./abort.js";
 import { decideVerdict, parseHttpRecords, runChecks } from "./checks.js";
 import type { LoadedConfig } from "./config.js";
 import { aboutDuration, HostPauseWatch } from "./host-pause.js";
@@ -116,6 +117,7 @@ export type AgentRunner = (
     taskId: string;
     maxSteps?: number;
     maxUsd?: number;
+    signal?: AbortSignal;
     onProgress?: (progress: AgentProgress) => void;
   },
 ) => Promise<
@@ -167,6 +169,11 @@ export interface RunAllOptions {
   docker?: DockerCliOptions;
   /** An experiment's sides: each planned run runs once per arm (ADR 0042). */
   arms?: readonly RunArm[];
+  /**
+   * Stops everything: no run starts, runs going stop their agent and remove
+   * their containers, and runAll throws ABORTED. Runs already finished stay saved.
+   */
+  signal?: AbortSignal;
   /** Notices the computer sleeping (ADR 0043). Default: one started for this call. Tests pass their own. */
   hostPause?: HostPauseWatch;
 }
@@ -200,6 +207,7 @@ export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
     throw new ShakedownError("INVALID_ARGUMENT", `concurrency must be 1 to ${MAX_CONCURRENCY}`);
   }
 
+  throwIfAborted(options.signal);
   // Before anything starts: leftovers of crashed runs go, and both images
   // exist, so parallel runs don't race to build them.
   await sweepStaleResources(options.docker ? { docker: options.docker } : {});
@@ -240,7 +248,12 @@ async function runPlan(
   let fatal: { error: unknown } | undefined;
 
   const worker = async (): Promise<void> => {
-    while (stopReason === undefined && fatal === undefined && next < plan.length) {
+    while (
+      stopReason === undefined &&
+      fatal === undefined &&
+      options.signal?.aborted !== true &&
+      next < plan.length
+    ) {
       const position = ++next;
       const run = plan[position - 1];
       if (run === undefined) return;
@@ -274,6 +287,7 @@ async function runPlan(
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, plan.length) }, worker));
   if (fatal !== undefined) throw fatal.error;
+  throwIfAborted(options.signal);
 
   runs.sort((a, b) => plan.indexOf(a.run) - plan.indexOf(b.run));
   return {
@@ -364,7 +378,11 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
       maxSteps: task.manifest.maxSteps,
       maxUsd: ctx.loaded.config.budget.maxUsdPerRun,
       onProgress: (progress) => ctx.onEvent({ type: "progress", runId, ...progress }),
+      ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
     });
+    // Stopped by the caller: the run is cut, not finished. It's left without
+    // endedAt, like any run that didn't finish, and its containers go below.
+    throwIfAborted(ctx.signal);
     exitReason = result.exitReason;
     costUsd = result.usage.costUsd;
     writer.writeMeta({ ...meta, agent: { ...result.agent } });
@@ -407,6 +425,7 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
       error instanceof ShakedownError &&
       (error.code === "DOCKER_UNAVAILABLE" ||
         error.code === "IMAGE_BUILD_FAILED" ||
+        error.code === "ABORTED" ||
         error.code === "INTERNAL")
     ) {
       throw error;

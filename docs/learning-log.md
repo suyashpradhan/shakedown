@@ -30,7 +30,7 @@ Shakedown is four packages (`core`, `runner`, `cli`, `dashboard`) that share one
 
 ### How it works
 
-**pnpm workspaces.** pnpm reads `pnpm-workspace.yaml` and treats each matching folder as a package. When one package depends on another with `"@shakedown-dev/core": "workspace:*"`, pnpm symlinks the local folder instead of downloading from npm. At publish time, `workspace:*` is rewritten to the real version number.
+**pnpm workspaces.** pnpm reads `pnpm-workspace.yaml` and treats each matching folder as a package. When one package depends on another with `"@shakedownhq/core": "workspace:*"`, pnpm symlinks the local folder instead of downloading from npm. At publish time, `workspace:*` is rewritten to the real version number.
 
 **Why pnpm instead of npm workspaces.** npm hoists all dependencies into the root `node_modules`. So `packages/cli` could `import "zod"` even if only `core` declares zod. That works locally and then breaks for users after publish. pnpm puts each package's dependencies in its own folder, `node_modules/.pnpm/<name>@<version>/`, and symlinks only *declared* dependencies into that package. Undeclared imports fail immediately on your machine.
 
@@ -192,13 +192,13 @@ Arrows point at what a package depends on. Nothing points back up. That gives a 
 
 **Three separate mechanisms enforce it, and I tested each:**
 
-1. **pnpm's strict `node_modules`.** A package can only import what its own `package.json` declares. Adding `import … from "@shakedown-dev/core"` to `runner` fails with `TS2307: Cannot find module`, because pnpm never linked `core` into `runner/node_modules`.
+1. **pnpm's strict `node_modules`.** A package can only import what its own `package.json` declares. Adding `import … from "@shakedownhq/core"` to `runner` fails with `TS2307: Cannot find module`, because pnpm never linked `core` into `runner/node_modules`.
 2. **TypeScript project references.** Each package's `tsconfig.json` lists the packages it builds on. If someone adds a reference that closes a loop, `tsc -b` refuses with `TS6202: Project references may not form a circular graph`.
 3. **`types: []` in `schemas`.** The base config gives every package Node's type definitions. `schemas` turns them off. Writing `import { readFileSync } from "node:fs"` there fails to compile, so the package stays usable in a browser.
 
 **How `tsc -b` works.** "Build mode" treats each tsconfig as a project. It reads the `references`, sorts the projects so dependencies come first, and compiles each one into its `dist/`. It also writes a `tsconfig.tsbuildinfo`: a record of the inputs and output signatures from last time. On the next build, any project whose inputs haven't changed is skipped. That's why a no-change rebuild took 0.09s.
 
-**How packages find each other.** `"@shakedown-dev/schemas": "workspace:*"` makes pnpm symlink `packages/core/node_modules/@shakedown-dev/schemas → ../../../schemas`. Node and TypeScript then read that package's `exports` field, which points at `dist/index.js` and `dist/index.d.ts`. So a package needs building before others can use it, and that's exactly what `tsc -b`'s ordering guarantees. On publish, pnpm rewrites `workspace:*` to the real version number.
+**How packages find each other.** `"@shakedownhq/schemas": "workspace:*"` makes pnpm symlink `packages/core/node_modules/@shakedownhq/schemas → ../../../schemas`. Node and TypeScript then read that package's `exports` field, which points at `dist/index.js` and `dist/index.d.ts`. So a package needs building before others can use it, and that's exactly what `tsc -b`'s ordering guarantees. On publish, pnpm rewrites `workspace:*` to the real version number.
 
 **Reading our own version at runtime.** `core/src/version.ts` reads `../package.json` relative to `import.meta.url` (the URL of the running file). The compiled file sits at `core/dist/version.js`, so `../package.json` is `core/package.json`, both in this repo and inside a user's `node_modules`. The parsed JSON is typed `unknown` and narrowed with checks before use, because `JSON.parse` returns `any`. Biome's `noExplicitAny` doesn't catch that implicit `any`, so we have to handle it ourselves.
 
@@ -232,7 +232,7 @@ It lists only `dist/*`, `src/*` and `package.json`. No tsconfig, no tsbuildinfo.
 
 To see the guards fire, try each of these, then undo it:
 - add `import "node:fs";` to `packages/schemas/src/index.ts`
-- add `export * from "@shakedown-dev/core";` to `packages/runner/src/index.ts`
+- add `export * from "@shakedownhq/core";` to `packages/runner/src/index.ts`
 
 `pnpm build` fails for both.
 
@@ -280,7 +280,7 @@ To see the guards fire, try each of these, then undo it:
 
 **Vitest runs TypeScript without compiling it first.** It's built on Vite, which strips the types from each `.ts` file as it loads it. Stripping isn't checking: a test with a type error would still run. That's why our `tsc -b` build includes test files. `pnpm test` is `tsc -b && vitest run`, so a type error anywhere stops the run before any test executes.
 
-**Why build first.** `cli`'s test imports `@shakedown-dev/core`, which resolves to `packages/core/dist/index.js` (the `exports` field, ADR 0006). If `dist/` were stale, we'd be testing yesterday's code. `tsc -b` is incremental, so building first costs about 0.1s when nothing changed. The other option was a custom `exports` condition pointing tests at `src/`. It's faster in watch mode but has more edge cases. We chose the boring option.
+**Why build first.** `cli`'s test imports `@shakedownhq/core`, which resolves to `packages/core/dist/index.js` (the `exports` field, ADR 0006). If `dist/` were stale, we'd be testing yesterday's code. `tsc -b` is incremental, so building first costs about 0.1s when nothing changed. The other option was a custom `exports` condition pointing tests at `src/`. It's faster in watch mode but has more edge cases. We chose the boring option.
 
 **Projects.** The root config defines four projects, one per package, each with an explicit `include` glob. The glob is required, not just tidy. I read Vitest 5's built-in defaults in `node_modules/vitest`: the default `exclude` is only `**/node_modules/**` and `**/.git/**`. Because our tests compile into `dist/`, a default config would also run `dist/*.test.js`, and every test would run twice. Projects also label each result with its package (`|runner|` in failure output), and `pnpm test --project core` runs one package.
 
@@ -338,7 +338,7 @@ To see a type error stop the run, add `const n: number = "x";` to any test file 
 | `program.test.ts`, `bin.test.ts` | 9 CLI tests: 7 in-process, 2 that spawn the real binary |
 | root `pnpm shakedown` | `tsc -b && node packages/cli/dist/bin.js`, so it always runs fresh code |
 
-New dependency: `commander@15.1.0` in `@shakedown-dev/cli` only.
+New dependency: `commander@15.1.0` in `@shakedownhq/cli` only.
 
 Behavior:
 
@@ -362,11 +362,11 @@ It's the front door, and the spec asks for honest output, great errors and docum
 
 **Dependency injection for output.** `createProgram(io)` takes `{ stdout, stderr }` functions and passes them to commander's `configureOutput`. In production they write to the real streams; in tests they append to strings. That's why 7 of the 9 tests run as plain function calls, with no process spawning.
 
-**Why still spawn a real process in two tests.** In-process tests can't prove that the shebang works, that `@shakedown-dev/core` resolves through the workspace symlink from compiled JavaScript, or that the OS really sees exit status 2. `spawnSync(process.execPath, [bin, …])` checks exactly that.
+**Why still spawn a real process in two tests.** In-process tests can't prove that the shebang works, that `@shakedownhq/core` resolves through the workspace symlink from compiled JavaScript, or that the OS really sees exit status 2. `spawnSync(process.execPath, [bin, …])` checks exactly that.
 
 **The unknown-command fix.** With no subcommands defined, commander reports `shakedown frobnicate` as "too many arguments. Expected 0 arguments but got 1". That's accurate, but it doesn't tell the user what went wrong. The root action now sees leftover words and calls `program.error("error: unknown command 'frobnicate'")` with exit code 2. Once real subcommands exist, commander matches them before the root action runs, so this only fires for words that aren't commands.
 
-**Why the exit codes live in the CLI package, not `core`.** Exit codes only make sense for a process. A library caller of `@shakedown-dev/core` gets a typed error or a report object, not a number. When core's typed errors arrive in Phase 1, they'll carry a category, and `run()` will map categories to codes in one place.
+**Why the exit codes live in the CLI package, not `core`.** Exit codes only make sense for a process. A library caller of `@shakedownhq/core` gets a typed error or a report object, not a number. When core's typed errors arrive in Phase 1, they'll carry a category, and `run()` will map categories to codes in one place.
 
 ### How to test it manually
 
@@ -432,7 +432,7 @@ From 20 December we release often, and from v0.1.0 users rely on semver: a minor
 1. In a PR that changes behavior, run `pnpm changeset`. It asks which packages changed and how (patch/minor/major), and for a one-line summary. It writes something like `.changeset/dull-rules-build.md`:
    ```md
    ---
-   "@shakedown-dev/core": minor
+   "@shakedownhq/core": minor
    ---
 
    Add the shakedown CLI entry point
@@ -442,11 +442,11 @@ From 20 December we release often, and from v0.1.0 users rely on semver: a minor
 
 **Fixed group.** We said all four packages move together. A `minor` change to `core` alone therefore bumps `schemas`, `runner`, `core` and `cli` to the same new version. I verified this in a scratch copy of the repo: everything went from `0.0.0` to `0.1.0`, and the dashboard stayed at `0.0.0`.
 
-**`workspace:*` at publish time.** Inside the repo, packages depend on each other with `workspace:*` ("whatever is in this repo"). That isn't a real version, so npm can't install it. When pnpm packs a package for publishing, it rewrites `workspace:*` to the exact current version. I checked the packed `core` tarball: its dependencies became `"@shakedown-dev/schemas": "0.1.0"` and `"@shakedown-dev/runner": "0.1.0"`.
+**`workspace:*` at publish time.** Inside the repo, packages depend on each other with `workspace:*` ("whatever is in this repo"). That isn't a real version, so npm can't install it. When pnpm packs a package for publishing, it rewrites `workspace:*` to the exact current version. I checked the packed `core` tarball: its dependencies became `"@shakedownhq/schemas": "0.1.0"` and `"@shakedownhq/runner": "0.1.0"`.
 
 **Why I wrote the config by hand.** `changeset init` asks questions interactively and has no non-interactive mode, so it can't run in this environment. I wrote `config.json` from the JSON schema and defaults inside the installed `@changesets/config` package. Reading them showed two things that changed the config:
 
-- `fixed` accepts glob patterns. We still list names explicitly, so the private dashboard isn't caught by `@shakedown-dev/*`.
+- `fixed` accepts glob patterns. We still list names explicitly, so the private dashboard isn't caught by `@shakedownhq/*`.
 - The `format: "auto"` default only knows Prettier, oxfmt and Deno, not Biome. So we set `format: false` rather than leave the behavior to detection.
 
 ### How to test it manually
@@ -454,7 +454,7 @@ From 20 December we release often, and from v0.1.0 users rely on semver: a minor
 `pnpm changeset status` won't work until `main` has its first commit. It fails with *Failed to find where HEAD diverged from "main"* because it compares your branch to `main`. After Phase 0 merges, try it in a scratch branch:
 
 ```bash
-pnpm changeset --minor @shakedown-dev/core -m "Try a release"
+pnpm changeset --minor @shakedownhq/core -m "Try a release"
 ```
 
 ```bash
@@ -665,7 +665,7 @@ Tests: 20 passing (5 files).
 
 **Date:** 2026-12-03 · **Branch:** `feat/phase-1-run-engine`
 **ADRs:** [0013](decisions/0013-data-schemas-with-zod.md), [0014](decisions/0014-typed-errors.md)
-**New dependency:** `zod@4.6.7` in `@shakedown-dev/schemas` (approved before install)
+**New dependency:** `zod@4.6.7` in `@shakedownhq/schemas` (approved before install)
 
 ### What we built
 
@@ -5617,3 +5617,479 @@ Also checked, nothing to fix: every link a shared page builds from uploaded data
 - **Over-redacting has a cost.** A base URL is in every request the agent made. Replacing it turned URLs into `https://[secret BASE_URL]/…`, which isn't a URL: the bundle failed its own schema and sharing broke.
 - **So addresses are exempt, narrowly.** Only a lower-case hostname, or an http(s) URL with nothing that can hide a token: no credentials, query or fragment, and no long path segment. Webhook URLs keep their secret in the path, so they stay redacted.
 - **Failures explain themselves.** If a replacement still breaks a field, the error names the field and the key, so the user can act. Leaking was never the risk here: `leaks()` still runs on what's kept.
+
+## Step 6.1: the `@shakedownhq` npm scope
+
+**Date:** 2026-12-06 · **Branch:** `feat/phase-6` · **ADR:** [0062](decisions/0062-npm-scope.md)
+
+### What we built
+
+- **A rename to `@shakedownhq`.** Every package and every reference moved there, in 200 files.
+- **A test that keeps the old name out.** It checks package names, the Changesets group, dependencies, and every code and docs file.
+- **A `pnpm clean` that really cleans.** It now deletes whole `dist/` folders.
+
+### Why
+
+Before publishing, I checked npm. Another account owns the scope we had used and has published its `cli` package. So our docs would have told people to run a stranger's package. The lesson: **check that a name is free on the registry at the start, not at release.**
+
+### How it works
+
+- **The rename itself was mechanical:** `sed` over tracked files, then `pnpm install` to relink the workspace.
+- **The test builds the old scope from two strings,** so the test file doesn't match itself.
+- **The clean build turned up a second problem.** Old dist files still contained the old scope. `tsc -b --clean` deletes only what current sources produce. So `check-session/check.js`, whose source was deleted on 4 December, had sat in `dist/` ever since. It would have been published, because the packages publish `dist`.
+
+### Manual test
+
+```bash
+pnpm clean && pnpm build
+grep -rl "shakedown-dev" packages/*/dist   # prints nothing
+```
+
+### Guards
+
+7/7 caught by `package-names.test.ts`:
+- a package renamed back;
+- the CLI left out of the Changesets group;
+- the private dashboard added to it;
+- a dependency on the old scope;
+- the old scope in the README, an example, or source.
+
+The clean fix was checked by hand: before it, a stale `check.js` survived `pnpm clean`; after it, it doesn't.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| `@shakedownhq` turns out to be taken when the org is created | Can't create the org | Pick another scope; the test and one `sed` move everything |
+| A new file names the old scope | `package-names.test.ts` fails | Rename it |
+
+### Interview question
+
+**Q: Your package names were already in 200 files when you found the scope was taken. How did you make the rename safe?**
+
+**Model answer:**
+- **Mechanical, then proven.**
+  - The rename was one `sed` over tracked files.
+  - The proof is a clean build and the full suite.
+  - A config test also loads `import { defineConfig } from "@shakedownhq/core"` the way users will write it.
+- **A test keeps it renamed.** It fails if any code, docs or settings file names the old scope. That matters more than usual here, because the old name is someone else's package: a leftover would install their code.
+- **The clean build found a second bug.** Stale build output would have shipped. So "clean" now deletes whole `dist/` folders, not only the files the current sources produce.
+
+## Step 6.2: the programmatic API
+
+**Date:** 2026-12-07 · **Branch:** `feat/phase-6` · **ADR:** [0063](decisions/0063-programmatic-api.md) · **Docs:** [api.md](api.md)
+
+### What we built
+
+- **`createShakedown().check()`.** It does what `shakedown check <url>` does, from code:
+  - a typed event union of 9 flat events;
+  - a flat report: score, pass rate, cost, findings, fixes, experiments;
+  - an `AbortSignal`.
+- **An abort that reaches everything slow:**
+  - model calls;
+  - docs requests;
+  - agent runs and reference solutions in the sandbox;
+  - the orchestrator's start of each run;
+  - the gaps between a check's steps.
+
+  All of them throw one new error code, `ABORTED`.
+- **[docs/api.md](api.md),** whose example a test type-checks against the built package.
+
+### Why
+
+The spec promised a documented library with semver. Core already had the pipeline (`runCheckSession`), but its events and options are internal: promising them would make every refactor a major version. And nothing could stop a check except killing the process, which a library can't do to its caller.
+
+### How it works
+
+- **Mapping, not exposing.** `api.ts` translates internal events into the public union:
+  - proving runs become `task-proved`;
+  - agent runs become `run-started` and `run-finished`, marked `check` or `experiment`;
+  - "no more runs start" becomes a `warning`.
+
+  The internal events can change freely; only the mapping must keep up.
+- **One error code that nothing swallows.** Several steps deliberately skip one item's failure, so a failed model call skips one run rather than the whole check. I read every `catch` in core: the ones that keep going catch only `LLM_FAILED` and `BUDGET_EXCEEDED`. A new code, `ABORTED`, passes through all of them without changing any.
+- **Combining signals.** A docs request already had a timeout signal, and an OpenCode run already had its own controller for the step and spend limits (ADR 0046). The caller's signal joins each with `AbortSignal.any`, so the existing stop paths do the work.
+- **A cut run is treated like a run Docker lost.** It's rethrown, saved without `endedAt`, and its containers are removed in `finally`.
+
+### Manual test
+
+Write the example from [api.md](api.md) to a file, then run it from a project with a key and Docker. Press Ctrl+C during "running-agents". It prints "Stopped.", and `docker ps` shows no Shakedown containers.
+
+### Guards
+
+All 24 breaks are caught:
+
+| Area | Breaks |
+|---|---|
+| Gateway | no check before a call; signal not passed to the call; a cancelled call reported as `LLM_FAILED` |
+| Docs fetch | no check before requesting; an abort treated as a failed page; the caller's signal not combined |
+| Docs reader | signal not given to its fetches |
+| OpenCode | the caller's signal ignored |
+| Orchestrator | starts despite an abort |
+| Reference agent | signal dropped |
+| Session | signal not given to generation; runs after an abort while writing tasks; analyses after an abort during runs; starts despite an abort |
+| API | Docker checked despite an abort; signal not passed down; key read from `process.env`; duplicate models allowed; zero budget allowed; models mapped wrongly; proving runs reported as agent runs; experiment runs labelled `check`; no score in the report |
+| Docs | the example uses a field that doesn't exist |
+
+**Two guards missed on the first try:**
+- **The events test never fed in a proving run,** so leaking one couldn't show.
+- **My break of the docs example was itself wrong.** `report.score` exists, and an object is allowed in a template string, so it still compiled.
+
+**The existing hints test caught a gap:** the API's "invalid option" error had no hint. It now points to api.md.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A new step catches all non-internal errors | An abort is swallowed; the check goes on | Rethrow `ABORTED`; the session's checks between steps still stop it at the next step |
+| An internal event changes shape | `api.ts` doesn't compile, or the events test fails | Update the mapping; the public union stays |
+| The docs example drifts from the API | `api-docs.test.ts` fails | Fix the example |
+
+### Interview question
+
+**Q: How do you make an `AbortSignal` actually stop a pipeline that runs Docker containers and model calls, when parts of the pipeline deliberately swallow errors?**
+
+**Model answer:**
+- **Reuse the stop paths that already exist.** Each slow wait already had its own way to stop:
+  - HTTP had timeouts;
+  - the agent run had a controller for its step and spend limits;
+  - the AI SDK accepts an `abortSignal`.
+
+  I combined the caller's signal with each using `AbortSignal.any`, instead of building a second stop mechanism.
+- **One distinct error, and an audit.** Everything throws `ABORTED`. The steps that keep going after one failure each catch specific codes, and I checked every `catch` so none swallows it. Checks between steps are the backstop.
+- **Cleanup stays in `finally`.** A cut run rethrows through the same path as "Docker disappeared", so containers are removed and the run is saved as unfinished. Tests break each link on purpose, and the containers-gone case runs against real Docker in CI.
+
+## Step 6.3: the packages as npm users get them
+
+**Date:** 2026-12-07 · **Branch:** `feat/phase-6` · **ADR:** [0064](decisions/0064-packaging-and-pack-test.md)
+
+### What we built
+
+- **Fixes for five problems that only show after packing:**
+  - test helpers in core, and test fixtures in runner, would have been published;
+  - no README or LICENSE in any package;
+  - no homepage, bugs link, keywords or repository folder in the manifests;
+  - a Node warning when a user's TypeScript config uses `import` in a project whose `package.json` has no `"type"`.
+- **`scripts/pack-test.mjs`** (`pnpm test:pack`, and a CI step). It packs the four published packages, checks what's inside, installs them with npm into an empty project, and uses them: the command, `doctor` with a TypeScript config, the library, and the dashboard.
+
+### Why
+
+All 1,100 tests run inside the workspace, where pnpm links the packages to their source folders. A user gets something else: four tarballs holding only what each `files` list lets through. A package can pass every test and still be broken on npm. Before 6.4 publishes anything, something has to test what is actually published.
+
+### How it works
+
+- **Pack like a publish.** `pnpm pack` does what `pnpm publish` does to the manifest: `workspace:*` becomes the real version. The script reads each tarball's `package.json` back to check that.
+- **Install like a user.** The project is made the way `npm init` leaves one: a `package.json` with no `"type"`. That's how the Node warning showed up. Our own repo has `"type": "module"`, so we never saw it.
+- **Use it, don't just list it.** A file list can look right and still break at run time: a path that only resolves from the repo, or a missing dashboard asset. So the script runs the installed `shakedown` and imports the installed library.
+- **The warning fix is narrow.** `importQuietly` replaces `process.emitWarning` only while one `import()` runs. It drops a warning only if its code is `MODULE_TYPELESS_PACKAGE_JSON` and it names the file being loaded. Then it puts the original back in `finally`.
+- **Free and offline from your accounts.** No Docker, no key: `doctor` reports both missing, and the library call gets a signal that's already aborted, so it stops before anything costs money. It does need the npm registry for third-party dependencies.
+
+### Manual test
+
+```bash
+pnpm test:pack
+```
+
+It prints a ✓ line per check, 31 in all, and ends with "The packed packages install and work." To keep the temp folder and look around it, run `pnpm test:pack --keep`.
+
+To see the warning a user would have seen, make an empty folder with `npm init -y`, install the tarballs, add a `shakedown.config.ts` that imports from `@shakedownhq/core`, and run `npx shakedown doctor` on the commit before this one.
+
+### Guards
+
+All 7 breaks are caught:
+
+| Break | Caught by |
+|---|---|
+| Core's `files` no longer leaves out test helpers | "ships no tests, fixtures or local files" |
+| Runner's `files` no longer includes `images` | "ships what it needs: missing package/images/…" |
+| Runner ships the Python proxy test | "ships no tests…" |
+| Runner ships `src/fixtures` | "ships no tests…" |
+| Config loading uses plain `import()` again | "loading it prints no Node warning" |
+| The CLI ships only `dist/*.js` | "missing package/dist/dashboard/index.html", and the command fails |
+| A package's LICENSE differs from the root one | "ships the repo's LICENSE, unchanged" |
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A new file a package needs isn't in `files` | Repo tests pass; the pack test or users fail | Add it to `files`, and to the script's `NEEDS` |
+| The root LICENSE changes | The pack test fails on every package | Copy it into each package |
+| The npm registry is down | The install step fails in CI | Re-run; nothing in our code changed |
+| Node renames the warning code | The warning comes back; the pack test fails | Match the new code in `importQuietly` |
+
+### Interview question
+
+**Q: Your monorepo's tests all pass. How do you know the packages you publish actually work?**
+
+**Model answer:**
+- **The workspace hides the problems.** Inside a monorepo, packages link to their source folders. Every file is visible, and `workspace:` versions resolve. So a missing file, a shipped test file, or a path that only works from the repo can't fail there.
+- **Test the artifact, not the source.** I pack each package the way publish does, then install the tarballs with npm into an empty project shaped like a new user's. Then I run the installed binary and import the installed library. That checks the `files` lists, the rewritten versions, the bin entry and the runtime paths together.
+- **Check contents both ways.** The script lists files each package must ship (the runner's Docker image files) and patterns none may ship (tests, fixtures, `.env`). It runs in CI, so a broken package fails a pull request instead of a release.
+- **It found real problems.** Test helpers and fixtures would have been published. There was no README or LICENSE. A user-facing Node warning only showed up in a project without `"type": "module"`, which ours has.
+
+## Step 6.4: the release workflow
+
+**Date:** 2026-12-07 · **Branch:** `feat/phase-6` · **ADR:** [0065](decisions/0065-release-workflow.md) · **Docs:** [releasing.md](releasing.md)
+
+### What we built
+
+- **`.github/workflows/release.yml`,** three jobs on every push to main:
+  - `version` keeps a "chore: version packages" pull request up to date;
+  - `pack` builds, packs and tests the release;
+  - `publish` waits for your approval, then publishes those files with npm trusted publishing.
+- **`scripts/release-check.mjs`** decides whether there's a release, and checks the packed files in both jobs.
+- **`pack-test.mjs --from <dir>`** tests files that are already packed.
+- **`pnpm release:first`** prepares the first version, which you publish by hand.
+- **`release-workflow.test.ts`** keeps the workflow's security rules and tests the check script.
+
+### Why
+
+Publishing is the one step where a mistake reaches every user and can't be undone: npm never lets a version be replaced. And CI jobs that hold publish rights are what recent npm supply-chain attacks went after. So the goals were no stored token, provenance, a human in the loop, and as little code as possible running where a publish token can be had.
+
+### How it works
+
+- **Pack once, publish those bytes.** `changeset pack` writes the tarballs and a `publish-plan.json` with each one's sha256. The pack job tests those exact files. The publish job downloads them, checks the sha256 again (Changesets doesn't), and publishes them with `changeset publish --from-pack-dir`.
+- **Least privilege per job.** Nothing is granted by default.
+  - Only `version` may write pull requests.
+  - Only `publish` may request an identity token (`id-token: write`), and only after approval in the `npm` environment.
+  - The publish job installs with `--ignore-scripts` and runs no build. No release job uses a cache.
+- **How npm trusts the job.** GitHub gives the job a signed token saying which repo, workflow and environment it is. pnpm swaps it with npm for a publish token that lasts minutes. npm accepts the swap only if a package's trusted publisher names exactly that repo, `release.yml` and `npm`. Provenance comes with it: a signed statement, shown on npm, that the package was built from this commit by this workflow.
+- **The first version is the exception.** npm can only trust a workflow for a package that already exists. `pnpm release:first` runs every check the workflow does and prints the four `npm publish` commands for you to run with 2FA. `release-check` refuses 0.0.0, so CI can't take the first release by mistake.
+
+### Manual test
+
+What I ran, in a throwaway git worktree:
+
+```bash
+printf -- '---\n"@shakedownhq/cli": minor\n---\n\nFirst release.\n' > .changeset/first-release.md
+```
+
+```bash
+pnpm version-packages && pnpm build && pnpm exec changeset pack --out-dir release
+```
+
+```bash
+node scripts/release-check.mjs release && node scripts/pack-test.mjs --from release
+```
+
+All four packages went to 0.1.0, and the check said "Ready to publish". Then `changeset publish --from-pack-dir release` ran against a small fake registry on `127.0.0.1`. It received exactly the four tested tarballs (the same sha256 as the plan), and git tags were made. Delete those tags afterwards (`git tag -d '@shakedownhq/cli@0.1.0'` and the others): worktrees share tags with the main checkout.
+
+In the repo as it is (0.0.0), `pnpm release:first` stops and explains what to run first.
+
+### Guards
+
+All 18 breaks are caught:
+
+| Area | Breaks |
+|---|---|
+| Workflow | a `pull_request` trigger; default permissions; an id token in the pack job; no environment; an action pinned to a tag; a cache in the publish job; install scripts in the publish job; a build in the publish job; no re-check before publishing; no pack test; publishing without `--from-pack-dir`; publishing from the version job; packing while changesets wait |
+| release-check | integrity skipped; 0.0.0 published; a missing package allowed; a path outside the folder allowed; tarball contents not compared |
+
+**The tests found a bug first:** a corrupted tarball made `release-check` crash with a raw `tar` error instead of reporting it. Now a changed file is reported and never opened.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A trusted publisher is missing or expired | The publish job fails with `ENEEDAUTH` or 404 | Add it again on npmjs.com, then re-run the job |
+| A trusted publisher doesn't match (file name, environment) | The same | Fix the fields: they're case-sensitive and exact |
+| Some packages publish, one fails | A partial release | Re-run the publish job; versions already on npm are skipped |
+| The repo setting for Actions pull requests is off | The version job fails to open its pull request | Turn it on (releasing.md) |
+| Someone adds a job or step that breaks a rule | `release-workflow.test.ts` fails | Keep the rule, or change it with an ADR |
+
+### Interview question
+
+**Q: How would you set up publishing to npm from CI so that a compromised dependency or CI step can't publish a malicious version?**
+
+**Model answer:**
+- **No long-lived token.** Use trusted publishing: npm swaps the job's short-lived GitHub identity token for a publish token. npm only accepts it from one named workflow and environment, and nothing is stored that could leak.
+- **Shrink what runs with publish rights.** Build and test in a job with read-only permissions. Hand only the packed tarballs to the publish job. That job installs with `--ignore-scripts`, runs no build and uses no cache, so a malicious dependency's install script or a poisoned cache never runs where a token can be requested.
+- **Prove the bytes.** Record each tarball's sha256 when it's packed and check it again just before publishing. The files published are the files that were installed and tested.
+- **A human gate.** The publish job runs in a GitHub environment that needs the maintainer's approval and only allows `main`. Then turn off token publishing on npm entirely.
+- **Know the gaps.** The first version must be published by hand, because npm can't trust a workflow for a package that doesn't exist yet. Approval in GitHub doesn't protect against a stolen GitHub account; npm's staged publishing, approved with 2FA on npmjs.com, would.
+
+## Step 6.5: starting a project, examples, and the pages a new user reads first
+
+**Date:** 2026-12-07 · **Branch:** `feat/phase-6` · **ADR:** [0066](decisions/0066-starting-a-project-and-examples.md) · **Docs:** [getting-started.md](getting-started.md), [docs index](README.md)
+
+### What we built
+
+- **`shakedown init [dir]`** writes a commented `shakedown.config.ts`, an `.env.example`, and `.gitignore` lines for `.env` and `.shakedown/`. It overwrites nothing and never touches `.env`.
+- **Two examples to copy:**
+  - `examples/library/`: a script that runs a check with `createShakedown()` and fails when the score is too low;
+  - `examples/github-actions/`: a workflow that checks a docs site every week and keeps the report as an artifact.
+- **Community files:** `CONTRIBUTING.md`, `SECURITY.md`, bug and feature issue forms, and a pull request template.
+- **Docs:** `docs/getting-started.md` (from `npx` to the first `view`) and `docs/README.md` (every page, by task).
+- **Tests:** `init.test.ts`, `examples-workflow.test.ts`, `docs-links.test.ts`, the library example type-checked in `api-docs.test.ts`, and `init`, `doctor` and the library example run in the pack test.
+
+### Why
+
+Everything so far assumed a clone of this repository. An npm user starts with nothing: no config, nowhere git-ignored to put a key, and `.shakedown/` (which holds every request their agents made) one `git add .` away from a commit. `init` makes the safe setup the default. The examples show the two ways people use a tool like this beyond the terminal: from code, and on a schedule.
+
+### How it works
+
+- **A config that loads without the package.** The template's only import is `import type`, and it ends in `satisfies ShakedownConfigInput`. Node strips both before running the file, so it loads under `npx`, where `@shakedownhq/core` is in npm's cache rather than the project. An editor that can find the types still gives completion.
+- **`.mts` in a CommonJS project.** Node decides whether a `.ts` file is CommonJS from the nearest `package.json`. `.mts` is always an ES module, so `export default` works either way.
+- **Never overwrite.** Any existing config name wins. New files are opened with the `wx` flag, which fails if the file appeared in the meantime. `.gitignore` gets only the entries it lacks, recognising `x`, `x/`, `/x` and `/x/`.
+- **The workflow example is checked, not run.** It can't run here (it needs a key and a docs site), so a test reads the YAML and checks its rules: read-only permissions, the key passed through `env` and never `${{ }}` inside `run`, the same action SHAs this repository pins, an exact CLI version, `include-hidden-files: true` (or `.shakedown/` is skipped), and a timeout.
+- **Links are tested.** Every relative link and `#anchor` in the repository's markdown must resolve, and the docs index must list every page in `docs/`.
+
+### Manual test
+
+```bash
+pnpm build && node packages/cli/dist/bin.js init /tmp/shakedown-try
+```
+
+```bash
+cd /tmp/shakedown-try && cat shakedown.config.ts .gitignore && node ~/Learnings/shakedown/packages/cli/dist/bin.js doctor
+```
+
+Expect three "Created" lines, then `doctor` showing `✓ Config shakedown.config.ts: 1 model, 1 agent, 3 repeats`. Run `init` again: every line says "Kept". `pnpm test:pack` does the same with the packed packages, and runs the library example with no key: it exits 2 with `MISSING_SECRET`.
+
+### Guards
+
+All 16 breaks are caught:
+
+| Area | Breaks |
+|---|---|
+| `init` | overwrites an existing config; the `.gitignore` check always misses; `.shakedown/` left out; writes `.env`; the template imports a value; a CommonJS project gets `.ts`; a next step printed as plain `shakedown` |
+| Workflow example | write permission; `${{ }}` in `run`; hidden files skipped; an action SHA that differs from ours; `latest` instead of a version |
+| Library example | a type error against the built API |
+| Docs | a broken link; a broken anchor; a page missing from the index |
+
+**Found while writing this:** `init`'s next steps said `shakedown doctor`. After `npx @shakedownhq/cli init` there's no `shakedown` command, and `npx shakedown` fetches an unrelated package. They now say `npx @shakedownhq/cli doctor`, and a test keeps every printed command scoped. The link test also found a broken link in ADR 0053, and the full test run found that `examples.test.ts` took every folder in `examples/` for a task project; it now looks for a `tasks/` folder.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The config schema changes in a way the template doesn't follow | `init.test.ts` and the pack test fail to load the config | Update the template with the schema |
+| A release ships but the workflow example still pins the old version | Copies run the old CLI | Bump `SHAKEDOWN_VERSION` after each release |
+| Private vulnerability reporting is off | SECURITY.md's link leads nowhere | Turn it on in the repository's security settings |
+| A heading is renamed | `docs-links.test.ts` names every link to it | Update the links |
+
+### Interview question
+
+**Q: You're writing a CLI's `init` command. What does it do, and what must it never do?**
+
+**Model answer:**
+- **Do the safe setup people skip.** Write a working config and ignore the secrets file and any output that holds sensitive data. The `.gitignore` lines are the part people forget, and they're what keeps keys out of commits.
+- **Never destroy anything.** Don't overwrite: check first, and open new files exclusively (`wx`) so a race can't clobber one. Make it idempotent, so running it twice is harmless. Add only the `.gitignore` lines that are missing.
+- **Never handle the secret.** Don't prompt for the key or write `.env`: a prompt can end up in shell history or logs, and a written `.env` can be committed before it's ignored. Write `.env.example` and tell the user to copy it.
+- **Work where it will actually run.** Under `npx` the package isn't installed in the project, so the generated config mustn't import it at runtime (`import type` only), and every command it prints must work there too.
+- **Test it as users get it.** Run `init` from the packed package, then load what it wrote.
+
+## Step 6.6: an npm-first README and a demo GIF
+
+**Date:** 2026-12-07 · **Branch:** `feat/phase-6` · **ADR:** [0067](decisions/0067-readme-and-demo-gif.md)
+
+### What we built
+
+- **`docs/assets/demo.gif`:** a 22-second tour of the real Entur check's redacted share page. It goes Overview (score 0) → the "wrong host" finding → the run step where an agent called the wrong host → the `AGENTS.md` fix → its measured lift (+40 points).
+- **`scripts/record-demo.mjs`** re-records it. It drives the share page in Chromium with Playwright, and ffmpeg turns the video into a GIF.
+- **A rewritten README:** the GIF and its caption, a status line, the problem, a four-command quick start with `npx @shakedownhq/cli`, how it works, what you get, and what's beyond the terminal. The development commands and live tests moved to CONTRIBUTING.
+- **`readme.test.ts`** checks the GIF, the order of the quick start, and that no shell block tells npm users to run `npx shakedown`.
+
+### Why
+
+The README is the first page most people see. A GIF of the whole loop — failure, cause, fix, proof — shows what Shakedown does faster than any paragraph. The quick start has to be what an npm user types, not what a contributor types.
+
+### How it works
+
+- **Honest data.** The check is real. Its saved analysis predated the score, so the score was computed from the saved classifications, in a copy of the check, by the same `shakedownScore` function `analyze` uses. Nothing was classified again.
+- **Redacted before recording.** `share --dry-run`, run from the repository so the redactor also had `.env`'s values, wrote the bundle (18 emails and 1 header value replaced, no keys found). The script only serves `view --share`, and stops if the page isn't a share page, so it can't record local paths or unredacted runs.
+- **A visible pointer.** Playwright clicks without drawing a cursor, so pages seemed to change by themselves. The script adds a dot that moves to each target. The dot is styled through the DOM (`el.style`): the page's CSP forbids inline style attributes in markup, but not CSSOM changes.
+- **A small GIF.** 10 frames a second, 960 pixels wide, a 64-colour palette and no dithering: 3.9 MB, down from 6.1 MB with Bayer dithering and a full palette. A dark UI with flat colours needs few of them.
+
+### Manual test
+
+```bash
+pnpm build
+```
+
+```bash
+node scripts/record-demo.mjs <bundle.json> --out /tmp/demo.gif
+```
+
+The bundle is the one `shakedown share --dry-run` wrote for the check (here, from the scored copy). It prints `Wrote /tmp/demo.gif (3.9 MB)`. Open the GIF and check all five stops. A contact sheet of every third second is a quick way to look: `ffmpeg -i /tmp/demo.gif -vf "fps=1/3,scale=640:-1,tile=3x3" -frames:v 1 sheet.png`.
+
+### Guards
+
+All 8 breaks are caught:
+
+| Area | Breaks |
+|---|---|
+| README | the GIF link changed; the quick start out of order; `npx shakedown` in a command block; a link to a missing CONTRIBUTING heading |
+| Getting started | `npx shakedown` in a command block |
+| CONTRIBUTING | the "Commands" heading renamed while linked |
+| GIF | over 5 MB; not a GIF |
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The dashboard changes | The GIF is out of date; no test fails | Re-record; the script fails if a page it clicks has changed shape |
+| A page it clicks through changes | The script stops with a Playwright timeout naming the locator | Update the step in the script |
+| 0.1.0 ships | The GIF's banner still says 0.0.0 | Re-record from a bundle written by 0.1.0 |
+| ffmpeg or Chromium is missing | The script says which | `brew install ffmpeg`, `pnpm exec playwright install chromium` |
+
+### Interview question
+
+**Q: You want a demo GIF for your project's README, built from real customer-like data. How do you make it honest, safe to publish, and maintainable?**
+
+**Model answer:**
+- **Honest:** use a real run, and caption it with the real numbers and how they were measured, including caveats (here, the lift was measured on the same task the fix was written from). If something had to be derived, derive it with the product's own code from saved data, and say so. Never stage numbers.
+- **Safe:** record the copy that has been through the redactor, not the raw view. Make the recording script refuse anything else, so a mistake can't publish local paths or secrets. Check the redaction found nothing it shouldn't, with the real secret values loaded.
+- **Maintainable:** script the recording (Playwright plus ffmpeg) instead of capturing it by hand, so a UI change means re-running one command. Pick locators by role and text, so it fails loudly when a page changes shape.
+- **Small:** a README GIF loads on every visit. Use a low frame rate, a reduced palette, and no dithering for flat UIs, and test a size limit.
+
+## Step 6.7: walkthrough and review of Phase 6
+
+**Date:** 2026-12-07 · **Branch:** `feat/phase-6`
+
+### What we did
+
+- **Walked through as an npm user.** I packed the four packages, installed them with npm in an empty folder, and followed getting-started.md step by step. `init`, copying `.env`, `doctor`, `--version`, `view` with no checks, and `share --dry-run` and `run` with nothing to work on all did what the page says, with clear hints. Docker was stopped, and `check` is a paid command, so the walkthrough stopped before the first sandbox run. You run that part.
+- **Reviewed the Phase 6 diff** (against `feat/phase-5`, since this branch was cut from it): the programmatic API and its abort path, the config loader, `init`, the release scripts and workflow, and the example workflow.
+
+### What we found and fixed
+
+| Found by | Problem | Fix |
+|---|---|---|
+| Walkthrough | Every hint writes commands as `shakedown <command>` (`Run a check first: shakedown check <url>`), which someone using npx can't type | getting-started.md says how to type them; `init`'s own steps already use the full name |
+| Review | `record-demo.mjs` without `--out` ignored its bundle argument: with no `--out`, `outIndex + 1` is 0, so the first argument was skipped | Skip an argument only when `--out` is there; a missing file has its own message; tested both ways |
+| Review | Two configs loading at once (two `check()` calls in one program) could leave `process.emitWarning` wrapped for good: each import put back the function it had found, and the second had found the first's wrapper | One shared wrapper and a set of the files being imported; the real function comes back when the last import ends. `config-quiet.test.ts` fails on the old code |
+| Review | `release:first` and a workflow comment called the version pull request "Version Packages"; its title is "chore: version packages" | Wording fixed |
+
+Looked at and left alone:
+- A cached model answer is still returned after an abort, because the cache is read before the signal. It costs nothing and changes nothing.
+- The example workflow's budget on a scheduled run. `inputs.budget` is empty there, but `${{ inputs.budget || '5' }}` already covers it.
+
+### Manual test
+
+```bash
+pnpm build && node scripts/record-demo.mjs missing.json
+```
+
+Expect `record-demo: no such file: missing.json` (before the fix it asked for a bundle). Then follow [getting-started.md](getting-started.md) in an empty folder with the packed CLI. `pnpm test:pack` does the non-paid part.
+
+### Guards
+
+All 3 breaks are caught: `record-demo.mjs` skipping argument 0 again, `process.emitWarning` never restored, and the original per-import restore (run against the old code from git).
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A new hint names a command | npx users can't type it as printed | getting-started.md covers the pattern; a CLI that detected how it was started could print the right form later |
+| A first real `check` from npm | Untested in this walkthrough (no Docker, paid) | Run getting-started with Docker on, with `--budget 1` |
+
+### Interview question
+
+**Q: Your test suite is green. Why still do a manual "stranger" walkthrough before a release, and how do you make it count?**
+
+**Model answer:**
+- **Tests check what you thought of; a walkthrough checks what a user meets.** Here every test passed, but each hint printed a command (`shakedown check`) that an npx user can't type. No test asserted the form of hints, because nobody had pictured that user.
+- **Use the real artifact, the real way.** Pack the packages, install them with npm in an empty folder, and follow the docs word for word. Don't use the repo's own build or your shell history.
+- **Write down every friction, not just failures:** a hint you can't follow, a step the docs skip, an error that doesn't say what to do.
+- **Turn findings into tests where you can,** so the next walkthrough starts further on. Say plainly what the walkthrough didn't cover (here, the paid sandbox run).

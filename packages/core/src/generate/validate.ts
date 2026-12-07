@@ -6,7 +6,7 @@ import {
   type TaskManifest,
   TaskManifestSchema,
   WorkspacePathSchema,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { z } from "zod";
 import { type KeyInfo, pageNumber } from "./prompts.js";
 import type { WireCheck, WireTask } from "./wire.js";

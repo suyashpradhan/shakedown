@@ -9,7 +9,7 @@ import {
   LlmGateway,
   MODEL_PROVIDERS,
   ShakedownError,
-} from "@shakedown-dev/core";
+} from "@shakedownhq/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";

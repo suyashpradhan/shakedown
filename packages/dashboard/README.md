@@ -1,4 +1,4 @@
-# @shakedown-dev/dashboard
+# @shakedownhq/dashboard
 
 The local dashboard that `shakedown view` serves ([ADR 0051](../../docs/decisions/0051-dashboard-shell.md)). It's a React + Vite single-page app with TanStack Router and Query and Tailwind. `pnpm build` at the root builds it into `packages/cli/dist/dashboard`. It isn't published on its own.
 
@@ -20,7 +20,7 @@ pnpm shakedown view --no-open --port 4800
 Then, in another:
 
 ```bash
-pnpm --filter @shakedown-dev/dashboard dev
+pnpm --filter @shakedownhq/dashboard dev
 ```
 
 Open the address Vite prints. It sends `/api` requests to the running `shakedown view`.

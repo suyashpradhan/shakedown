@@ -1,6 +1,6 @@
 import { hostname } from "node:os";
 import { posix } from "node:path";
-import { PathSafeIdSchema, parseOrThrow, ShakedownError } from "@shakedown-dev/schemas";
+import { PathSafeIdSchema, parseOrThrow, ShakedownError } from "@shakedownhq/schemas";
 import { type DockerCliOptions, type DockerResult, runDocker } from "./docker.js";
 import { ensureImage, PROXY_IMAGE, SANDBOX_IMAGE } from "./images.js";
 import { DOCKER_LABEL_PREFIX } from "./labels.js";

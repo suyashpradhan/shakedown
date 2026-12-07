@@ -1,26 +1,43 @@
 {
-  "name": "@shakedown-dev/cli",
+  "name": "@shakedownhq/cli",
   "version": "0.0.0",
   "license": "Apache-2.0",
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/suyashpradhan/shakedown.git"
+    "url": "git+https://github.com/suyashpradhan/shakedown.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/suyashpradhan/shakedown#readme",
+  "bugs": {
+    "url": "https://github.com/suyashpradhan/shakedown/issues"
   },
   "engines": {
     "node": ">=22.18.0"
   },
   "description": "The shakedown command: send real coding agents through your docs and APIs before your users' agents do.",
+  "keywords": [
+    "shakedown",
+    "coding-agents",
+    "ai-agents",
+    "llm",
+    "docs",
+    "documentation",
+    "api",
+    "testing",
+    "cli"
+  ],
   "bin": {
     "shakedown": "./dist/bin.js"
   },
   "files": [
     "dist",
-    "!**/*.test.*"
+    "!**/*.test.*",
+    "!**/*.test-helpers.*"
   ],
   "dependencies": {
     "@hono/node-server": "2.1.11",
-    "@shakedown-dev/core": "workspace:*",
+    "@shakedownhq/core": "workspace:*",
     "commander": "15.1.0",
     "hono": "4.13.23",
     "ink": "8.0.0",

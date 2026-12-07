@@ -1,12 +1,12 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DOCKER_LABEL_PREFIX } from "@shakedown-dev/runner";
+import { DOCKER_LABEL_PREFIX } from "@shakedownhq/runner";
 import {
   ShakedownConfigSchema,
   type TaskManifestInput,
   TaskManifestSchema,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { LoadedConfig } from "../config.js";
 import { loadTask } from "../tasks.js";

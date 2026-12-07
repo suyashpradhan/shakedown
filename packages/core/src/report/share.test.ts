@@ -8,7 +8,7 @@ import {
   type HttpExchange,
   SCHEMA_VERSION,
   ShareBundleSchema,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { exploringRun, manifest, meta, preview } from "../analyze/fixtures.test-helpers.js";
 import { writeTaskFolder } from "../generate/prove.js";

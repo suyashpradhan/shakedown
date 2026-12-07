@@ -1,4 +1,4 @@
-import type { RunClassification } from "@shakedown-dev/schemas";
+import type { RunClassification } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 import {
   analysis,

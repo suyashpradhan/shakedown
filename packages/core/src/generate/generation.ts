@@ -10,7 +10,8 @@ import {
   type ReferenceSolution,
   SCHEMA_VERSION,
   ShakedownError,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
+import { throwIfAborted } from "../abort.js";
 import { writeAtomic } from "../atomic-write.js";
 import type { LoadedConfig } from "../config.js";
 import { readDocs } from "../docs/reader.js";
@@ -73,6 +74,8 @@ export interface RunGenerationOptions {
   /** Stand-ins for tests. */
   readDocs?: typeof readDocs;
   proveTasks?: typeof proveTasks;
+  /** Stops reading and proving; pass the same one to `llm`. */
+  signal?: AbortSignal;
 }
 
 export interface GenerationResult {
@@ -97,6 +100,7 @@ export async function runGeneration(options: RunGenerationOptions): Promise<Gene
 
   const pageMap = await (options.readDocs ?? readDocs)(options.startUrl, {
     ...(options.maxPages === undefined ? {} : { maxPages: options.maxPages }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
   emit({ type: "docs", pageMap });
 
@@ -155,7 +159,9 @@ export async function runGeneration(options: RunGenerationOptions): Promise<Gene
       onEvent: (event) => emit({ type: "run", event }),
       ...(options.labels === undefined ? {} : { labels: options.labels }),
       ...(options.docker === undefined ? {} : { docker: options.docker }),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
+    throwIfAborted(options.signal);
     for (const proof of proofs) {
       const record = records.get(proof.taskId);
       if (record === undefined) continue;

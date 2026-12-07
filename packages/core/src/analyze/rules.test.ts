@@ -1,4 +1,4 @@
-import type { CheckSpecInput } from "@shakedown-dev/schemas";
+import type { CheckSpecInput } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 import {
   at,

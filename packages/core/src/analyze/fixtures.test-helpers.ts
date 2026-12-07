@@ -6,7 +6,7 @@ import {
   TaskManifestSchema,
   type TrajectoryStep,
   type Verdict,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import type { SummarizeInput } from "./summary.js";
 
 // Runs built from parts: steps and requests are placed in time by seconds

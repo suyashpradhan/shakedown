@@ -33,19 +33,19 @@ schemas  ◄── runner ◄── core ◄── cli
 
 | Package | npm | Depends on | May use Node APIs |
 |---|---|---|---|
-| `@shakedown-dev/schemas` | public | (zod, from Phase 1) | **No.** Its tsconfig sets `types: []`, so `node:*` imports fail to compile |
-| `@shakedown-dev/runner` | public | schemas | Yes |
-| `@shakedown-dev/core` | public | schemas, runner | Yes. Re-exports everything from `schemas` |
-| `@shakedown-dev/cli` | public, `bin: shakedown` | core | Yes |
-| `@shakedown-dev/dashboard` | private, bundled into the CLI | schemas | No (browser) |
+| `@shakedownhq/schemas` | public | (zod, from Phase 1) | **No.** Its tsconfig sets `types: []`, so `node:*` imports fail to compile |
+| `@shakedownhq/runner` | public | schemas | Yes |
+| `@shakedownhq/core` | public | schemas, runner | Yes. Re-exports everything from `schemas` |
+| `@shakedownhq/cli` | public, `bin: shakedown` | core | Yes |
+| `@shakedownhq/dashboard` | private, bundled into the CLI | schemas | No (browser) |
 
-Users install and import only `@shakedown-dev/core`. `schemas` and `runner` are published because `core` depends on them, but they aren't documented as entry points.
+Users install and import only `@shakedownhq/core`. `schemas` and `runner` are published because `core` depends on them, but they aren't documented as entry points.
 
-The CLI package is named `@shakedown-dev/cli` for now. Its final npm name is decided before release; that only changes the `name` field.
+The CLI package is named `@shakedownhq/cli` for now. Its final npm name is decided before release; that only changes the `name` field.
 
 ## Consequences
 
-- No cycles, and the compiler enforces it. Verified: adding a reference from `schemas` to `core` fails with `TS6202`, and importing `@shakedown-dev/core` from `runner` fails with `TS2307`, because pnpm only links declared dependencies.
+- No cycles, and the compiler enforces it. Verified: adding a reference from `schemas` to `core` fails with `TS6202`, and importing `@shakedownhq/core` from `runner` fails with `TS2307`, because pnpm only links declared dependencies.
 - The browser-safety rule is enforced by the compiler, not by a code-review convention.
 - One more package to version. Changesets (step 0.6) moves them together as a fixed group, so users never see mismatched versions.
 - Domain logic that needs Node (reading files, hashing) can't live in `schemas`. Schemas describe data; behavior lives in `core` or `runner`.

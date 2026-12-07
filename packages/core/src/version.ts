@@ -14,7 +14,7 @@ function readOwnVersion(): string {
   ) {
     return manifest.version;
   }
-  throw new Error("@shakedown-dev/core: package.json has no string `version` field");
+  throw new Error("@shakedownhq/core: package.json has no string `version` field");
 }
 
 /** The installed Shakedown version. Recorded in every run's meta.json for reproducibility. */

@@ -8,8 +8,8 @@ import {
   OPENCODE_VERSION,
   PROXY_IMAGE,
   SANDBOX_IMAGE,
-} from "@shakedown-dev/runner";
-import { type ErrorCategory, ShakedownError } from "@shakedown-dev/schemas";
+} from "@shakedownhq/runner";
+import { type ErrorCategory, ShakedownError } from "@shakedownhq/schemas";
 import { type LoadedConfig, loadConfig } from "./config.js";
 import { inspectSecrets, liveKeyHint, MISSING_SECRET_HINT, readEnvFile } from "./secrets.js";
 

@@ -9,7 +9,7 @@ import {
   ShakedownError,
   type ShareBundle,
   ShareBundleSchema,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import type { z } from "zod";
 import { writeAtomic } from "../atomic-write.js";
 import type { Secret } from "../secrets.js";

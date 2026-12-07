@@ -23,6 +23,15 @@ function load(
   options: { configPath?: string; defaultModel?: unknown } = {},
   fn: "loadConfig" | "loadConfigOrDefaults" = "loadConfig",
 ): Outcome {
+  return loadWithStderr(cwd, options, fn).outcome;
+}
+
+/** As `load`, with what the loader process printed to stderr: Node's warnings land there. */
+function loadWithStderr(
+  cwd: string,
+  options: { configPath?: string; defaultModel?: unknown } = {},
+  fn: "loadConfig" | "loadConfigOrDefaults" = "loadConfig",
+): { outcome: Outcome; stderr: string } {
   const script = `
     import { ${fn} } from ${JSON.stringify(coreEntry)};
     try {
@@ -38,7 +47,7 @@ function load(
   if (child.status !== 0 || child.stdout === "") {
     throw new Error(`loader process failed: ${child.stderr}`);
   }
-  return JSON.parse(child.stdout) as Outcome;
+  return { outcome: JSON.parse(child.stdout) as Outcome, stderr: child.stderr };
 }
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "shakedown-config-")));
@@ -79,14 +88,14 @@ describe("loadConfig (real Node)", () => {
     expect(ok?.hash).toMatch(/^[a-f0-9]{64}$/);
   });
 
-  it('supports `import { defineConfig } from "@shakedown-dev/core"`, as users will write it', () => {
+  it('supports `import { defineConfig } from "@shakedownhq/core"`, as users will write it', () => {
     const dir = project({
       "shakedown.config.ts": `
-        import { defineConfig } from "@shakedown-dev/core";
+        import { defineConfig } from "@shakedownhq/core";
         export default defineConfig({ models: [${MODEL}] });`,
     });
-    mkdirSync(join(dir, "node_modules/@shakedown-dev"), { recursive: true });
-    symlinkSync(packageRoot, join(dir, "node_modules/@shakedown-dev/core"), "dir");
+    mkdirSync(join(dir, "node_modules/@shakedownhq"), { recursive: true });
+    symlinkSync(packageRoot, join(dir, "node_modules/@shakedownhq/core"), "dir");
     expect(load(dir).ok?.config.models).toHaveLength(1);
   });
 
@@ -141,6 +150,29 @@ describe("loadConfig (real Node)", () => {
     const { error } = load(dir);
     expect(error?.code).toBe("INVALID_CONFIG");
     expect(error?.hint).toContain("enum");
+  });
+
+  it("loads a config from a project whose package.json has no type, without Node's warning", () => {
+    // What `npm init` writes: no "type". Node loads the config as an ES module
+    // anyway, after a warning about the user's project that only alarms.
+    const dir = project({
+      "package.json": `{ "name": "fresh" }`,
+      "shakedown.config.ts": `export default { models: [${MODEL}] };`,
+    });
+    const { outcome, stderr } = loadWithStderr(dir);
+    expect(outcome.ok?.config.models).toHaveLength(1);
+    expect(stderr).not.toContain("MODULE_TYPELESS_PACKAGE_JSON");
+  });
+
+  it("still lets every other warning through", () => {
+    const dir = project({
+      "package.json": `{ "name": "fresh" }`,
+      "shakedown.config.ts": `process.emitWarning("from the config", { code: "SHAKEDOWN_TEST" });
+        export default { models: [${MODEL}] };`,
+    });
+    const { outcome, stderr } = loadWithStderr(dir);
+    expect(outcome.ok?.config.models).toHaveLength(1);
+    expect(stderr).toContain("SHAKEDOWN_TEST");
   });
 
   it("explains the fix when the project is CommonJS", () => {

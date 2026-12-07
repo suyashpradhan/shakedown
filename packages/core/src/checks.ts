@@ -1,4 +1,4 @@
-import type { Sandbox } from "@shakedown-dev/runner";
+import type { Sandbox } from "@shakedownhq/runner";
 import {
   type CheckResult,
   type CheckSpec,
@@ -8,7 +8,7 @@ import {
   SCHEMA_VERSION,
   ShakedownError,
   type Verdict,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 
 // The checks engine: runs a task's checks after the agent stops, and turns
 // their results and the agent's exit reason into a verdict (ADR 0022).

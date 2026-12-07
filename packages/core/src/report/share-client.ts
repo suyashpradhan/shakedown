@@ -6,7 +6,7 @@ import {
   ShareApiErrorSchema,
   type ShareUploadResponse,
   ShareUploadResponseSchema,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { z } from "zod";
 import { writeAtomic } from "../atomic-write.js";
 

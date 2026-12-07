@@ -1,4 +1,4 @@
-import type { CheckAnalysis, Finding, Lift, ReportBundle } from "@shakedown-dev/schemas";
+import type { CheckAnalysis, Finding, Lift, ReportBundle } from "@shakedownhq/schemas";
 import type { CostLine } from "./derive.js";
 import { experimentForFix, type ProposedFix } from "./findings.js";
 

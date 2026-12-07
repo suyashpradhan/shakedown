@@ -4,7 +4,7 @@ import { z } from "zod";
  * Who has to act to fix an error. The CLI turns this into an exit code, so a
  * script can tell "fix your config" from "start Docker" from "file a bug".
  *
- * - `usage`: a bad command-line argument.
+ * - `usage`: the caller's doing: a bad argument, or a check the caller stopped.
  * - `config`: a config or task file is wrong.
  * - `environment`: something outside Shakedown is missing or broken (Docker, network, keys).
  * - `internal`: a bug in Shakedown.
@@ -31,6 +31,8 @@ export const ERROR_CODES = {
   DOCS_UNREADABLE: "environment",
   BUDGET_EXCEEDED: "config",
   SHARE_FAILED: "environment",
+  /** The caller's AbortSignal stopped it. */
+  ABORTED: "usage",
   INTERNAL: "internal",
 } as const satisfies Record<string, ErrorCategory>;
 

@@ -1,4 +1,4 @@
-import type { CalibrationRun, JudgedCriterion, RunLabel } from "@shakedown-dev/schemas";
+import type { CalibrationRun, JudgedCriterion, RunLabel } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 import { agreement, compareLabels, labelMismatches, type Pair } from "./agreement.js";
 

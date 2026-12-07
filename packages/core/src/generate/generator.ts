@@ -1,4 +1,4 @@
-import { type PageMap, ShakedownError } from "@shakedown-dev/schemas";
+import { type PageMap, ShakedownError } from "@shakedownhq/schemas";
 import type { LlmGateway } from "../llm-gateway.js";
 import { mapLimit } from "../map-limit.js";
 import {

@@ -14,7 +14,7 @@ Step 4.4 builds the shell and the first two pages, Overview and Tasks. Run detai
 
 ### Dependencies
 
-All in the private `@shakedown-dev/dashboard` package, pinned:
+All in the private `@shakedownhq/dashboard` package, pinned:
 
 | Package | Version | Why |
 |---|---|---|
@@ -27,7 +27,7 @@ All in the private `@shakedown-dev/dashboard` package, pinned:
 
 Router and Query are a few weeks old on purpose: their newest releases came out the day before. No chart library: the one chart, the trend, is a small SVG.
 
-None of these become dependencies of the published CLI. Vite bundles them into three static files (about 350 KB of JavaScript, 12 KB of CSS, uncompressed), which ship inside `@shakedown-dev/cli` under `dist/dashboard/`.
+None of these become dependencies of the published CLI. Vite bundles them into three static files (about 350 KB of JavaScript, 12 KB of CSS, uncompressed), which ship inside `@shakedownhq/cli` under `dist/dashboard/`.
 
 ### Pages take props; one module fetches
 
@@ -36,7 +36,7 @@ None of these become dependencies of the published CLI. Vite bundles them into t
 - `src/pages/*` take a `ReportBundle` (and, for the Overview, an optional list of checks) and nothing else. A share page renders `<OverviewPage bundle={uploaded} />`, without a listing, and the trend panel says it isn't available.
 - `src/model/derive.ts` works out the numbers (pass rate per model, task rows joined with their manifests and scores, the trend, cost lines) as pure functions.
 
-The dashboard imports types from `@shakedown-dev/schemas` only, with `import type`. It doesn't validate in the browser: the server already parsed every file with the schemas.
+The dashboard imports types from `@shakedownhq/schemas` only, with `import type`. It doesn't validate in the browser: the server already parsed every file with the schemas.
 
 ### Routes
 

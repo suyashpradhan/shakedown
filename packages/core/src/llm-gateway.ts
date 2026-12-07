@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
-import { ShakedownError } from "@shakedown-dev/schemas";
+import { ShakedownError } from "@shakedownhq/schemas";
 import {
   APICallError,
   generateText,
@@ -11,6 +11,7 @@ import {
   zodSchema,
 } from "ai";
 import { z } from "zod";
+import { abortedError } from "./abort.js";
 import { writeAtomic } from "./atomic-write.js";
 import { canonicalJson, sha256Hex } from "./hash.js";
 import type { Secret } from "./secrets.js";
@@ -46,6 +47,8 @@ export interface LlmGatewayOptions {
   baseURL?: string;
   /** Retries on rate limits and server errors (the AI SDK's backoff). Default 2. */
   maxRetries?: number;
+  /** Cancels a call in flight and refuses new ones: they throw ABORTED. */
+  signal?: AbortSignal;
 }
 
 export interface StructuredRequest<T> {
@@ -107,6 +110,7 @@ export class LlmGateway {
   readonly #provider: ReturnType<typeof createOpenRouter>;
   readonly #cacheDir: string | undefined;
   readonly #maxRetries: number;
+  readonly #signal: AbortSignal | undefined;
   #spentUsd = 0;
 
   constructor(options: LlmGatewayOptions) {
@@ -120,6 +124,7 @@ export class LlmGateway {
     this.#apiKey = options.apiKey;
     this.#cacheDir = options.cacheDir;
     this.#maxRetries = options.maxRetries ?? 2;
+    this.#signal = options.signal;
     this.#provider = createOpenRouter({
       apiKey: options.apiKey.reveal(),
       baseURL: options.baseURL ?? OPENROUTER_BASE_URL,
@@ -170,6 +175,7 @@ export class LlmGateway {
       };
     }
 
+    if (this.#signal?.aborted) throw abortedError();
     if (this.#spentUsd >= this.maxUsd) {
       throw new ShakedownError(
         "BUDGET_EXCEEDED",
@@ -195,10 +201,12 @@ export class LlmGateway {
         // Prompts hold the product's docs and the agents' transcripts. Keep
         // them out of any telemetry integration that happens to be loaded.
         telemetry: { isEnabled: false },
+        ...(this.#signal === undefined ? {} : { abortSignal: this.#signal }),
       });
       result = response;
       object = response.output;
     } catch (error) {
+      if (this.#signal?.aborted) throw abortedError();
       throw this.#failure(request, error);
     }
 

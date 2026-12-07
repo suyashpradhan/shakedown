@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-06
-- Builds on: [ADR 0039](0039-findings.md) (findings), [ADR 0041](0041-fixer.md) (fixes), [ADR 0042](0042-experiments.md) (experiments), [ADR 0052](0052-run-detail-page.md) (Run detail)
+- Builds on: [ADR 0039](0039-findings-by-fix-target.md) (findings), [ADR 0041](0041-fixer.md) (fixes), [ADR 0042](0042-experiments.md) (experiments), [ADR 0052](0052-run-detail-page.md) (Run detail)
 
 ## Context
 

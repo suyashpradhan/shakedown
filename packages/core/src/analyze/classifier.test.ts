@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CheckSpecInput, type PageMap, RunClassificationSchema } from "@shakedown-dev/schemas";
+import { type CheckSpecInput, type PageMap, RunClassificationSchema } from "@shakedownhq/schemas";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   COST_PER_CALL,

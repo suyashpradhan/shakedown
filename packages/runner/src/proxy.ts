@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { HostnameSchema } from "@shakedown-dev/schemas";
+import { HostnameSchema } from "@shakedownhq/schemas";
 import { z } from "zod";
 
 // Paths and names inside the proxy image (images/proxy). Change them together.

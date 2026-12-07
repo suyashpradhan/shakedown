@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { ShakedownConfigSchema } from "@shakedown-dev/schemas";
+import { ShakedownConfigSchema } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 import { LlmGateway } from "../llm-gateway.js";
 import { readEnvFile, resolveSecrets } from "../secrets.js";

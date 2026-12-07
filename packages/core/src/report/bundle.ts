@@ -11,7 +11,7 @@ import {
   type RunDetail,
   SCHEMA_VERSION,
   ShakedownError,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { ANALYSIS_FILE, findCheck, readCheck } from "../analyze/analysis.js";
 import { CHECK_FILE, CHECKS_DIR } from "../check-session/session.js";
 import { EXPERIMENTS_FILE, experimentFor, readExperiments } from "../experiment/verify.js";

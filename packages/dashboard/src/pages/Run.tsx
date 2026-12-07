@@ -7,7 +7,7 @@ import type {
   RunDetail,
   TextPreview,
   VerdictStatus,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { DiffView } from "../components/DiffView.js";

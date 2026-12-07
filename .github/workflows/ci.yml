@@ -65,3 +65,10 @@ jobs:
 
       - name: Smoke test the dashboard
         run: pnpm exec playwright test -c packages/dashboard/playwright.config.ts
+
+      # The packed packages, installed with npm into an empty project and used
+      # as a user would (ADR 0064). Catches what tests inside the workspace
+      # can't: a file left out of the package, a test file shipped, a path that
+      # only resolves from the repo. Built by the steps above.
+      - name: Test the packed packages
+        run: node scripts/pack-test.mjs

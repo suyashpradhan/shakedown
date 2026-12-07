@@ -1,4 +1,4 @@
-import type { RunEvent } from "@shakedown-dev/core";
+import type { RunEvent } from "@shakedownhq/core";
 import { Box, type Instance, render, Static, Text } from "ink";
 import type { LiveSink, LiveTarget } from "../context.js";
 import { LiveBoard } from "./board.js";

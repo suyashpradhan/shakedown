@@ -4,7 +4,7 @@ import {
   type TaskManifest,
   TaskManifestSchema,
   type TrajectoryStep,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import type { JudgeInput } from "./judge.js";
 
 // Shared by the judge's tests: one run that passed its checks, built from

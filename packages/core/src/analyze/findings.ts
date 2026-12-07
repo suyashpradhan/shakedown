@@ -5,7 +5,7 @@ import {
   type FindingRun,
   type FixTarget,
   type RunClassification,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { sha256Hex } from "../hash.js";
 import { pageKey } from "./page-key.js";
 

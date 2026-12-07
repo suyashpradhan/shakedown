@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ShakedownError } from "@shakedown-dev/schemas";
+import { ShakedownError } from "@shakedownhq/schemas";
 import { type DockerCliOptions, dockerVersion, runDocker } from "./docker.js";
 import { DOCKER_LABEL_PREFIX } from "./labels.js";
 

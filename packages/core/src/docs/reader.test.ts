@@ -1,6 +1,6 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { PageMapSchema, ShakedownError } from "@shakedown-dev/schemas";
+import { PageMapSchema, ShakedownError } from "@shakedownhq/schemas";
 import { afterEach, describe, expect, it } from "vitest";
 import { DocsScope, isOtherVersion, readDocs } from "./reader.js";
 
@@ -521,5 +521,19 @@ describe("isOtherVersion", () => {
   it("doesn't count the version the start URL points at", () => {
     const v2 = new DocsScope(new URL("https://acme.test/docs/2.x"));
     expect(isOtherVersion("https://acme.test/docs/2.x/intro", v2)).toBe(false);
+  });
+});
+
+describe("readDocs with an AbortSignal", () => {
+  it("throws ABORTED and makes no request once aborted", async () => {
+    let requests = 0;
+    const fetch: typeof globalThis.fetch = async () => {
+      requests++;
+      return new Response("<html></html>", { headers: { "content-type": "text/html" } });
+    };
+    await expect(
+      readDocs("https://docs.example.test/", { fetch, signal: AbortSignal.abort() }),
+    ).rejects.toMatchObject({ code: "ABORTED" });
+    expect(requests).toBe(0);
   });
 });

@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { ShakedownConfigSchema } from "@shakedown-dev/core";
+import { ShakedownConfigSchema } from "@shakedownhq/core";
 import { describe, expect, it } from "vitest";
 import { type CliDeps, defaultDeps } from "../context.js";
 import { ExitCode } from "../exit-codes.js";

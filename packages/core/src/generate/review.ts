@@ -13,7 +13,7 @@ import {
   SCHEMA_VERSION,
   ShakedownError,
   type TaskReview,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { writeAtomic } from "../atomic-write.js";
 import { readJsonFile } from "../json-file.js";
 import { loadTask, TASK_FILE, type Task } from "../tasks.js";

@@ -24,7 +24,7 @@ import {
   runDoctor,
   runGeneration,
   verifyCheck,
-} from "@shakedown-dev/core";
+} from "@shakedownhq/core";
 import { ExitCode } from "./exit-codes.js";
 import { openTerminalPrompt, type Prompt } from "./prompt.js";
 import { openBrowser, waitForStop } from "./view/open-browser.js";

@@ -14,6 +14,37 @@ Every command, flag and exit code. A command appears under **Available** only on
 
 Running `shakedown` with no arguments prints help and exits 0.
 
+### `shakedown init [dir]`
+
+Starts a project: run it once in an empty folder, or in the repository that holds your docs. It writes only what's missing and never overwrites a file ([ADR 0066](decisions/0066-starting-a-project-and-examples.md)).
+
+| Argument or option | Description |
+|---|---|
+| `[dir]` | The project folder, made if it doesn't exist. Default: the current folder |
+| `--json` | Print the files and what was done to each as one JSON document |
+
+It writes:
+
+- **`shakedown.config.ts`**, a commented config: the default model, 3 repeats, spend limits, and a commented-out `secrets` line. It uses `import type` and `satisfies`, so it loads even when `@shakedownhq/core` isn't installed. In a project whose `package.json` says `"type": "commonjs"`, it's `shakedown.config.mts`. If any config file is there already, it's kept and no second one is written.
+- **`.env.example`**, with an empty `OPENROUTER_API_KEY=` line. If the file exists without that line, the line is added. `.env` itself is never read or written.
+- **`.gitignore` lines** for `.env` and `.shakedown/`, added only if missing.
+
+```
+$ npx @shakedownhq/cli init
+Created shakedown.config.ts: a commented config to edit
+Created .env.example: the keys to put in .env
+Created .gitignore: ignores .env and .shakedown/
+
+Next:
+  1. copy .env.example to .env and put your OpenRouter key in it.
+  2. npx @shakedownhq/cli doctor            checks Node, Docker, the config and the key
+  3. npx @shakedownhq/cli check <docs URL>  tests your docs; --budget caps the spend (default $5)
+
+Getting started: https://github.com/suyashpradhan/shakedown/blob/main/docs/getting-started.md
+```
+
+Exits 0.
+
 ### `shakedown doctor`
 
 Checks that this machine and project can run Shakedown, and prints a fix for each problem. Run it first, and again whenever something fails for reasons that look environmental.
@@ -742,6 +773,7 @@ hint: See the task format in docs/tasks.md.
 | `LLM_FAILED` | environment | 3 | A call to the model provider failed, or its answer didn't match the expected shape |
 | `BUDGET_EXCEEDED` | config | 2 | The spend limit for model calls (generating tasks, judging) has been reached |
 | `SHARE_FAILED` | environment | 3 | The share service couldn't be reached, refused the request (its own code is in the message), or answered with something that isn't a share; or replacing a known value broke the bundle's shape (the message names the key) |
+| `ABORTED` | usage | 2 | Only from the programmatic API: the caller's `AbortSignal` stopped the check ([api.md](api.md)). The CLI stops on Ctrl+C itself and exits 130 |
 | `INTERNAL` | internal | 70 | Shakedown detected a state that should be impossible: a bug |
 
 Codes are stable once released; new ones are added as features need them. `shakedown doctor` reports them as failed checks; `shakedown run` stops on them, except a single run's `SANDBOX_FAILED`, which becomes that run's `error` verdict.
@@ -793,6 +825,7 @@ Every document has `schemaVersion`, `ok` and `durationMs`. On success it also ha
 
 | Command | Fields |
 |---|---|
+| `init` | `dir`, `configPath`, `files`: each with `path`, `action` (`created`, `updated` or `unchanged`) and `note` |
 | `doctor` | `checks`: each with `status`, `summary`, and `hint` and `category` when it failed |
 | `run` | `runs`: each with `runId`, `path`, `taskId`, `agent`, `model`, `repeatIndex`, `exitReason`, `verdict`, `costUsd`, `judgeCostUsd`, `durationMs`. Also `skipped`, `stopReason` and `costUsd` (`agents`, `judge`) |
 | `generate` | `path`, `generation` (`generation.json`) |

@@ -12,7 +12,7 @@ import {
   TrajectoryStepSchema,
   type Verdict,
   VerdictSchema,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { writeAtomic } from "./atomic-write.js";
 import { parseHttpRecords } from "./checks.js";
 import type { Secret } from "./secrets.js";

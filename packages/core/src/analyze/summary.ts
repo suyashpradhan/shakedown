@@ -13,7 +13,7 @@ import {
   type TaskManifest,
   type TrajectoryStep,
   type Verdict,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { docsPageOf } from "../check-session/docs-reads.js";
 import { matchesHttpCheck } from "../checks.js";
 import { looksLikeSpec } from "../docs/discover.js";

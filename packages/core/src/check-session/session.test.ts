@@ -11,7 +11,7 @@ import {
   ShakedownError,
   type Verdict,
   type VerdictStatus,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { afterEach, describe, expect, it } from "vitest";
 import type { LoadedConfig } from "../config.js";
 import type { RunGenerationOptions } from "../generate/generation.js";
@@ -709,6 +709,86 @@ describe("runCheckSession", () => {
       ),
     ).rejects.toMatchObject({ code: "DOCS_UNREADABLE" });
     expect(existsSync(join(loaded.paths.outDir, "checks"))).toBe(false);
+  });
+});
+
+describe("runCheckSession with an AbortSignal", () => {
+  it("passes the signal to generation and the runs", async () => {
+    const loaded = project();
+    const controller = new AbortController();
+    const generations: RunGenerationOptions[] = [];
+    const runs: RunAllOptions[] = [];
+    await runCheckSession(
+      options(loaded, {
+        signal: controller.signal,
+        runGeneration: fakeGeneration(["alpha"], 1, generations),
+        runAll: fakeRunAll(() => ({ status: "pass", pages: [] }), runs),
+      }),
+    );
+    expect(generations[0]?.signal).toBe(controller.signal);
+    expect(runs[0]?.signal).toBe(controller.signal);
+  });
+
+  it("starts nothing when already aborted", async () => {
+    const loaded = project();
+    const generations: RunGenerationOptions[] = [];
+    const error = await runCheckSession(
+      options(loaded, {
+        signal: AbortSignal.abort(),
+        runGeneration: fakeGeneration(["alpha"], 1, generations),
+      }),
+    ).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "ABORTED" });
+    expect(generations).toHaveLength(0);
+  });
+
+  it("runs no agents once aborted while writing tasks", async () => {
+    const loaded = project();
+    const controller = new AbortController();
+    const write = fakeGeneration(["alpha"], 1);
+    const runs: RunAllOptions[] = [];
+    const error = await runCheckSession(
+      options(loaded, {
+        signal: controller.signal,
+        runGeneration: async (o) => {
+          const result = await write(o);
+          controller.abort();
+          return result;
+        },
+        runAll: fakeRunAll(() => ({ status: "pass", pages: [] }), runs),
+      }),
+    ).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "ABORTED" });
+    expect(runs).toHaveLength(0);
+  });
+
+  it("analyses nothing once aborted during the runs", async () => {
+    const loaded = project();
+    const controller = new AbortController();
+    const run = fakeRunAll(() => ({ status: "fail", pages: [] }));
+    let classified = 0;
+    const error = await runCheckSession(
+      options(loaded, {
+        signal: controller.signal,
+        analyze: true,
+        runGeneration: fakeGeneration(["alpha"], 1),
+        runAll: async (o) => {
+          const result = await run(o);
+          controller.abort();
+          return result;
+        },
+        createClassifier: (deps) => {
+          const classify = gapClassifier?.(deps);
+          return async (input) => {
+            classified++;
+            if (classify === undefined) throw new Error("no classifier");
+            return classify(input);
+          };
+        },
+      }),
+    ).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "ABORTED" });
+    expect(classified).toBe(0);
   });
 });
 

@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { DockerCliOptions } from "@shakedown-dev/runner";
+import type { DockerCliOptions } from "@shakedownhq/runner";
 import {
   type ArmTally,
   type CheckAnalysis,
@@ -16,7 +16,7 @@ import {
   parseOrThrow,
   SCHEMA_VERSION,
   ShakedownError,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { writeAtomic } from "../atomic-write.js";
 import type { LoadedConfig } from "../config.js";
 import { applyEdits } from "../fix/edits.js";
@@ -85,6 +85,8 @@ export interface VerifyCheckOptions {
   runAll?: (options: RunAllOptions) => Promise<RunAllResult>;
   now?: () => Date;
   onEvent?: (event: VerifyEvent) => void;
+  /** Stops the experiments' runs: verifyCheck throws ABORTED. */
+  signal?: AbortSignal;
 }
 
 export interface CheckExperimentsResult {
@@ -161,6 +163,7 @@ export async function verifyCheck(options: VerifyCheckOptions): Promise<CheckExp
           tasks,
           secrets: options.secrets,
           arms,
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
           ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
           ...(options.labels === undefined ? {} : { labels: options.labels }),
           ...(options.docker === undefined ? {} : { docker: options.docker }),

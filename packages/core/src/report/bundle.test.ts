@@ -9,7 +9,7 @@ import {
   ReportBundleSchema,
   RunDetailSchema,
   SCHEMA_VERSION,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { analyzeCheck } from "../analyze/analysis.js";
 import { exploringRun, manifest, meta } from "../analyze/fixtures.test-helpers.js";

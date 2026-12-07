@@ -1,4 +1,4 @@
-import type { ExecOptions, ExecResult, Sandbox } from "@shakedown-dev/runner";
+import type { ExecOptions, ExecResult, Sandbox } from "@shakedownhq/runner";
 import {
   type CheckSpec,
   type CheckSpecInput,
@@ -6,7 +6,7 @@ import {
   type HttpExchange,
   ShakedownError,
   VerdictSchema,
-} from "@shakedown-dev/schemas";
+} from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
 import { decideVerdict, MAX_MATCH_BYTES, parseHttpRecords, runCheck, runChecks } from "./checks.js";
 

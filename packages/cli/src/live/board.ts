@@ -1,4 +1,4 @@
-import type { PlannedRun, RunEvent, VerdictStatus } from "@shakedown-dev/core";
+import type { PlannedRun, RunEvent, VerdictStatus } from "@shakedownhq/core";
 import { duration, painter, VERDICT_MARKS } from "../format.js";
 
 // The live view's state (ADR 0049): one row per task (and per experiment arm),
