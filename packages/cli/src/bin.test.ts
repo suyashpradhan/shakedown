@@ -45,7 +45,10 @@ describe("shakedown binary", () => {
     it("exits 0 and says ready when everything is in place", () => {
       const result = shakedownIn(dir, env, "doctor");
       expect(result.stdout).toContain("OPENROUTER_API_KEY is set (from .env)");
-      expect(result.stdout).toContain("Ready: all checks passed.");
+      // Images not built yet are warnings, not failures: CI has none built, a dev machine may.
+      expect(result.stdout).toMatch(
+        /^Ready(: all checks passed|, with \d+ warnings? above: nothing to fix first)\.$/m,
+      );
       expect(result.status).toBe(0);
     });
 
