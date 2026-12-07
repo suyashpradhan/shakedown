@@ -6169,13 +6169,24 @@ All 6 breaks are caught:
 - **Fix the user's path, not just the metric.** Widening the counter alone would hide that the tasks came from one page. Saying it at crawl time lets the user restart before paying.
 - **Separate "the tool works" from "the tool found something".** The npm path works. Whether a check finds docs problems depends on the target and the model, and the output now says when it can't tell.
 
-## Fix: the doctor test that only passed on a machine with built images
+## Plan: Phase 7, in-house APIs (ADRs 0069–0072, proposed)
 
-PR #12 made `doctor` say "Ready, with N warnings above" when something only warns. The binary test still expected "Ready: all checks passed.", and passed locally because the proxy and sandbox images were already built. On GitHub they aren't, so `doctor` warns twice and the test failed on both Node versions. PR #12 was merged before its CI reported, so `main` went red.
+The question was: what happens when a team without Docker or OpenRouter wants to check its own API, which needs a key? Two real docs sites framed it. AiPrise has a separate sandbox host with its own keys. Zluri has only production, with `DELETE` on users.
 
-The test now accepts either "Ready" line. It still fails if `doctor` stops saying it's ready, or exits non-zero.
+Reading our own code first changed the plan twice:
 
-### Lesson
+- **Keys were already handled** (ADR 0016): placeholders in the sandbox, the real key swapped in only for its hosts. The gap was *what* a key may do, not *where* it goes. So the first step is a method guard in the proxy (0069), not new secret handling.
+- **Budgets depend on OpenRouter reporting each call's cost.** A self-hosted model endpoint reports none, so "just add a base URL" would make every budget read $0. The provider ADR (0070) requires a price in the config.
+- **The sandbox image itself sets `NO_PROXY=localhost`.** Reaching a server on the user's machine needs a spike before any code (0071).
 
-- **A test that reads the real environment passes or fails with that environment.** Local Docker state (built images) differed from CI's. Either pin the environment in the test or assert only what holds in both.
-- **Wait for CI before merging**, even on a wording change: the local run can't see what the runner sees.
+The four ADRs are marked *proposed*: each becomes *accepted* when its step is built and the spike or test confirms it. The plan is in [roadmap.md](roadmap.md).
+
+### Interview question
+
+**Q: A customer's API has no sandbox. How do you let an AI agent test against it safely?**
+
+**Model answer:**
+- **Enforce, don't ask.** A prompt telling the agent not to write is a hope. The proxy every request already passes through refuses methods the config doesn't allow, and answers with a 403 that says why.
+- **Make safe the default.** Read-only unless the config says otherwise, so forgetting a setting can't delete data. Writes are an explicit opt-in for sandboxes.
+- **Guard the host, not the key.** A guard that only applies when the agent remembers to send the key isn't a guard.
+- **Know the limits.** Method-based rules can't tell a GraphQL query from a mutation, and can't stop a `GET` with side effects. Say so instead of claiming more.
