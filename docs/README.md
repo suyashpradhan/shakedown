@@ -6,6 +6,7 @@ Every page, by what you want to do.
 
 | I want to… | Read |
 |---|---|
+| Explain what Shakedown is, and how it differs | [What is Shakedown?](what-is-shakedown.md) |
 | Check my docs for the first time | [Getting started](getting-started.md) |
 | Look up a command, flag, exit code or error code | [Command reference](cli.md) |
 | Choose models, repeats, spend limits, or give the agent an API key | [Configuration](configuration.md) |
