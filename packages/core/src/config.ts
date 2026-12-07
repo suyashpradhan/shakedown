@@ -129,10 +129,36 @@ function findConfigFile(cwd: string, configPath: string | undefined): string {
   return first;
 }
 
+/**
+ * Imports `url` without Node's MODULE_TYPELESS_PACKAGE_JSON warning for it.
+ * `npm init` writes a package.json with no "type", and a config written with
+ * `import` then makes Node print a four-line warning before loading it as an
+ * ES module anyway. The warning is about the user's project, not a problem,
+ * so it's dropped for this one file during this one import. Every other
+ * warning goes through.
+ */
+export async function importQuietly(url: string): Promise<unknown> {
+  const original = process.emitWarning;
+  const quiet = (warning: string | Error, ...rest: unknown[]): void => {
+    const [first, second] = rest;
+    const code =
+      typeof first === "object" && first !== null && "code" in first ? first.code : second;
+    const text = typeof warning === "string" ? warning : warning.message;
+    if (code === "MODULE_TYPELESS_PACKAGE_JSON" && text.includes(url)) return;
+    Reflect.apply(original, process, [warning, ...rest]);
+  };
+  process.emitWarning = quiet as typeof process.emitWarning;
+  try {
+    return await import(url);
+  } finally {
+    process.emitWarning = original;
+  }
+}
+
 async function importConfig(path: string): Promise<unknown> {
   let module: { default?: unknown };
   try {
-    module = (await import(pathToFileURL(path).href)) as { default?: unknown };
+    module = (await importQuietly(pathToFileURL(path).href)) as { default?: unknown };
   } catch (error) {
     throw new ShakedownError("INVALID_CONFIG", `could not load ${path}: ${messageOf(error)}`, {
       hint: hintForImportError(error),

@@ -5,12 +5,27 @@
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/suyashpradhan/shakedown.git"
+    "url": "git+https://github.com/suyashpradhan/shakedown.git",
+    "directory": "packages/runner"
+  },
+  "homepage": "https://github.com/suyashpradhan/shakedown#readme",
+  "bugs": {
+    "url": "https://github.com/suyashpradhan/shakedown/issues"
   },
   "engines": {
     "node": ">=22.18.0"
   },
   "description": "Docker sandbox, recording proxy and agent adapters for Shakedown runs.",
+  "keywords": [
+    "shakedown",
+    "coding-agents",
+    "ai-agents",
+    "llm",
+    "docs",
+    "documentation",
+    "api",
+    "testing"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -22,7 +37,9 @@
     "src",
     "images",
     "!**/*.test.*",
-    "!images/**/test_*"
+    "!images/**/test_*",
+    "!**/*.test-helpers.*",
+    "!src/fixtures"
   ],
   "dependencies": {
     "@shakedownhq/schemas": "workspace:*",

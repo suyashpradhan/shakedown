@@ -5,12 +5,27 @@
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/suyashpradhan/shakedown.git"
+    "url": "git+https://github.com/suyashpradhan/shakedown.git",
+    "directory": "packages/schemas"
+  },
+  "homepage": "https://github.com/suyashpradhan/shakedown#readme",
+  "bugs": {
+    "url": "https://github.com/suyashpradhan/shakedown/issues"
   },
   "engines": {
     "node": ">=22.18.0"
   },
   "description": "Versioned zod schemas and types for Shakedown tasks, runs, trajectories and reports. Browser-safe.",
+  "keywords": [
+    "shakedown",
+    "coding-agents",
+    "ai-agents",
+    "llm",
+    "docs",
+    "documentation",
+    "api",
+    "testing"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -20,7 +35,8 @@
   "files": [
     "dist",
     "src",
-    "!**/*.test.*"
+    "!**/*.test.*",
+    "!**/*.test-helpers.*"
   ],
   "publishConfig": {
     "access": "public"
