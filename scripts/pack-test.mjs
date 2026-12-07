@@ -2,6 +2,10 @@
 // files into an empty project with npm, and uses them as a user would
 // (ADR 0064). Run after `pnpm build`: `pnpm test:pack`.
 //
+// `--from <dir>` tests tarballs already packed by `changeset pack --out-dir
+// <dir>` instead of packing again. The release workflow uses it, so the files
+// it publishes are the files this tested (ADR 0065).
+//
 // It catches what the repo's own tests can't, because they run inside the
 // workspace: a file left out of `files`, a test file shipped, a `workspace:`
 // version left in, a path that only resolves from the repo.
@@ -21,7 +25,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 const root = join(import.meta.dirname, "..");
 const work = mkdtempSync(join(tmpdir(), "shakedown-pack-test-"));
@@ -29,6 +33,12 @@ const packed = join(work, "packed");
 const project = join(work, "project");
 const failures = [];
 const keep = process.argv.includes("--keep");
+const fromIndex = process.argv.indexOf("--from");
+const from = fromIndex === -1 ? undefined : process.argv[fromIndex + 1];
+if (fromIndex !== -1 && (from === undefined || from.startsWith("--"))) {
+  console.error("--from needs a folder: the --out-dir given to `changeset pack`.");
+  process.exit(2);
+}
 
 function check(ok, what) {
   console.log(`${ok ? "✓" : "✗"} ${what}`);
@@ -61,7 +71,8 @@ const NEEDS = {
 };
 
 try {
-  // 1. Pack: pnpm swaps `workspace:*` for the real version, as `pnpm publish` does.
+  // 1. Pack: pnpm swaps `workspace:*` for the real version, as `pnpm publish`
+  // does. Or, with --from, take the tarballs `changeset pack` already made.
   mkdirSync(packed);
   const published = readdirSync(join(root, "packages"))
     .map((folder) => ({
@@ -78,14 +89,18 @@ try {
   );
   const tarballs = [];
   for (const { folder, json } of published) {
+    const name = `${json.name.replace("@", "").replace("/", "-")}-${json.version}.tgz`;
+    if (from !== undefined) {
+      const file = join(resolve(from), "packages", name);
+      check(existsSync(file), `found ${json.name}@${json.version} in ${from}`);
+      tarballs.push({ folder, json, file });
+      continue;
+    }
     execFileSync("pnpm", ["pack", "--pack-destination", packed], {
       cwd: join(root, "packages", folder),
       stdio: "pipe",
     });
-    const file = join(
-      packed,
-      `${json.name.replace("@", "").replace("/", "-")}-${json.version}.tgz`,
-    );
+    const file = join(packed, name);
     check(existsSync(file), `packed ${json.name}`);
     tarballs.push({ folder, json, file });
   }

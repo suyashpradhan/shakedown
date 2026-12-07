@@ -21,7 +21,8 @@
     "lint": "biome lint .",
     "format": "biome format --write .",
     "changeset": "changeset",
-    "version-packages": "changeset version"
+    "version-packages": "changeset version",
+    "release:first": "node scripts/publish-first.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
