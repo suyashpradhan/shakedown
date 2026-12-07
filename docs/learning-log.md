@@ -5907,3 +5907,74 @@ All 18 breaks are caught:
 - **Prove the bytes.** Record each tarball's sha256 when it's packed and check it again just before publishing. The files published are the files that were installed and tested.
 - **A human gate.** The publish job runs in a GitHub environment that needs the maintainer's approval and only allows `main`. Then turn off token publishing on npm entirely.
 - **Know the gaps.** The first version must be published by hand, because npm can't trust a workflow for a package that doesn't exist yet. Approval in GitHub doesn't protect against a stolen GitHub account; npm's staged publishing, approved with 2FA on npmjs.com, would.
+
+## Step 6.5: starting a project, examples, and the pages a new user reads first
+
+**Date:** 2026-12-07 · **Branch:** `feat/phase-6` · **ADR:** [0066](decisions/0066-starting-a-project-and-examples.md) · **Docs:** [getting-started.md](getting-started.md), [docs index](README.md)
+
+### What we built
+
+- **`shakedown init [dir]`** writes a commented `shakedown.config.ts`, an `.env.example`, and `.gitignore` lines for `.env` and `.shakedown/`. It overwrites nothing and never touches `.env`.
+- **Two examples to copy:**
+  - `examples/library/`: a script that runs a check with `createShakedown()` and fails when the score is too low;
+  - `examples/github-actions/`: a workflow that checks a docs site every week and keeps the report as an artifact.
+- **Community files:** `CONTRIBUTING.md`, `SECURITY.md`, bug and feature issue forms, and a pull request template.
+- **Docs:** `docs/getting-started.md` (from `npx` to the first `view`) and `docs/README.md` (every page, by task).
+- **Tests:** `init.test.ts`, `examples-workflow.test.ts`, `docs-links.test.ts`, the library example type-checked in `api-docs.test.ts`, and `init`, `doctor` and the library example run in the pack test.
+
+### Why
+
+Everything so far assumed a clone of this repository. An npm user starts with nothing: no config, nowhere git-ignored to put a key, and `.shakedown/` (which holds every request their agents made) one `git add .` away from a commit. `init` makes the safe setup the default. The examples show the two ways people use a tool like this beyond the terminal: from code, and on a schedule.
+
+### How it works
+
+- **A config that loads without the package.** The template's only import is `import type`, and it ends in `satisfies ShakedownConfigInput`. Node strips both before running the file, so it loads under `npx`, where `@shakedownhq/core` is in npm's cache rather than the project. An editor that can find the types still gives completion.
+- **`.mts` in a CommonJS project.** Node decides whether a `.ts` file is CommonJS from the nearest `package.json`. `.mts` is always an ES module, so `export default` works either way.
+- **Never overwrite.** Any existing config name wins. New files are opened with the `wx` flag, which fails if the file appeared in the meantime. `.gitignore` gets only the entries it lacks, recognising `x`, `x/`, `/x` and `/x/`.
+- **The workflow example is checked, not run.** It can't run here (it needs a key and a docs site), so a test reads the YAML and checks its rules: read-only permissions, the key passed through `env` and never `${{ }}` inside `run`, the same action SHAs this repository pins, an exact CLI version, `include-hidden-files: true` (or `.shakedown/` is skipped), and a timeout.
+- **Links are tested.** Every relative link and `#anchor` in the repository's markdown must resolve, and the docs index must list every page in `docs/`.
+
+### Manual test
+
+```bash
+pnpm build && node packages/cli/dist/bin.js init /tmp/shakedown-try
+```
+
+```bash
+cd /tmp/shakedown-try && cat shakedown.config.ts .gitignore && node ~/Learnings/shakedown/packages/cli/dist/bin.js doctor
+```
+
+Expect three "Created" lines, then `doctor` showing `✓ Config shakedown.config.ts: 1 model, 1 agent, 3 repeats`. Run `init` again: every line says "Kept". `pnpm test:pack` does the same with the packed packages, and runs the library example with no key: it exits 2 with `MISSING_SECRET`.
+
+### Guards
+
+All 16 breaks are caught:
+
+| Area | Breaks |
+|---|---|
+| `init` | overwrites an existing config; the `.gitignore` check always misses; `.shakedown/` left out; writes `.env`; the template imports a value; a CommonJS project gets `.ts`; a next step printed as plain `shakedown` |
+| Workflow example | write permission; `${{ }}` in `run`; hidden files skipped; an action SHA that differs from ours; `latest` instead of a version |
+| Library example | a type error against the built API |
+| Docs | a broken link; a broken anchor; a page missing from the index |
+
+**Found while writing this:** `init`'s next steps said `shakedown doctor`. After `npx @shakedownhq/cli init` there's no `shakedown` command, and `npx shakedown` fetches an unrelated package. They now say `npx @shakedownhq/cli doctor`, and a test keeps every printed command scoped. The link test also found a broken link in ADR 0053, and the full test run found that `examples.test.ts` took every folder in `examples/` for a task project; it now looks for a `tasks/` folder.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| The config schema changes in a way the template doesn't follow | `init.test.ts` and the pack test fail to load the config | Update the template with the schema |
+| A release ships but the workflow example still pins the old version | Copies run the old CLI | Bump `SHAKEDOWN_VERSION` after each release |
+| Private vulnerability reporting is off | SECURITY.md's link leads nowhere | Turn it on in the repository's security settings |
+| A heading is renamed | `docs-links.test.ts` names every link to it | Update the links |
+
+### Interview question
+
+**Q: You're writing a CLI's `init` command. What does it do, and what must it never do?**
+
+**Model answer:**
+- **Do the safe setup people skip.** Write a working config and ignore the secrets file and any output that holds sensitive data. The `.gitignore` lines are the part people forget, and they're what keeps keys out of commits.
+- **Never destroy anything.** Don't overwrite: check first, and open new files exclusively (`wx`) so a race can't clobber one. Make it idempotent, so running it twice is harmless. Add only the `.gitignore` lines that are missing.
+- **Never handle the secret.** Don't prompt for the key or write `.env`: a prompt can end up in shell history or logs, and a written `.env` can be committed before it's ignored. Write `.env.example` and tell the user to copy it.
+- **Work where it will actually run.** Under `npx` the package isn't installed in the project, so the generated config mustn't import it at runtime (`import type` only), and every command it prints must work there too.
+- **Test it as users get it.** Run `init` from the packed package, then load what it wrote.

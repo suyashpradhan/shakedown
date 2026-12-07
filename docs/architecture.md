@@ -2,7 +2,7 @@
 
 The current picture of how Shakedown is built. Updated whenever a step changes it. The reasoning behind each choice lives in the [decision records](decisions/); this page links to them rather than repeating them.
 
-**State as of 2026-12-03 (end of Phase 0):** the monorepo, build, tests, CI and the `shakedown` entry point exist. Everything marked *planned* below is design, not code.
+**State as of 2026-12-07 (Phase 6):** everything below is built. The share service is written but not deployed.
 
 ## System overview
 

@@ -169,7 +169,13 @@ SHAKEDOWN_BUILD_CALIBRATION=1 pnpm vitest run packages/core/src/calibration/buil
 
 ## Examples
 
-[`examples/`](examples/) has two projects to run or copy: Open-Meteo (no key) and Stripe (test mode). They have five tasks between them, each with a reference solution that proves the task is fair. [examples/README.md](examples/README.md) says how to run them.
+[`examples/`](examples/) has four:
+
+- two task projects to run or copy, Open-Meteo (no key) and Stripe (test mode), with five tasks between them, each with a reference solution that proves the task is fair;
+- a script that runs a check from code with `@shakedownhq/core`;
+- a GitHub Actions workflow that checks a docs site every week.
+
+[examples/README.md](examples/README.md) says how to run them.
 
 ## Repository layout
 
@@ -180,25 +186,35 @@ packages/
   core/       The programmatic API; everything else                @shakedownhq/core
   cli/        The `shakedown` command                              @shakedownhq/cli
   dashboard/  Local web UI, bundled into the CLI                   private
-examples/     Runnable projects: Open-Meteo and Stripe tasks, with reference solutions
+examples/     Task projects (Open-Meteo, Stripe), a library script, a GitHub Actions workflow
 docs/
+  README.md         Every page, by task
+  getting-started.md  From install to the first check, with npm
   architecture.md   How it fits together
   cli.md            Commands, flags, exit codes
   configuration.md  shakedown.config.ts, keys and secrets
   tasks.md          Task folders: task.yaml, prompt.md, fixtures, checks
   report-format.md  On-disk and report formats
+  api.md            The programmatic API
+  releasing.md      How a release reaches npm
   decisions/        Architecture decision records (ADRs)
   learning-log.md   What each build step does and why
 ```
 
 ## Documentation
 
+[docs/README.md](docs/README.md) lists every page by what you want to do.
+
+- [Getting started](docs/getting-started.md), with the published package
 - [Architecture](docs/architecture.md)
 - [CLI reference](docs/cli.md)
 - [Configuration](docs/configuration.md)
 - [Task format](docs/tasks.md)
+- [Programmatic API](docs/api.md)
 - [Calibrating the judge](docs/calibration.md)
 - [Report and artifact formats](docs/report-format.md)
+- [Releasing](docs/releasing.md)
+- [Contributing](CONTRIBUTING.md) and [security policy](SECURITY.md)
 - [Decision records](docs/decisions/)
 - [Learning log](docs/learning-log.md)
 

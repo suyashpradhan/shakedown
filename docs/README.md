@@ -1,0 +1,29 @@
+# Shakedown docs
+
+Every page, by what you want to do.
+
+## Use it
+
+| I want to… | Read |
+|---|---|
+| Check my docs for the first time | [Getting started](getting-started.md) |
+| Look up a command, flag, exit code or error code | [Command reference](cli.md) |
+| Choose models, repeats, spend limits, or give the agent an API key | [Configuration](configuration.md) |
+| Write my own tasks, or understand generated ones | [Task format](tasks.md) |
+| Run a check from my own code | [Programmatic API](api.md), [example](../examples/library/) |
+| Run a check every week in CI | [GitHub Actions example](../examples/github-actions/) |
+| Read the files a check writes | [Report and artifact formats](report-format.md) |
+| Measure whether the judge agrees with a person | [Calibrating the judge](calibration.md) |
+
+## Work on it
+
+| I want to… | Read |
+|---|---|
+| Set up the repository and send a change | [Contributing](../CONTRIBUTING.md) |
+| Report a security problem | [Security policy](../SECURITY.md) |
+| See how the pieces fit together | [Architecture](architecture.md) |
+| Know why something is built the way it is | [Decision records](decisions/) |
+| Publish a release | [Releasing](releasing.md) |
+| Follow how it was built, step by step | [Learning log](learning-log.md) |
+
+The examples are listed in [examples/](../examples/).
