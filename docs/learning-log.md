@@ -6168,3 +6168,14 @@ All 6 breaks are caught:
 - **Look at what the numbers are made of.** "0.0 docs pages" on runs that had fetched docs pages meant the counter's rule, not the agents, was wrong for this URL.
 - **Fix the user's path, not just the metric.** Widening the counter alone would hide that the tasks came from one page. Saying it at crawl time lets the user restart before paying.
 - **Separate "the tool works" from "the tool found something".** The npm path works. Whether a check finds docs problems depends on the target and the model, and the output now says when it can't tell.
+
+## Fix: the doctor test that only passed on a machine with built images
+
+PR #12 made `doctor` say "Ready, with N warnings above" when something only warns. The binary test still expected "Ready: all checks passed.", and passed locally because the proxy and sandbox images were already built. On GitHub they aren't, so `doctor` warns twice and the test failed on both Node versions. PR #12 was merged before its CI reported, so `main` went red.
+
+The test now accepts either "Ready" line. It still fails if `doctor` stops saying it's ready, or exits non-zero.
+
+### Lesson
+
+- **A test that reads the real environment passes or fails with that environment.** Local Docker state (built images) differed from CI's. Either pin the environment in the test or assert only what holds in both.
+- **Wait for CI before merging**, even on a wording change: the local run can't see what the runner sees.
