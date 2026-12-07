@@ -70,10 +70,15 @@ test("moves through a page with the keys", async ({ page }) => {
   await expect(filter).not.toBeFocused(); // the keys work again
   await expect(cards).toHaveCount(2);
 
-  // Enter opens the selected task's first run.
+  // Enter opens the selected task's first run, and its page loads: waiting
+  // for the heading means a failed request for the run can't slip past the
+  // end of the test.
   await press(page, "j");
   await press(page, "Enter");
-  await expect(page).toHaveURL(/\/runs\/run-\d+$/);
+  await expect(page).toHaveURL(`${CHECK}/runs/run-1`);
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Print tomorrow's hourly temperature for Berlin" }),
+  ).toBeVisible();
 });
 
 test("? shows the shortcuts, and the digits switch tabs", async ({ page }) => {
