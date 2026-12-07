@@ -6239,3 +6239,37 @@ A key now limits *what* its hosts may receive, not only *where* it goes. `secret
 - **Failing closed beats failing open when the cost is someone's production data.** A forgotten setting should cost a confusing 403, not a deleted user.
 - **The break is loud and cheap to fix.** The refusal names the method, the host and what's allowed. The changeset and docs name the one-line fix.
 - **We're at 0.x.** This is the time to choose a safe default, before many configs exist.
+
+## Step 7.2: models from any provider (ADR 0070)
+
+A model is now a provider, an id and a price. `openrouter`, `openai`, `anthropic` and `ollama` are presets; `custom` takes any address that speaks OpenAI's or Anthropic's format. The same setting covers the agents in the sandbox and Shakedown's own calls (`helperModel`), all inside `@shakedownhq/core`.
+
+### What I learned building it
+
+- **Two wire formats cover almost everything.** OpenAI's chat completions is spoken by OpenAI, Ollama, vLLM, LiteLLM and most company gateways; Anthropic's Messages by Anthropic. So a provider is a table row (address, key name, format), not code. The official AI SDK add-ons do the protocol work, including structured output, which our gateway already relies on.
+- **Spend limits need a cost, and only OpenRouter reports one.** Everyone else reports tokens. So `price` is required, and cost is tokens × price, for our own calls and for the agents. "Free" is allowed, and `doctor` says plainly that no spend limit applies then.
+- **Verify the tool, don't trust the docs.** Before writing the agent side, I ran OpenCode in the sandbox against a fake model server: does it load the provider offline, and does it charge from a declared price? It does: 1M in and 0.5M out at $0.40/$1.60 came back as exactly $1.20. That experiment became a permanent sandbox test, which also shows the run's spend limit stopping on it.
+- **Defaults decide who can use it.** The proposal kept OpenRouter as the default for Shakedown's own calls. That would have made an Anthropic-only team find an OpenRouter key anyway. Now, without `helperModel`, Shakedown's own calls use the first agent model unless that's on OpenRouter.
+- **Files that can be shared must not carry addresses.** A company gateway's hostname is internal information. Runs and checks record provider, id and price only; `verify` looks the full model up in the config again. A break check (record the whole model) was caught by a test.
+- **One variable, one role.** A key that is both a model's key and a product key would need two sets of hosts and methods. Refusing it at config load is simpler and safer than merging them.
+- **Watch for breaks that don't compile.** Two of the first break checks failed the type checker, which proves nothing about the tests. I rewrote them to compile, and the tests caught them.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Wrong price in the config | Budgets stop too early or too late | Fix `price`; the run's meta records the price used |
+| A gateway that doesn't support `json_schema` structured output | Shakedown's own calls fail with "didn't match the expected shape" | Use a model or gateway that supports structured outputs |
+| Ollama for the agents | Refused before Docker starts: the sandbox can't reach this machine | Use it as `helperModel`; agents on local models wait for ADR 0071 |
+| A model key also listed in `secrets` | `INVALID_CONFIG` at load | Put the product's copy of the key in a second variable |
+| A custom gateway over plain `http://` | The proxy won't swap the key (keys only over HTTPS, ADR 0027), so the gateway gets the placeholder | Use HTTPS, or a keyless server |
+
+### Interview question
+
+**Q: Why not ship a built-in price table, like many tools do?**
+
+**Model answer:**
+- **It goes stale the day a vendor changes prices**, and a stale price is a wrong spend limit, which is the one thing a budget must not be.
+- **Gateways and self-hosted models have no public price at all.** The user knows what they pay; we don't.
+- **The price is recorded with every run**, so a wrong one is visible and the cost can be recomputed.
+- **OpenRouter is the exception because it reports real cost per call**, so there we use the provider's number, not ours.

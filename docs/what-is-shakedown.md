@@ -91,7 +91,7 @@ Today: `npx @shakedownhq/cli check <docs URL>`, with Node and Docker. Planned ([
 Honest limits, so nobody over-sells it:
 
 - It needs a **container engine** (Docker, OrbStack, Colima; Podman is planned), because the agent is untrusted code and the sandbox is the safety boundary. There is deliberately no "no sandbox" mode.
-- Models go through **OpenRouter** today. Direct OpenAI, Anthropic, Ollama and company gateways are planned, inside the same package (Phase 7).
+- Models can be on **OpenRouter, OpenAI, Anthropic, Ollama or any OpenAI- or Anthropic-format gateway**, all in the same package. Agents can't use a model on your own machine yet (they run in a sandbox); a local model can do Shakedown's own work. Reaching local and private hosts is next (Phase 7).
 - The sandbox can run **JavaScript and shell** tasks today. Python, Go and React toolchains are planned (Phase 8). React Native can be built and typechecked, but not run on a device.
 - A score depends on the model: strong models already know famous APIs and may pass without reading the docs. Shakedown says so when it sees it.
 
@@ -101,9 +101,9 @@ The architecture choices that shape the product, newest first. Each links to its
 
 | Date | Decision | Why it matters |
 |---|---|---|
+| 2026-12-08 | **Models from any provider, inside core** ([0070](decisions/0070-models-from-any-provider.md), accepted, built) | OpenAI, Anthropic, Ollama, OpenRouter or any gateway, with no extra package. Two wire formats cover them all, and spend limits work from the price in the config |
 | 2026-12-07 | **Keys are read-only by default** ([0069](decisions/0069-read-only-keys.md), accepted, built) | An agent can't change a production API's data by accident: the proxy refuses writes unless the config allows them |
 | 2026-12-07 | **Phase 8 planned: delivery to any team** (ADRs [0073](decisions/0073-one-public-package.md)–[0076](decisions/0076-delivery-channels.md), proposed) | One package to install, YAML or JSON configs, toolchains for Python, Go and React, a GitHub Action and a container image |
-| 2026-12-07 | **Models from any provider, inside core** ([0070](decisions/0070-models-from-any-provider.md), proposed, revised) | OpenAI, Anthropic, Ollama, OpenRouter or any gateway, with no extra package to install |
 | 2026-12-07 | **Phase 7 planned: in-house APIs** (ADRs [0069](decisions/0069-read-only-keys.md)–[0072](decisions/0072-docker-compatible-engines-only.md), proposed) | Keys are read-only by default. Local and private hosts. Docker-compatible engines instead of dropping the sandbox |
 | 2026-12-07 | **Warn when a check reads only one page** ([0068](decisions/0068-narrow-read-warning.md)) | Keeps a high score from hiding that the tasks came from a single page |
 | 2026-12-07 | **Published to npm as `@shakedownhq/*`** ([0062](decisions/0062-npm-scope.md), [0065](decisions/0065-release-workflow.md)) | Anyone with Node can run `npx @shakedownhq/cli check <url>` |
