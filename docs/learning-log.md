@@ -6190,3 +6190,22 @@ The four ADRs are marked *proposed*: each becomes *accepted* when its step is bu
 - **Make safe the default.** Read-only unless the config says otherwise, so forgetting a setting can't delete data. Writes are an explicit opt-in for sandboxes.
 - **Guard the host, not the key.** A guard that only applies when the agent remembers to send the key isn't a guard.
 - **Know the limits.** Method-based rules can't tell a GraphQL query from a mutation, and can't stop a `GET` with side effects. Say so instead of claiming more.
+
+## Plan: delivery to any team (ADRs 0073–0076, proposed; 0070 revised)
+
+The user set three constraints: one install, any model without a new package, and any codebase. Working through them separated two meanings of "any codebase":
+
+- **The team's own language.** A Python or Go team shouldn't need Node to run us. Because every user already needs a container engine, the container image (0076) removes Node for free, and the GitHub Action removes setup altogether. A YAML or JSON config (0074) means they don't write TypeScript.
+- **The language the docs are for.** This is the bigger gap: the sandbox has only Node, so docs for a Python SDK or a React library couldn't be tested at all. Toolchain profiles (0075) fix that, keeping the safety parts in one base image that custom images must build on.
+
+ADR 0070 was revised before acceptance: instead of one `openai-compatible` provider, core speaks two protocols (OpenAI's, Anthropic's) with presets on top. That covers every provider without a new Shakedown package.
+
+### Interview question
+
+**Q: Your tool is an npm package. How do non-JavaScript teams use it?**
+
+**Model answer:**
+- **Separate the runner's language from the target's language.** The team's language decides how they *run* the tool. The docs' language decides what the *sandbox* must contain. They need different fixes.
+- **Use what users already have.** The tool needs Docker anyway, so shipping it as a container image needs nothing more on their side, and a GitHub Action needs nothing at all.
+- **Meet them where the work happens.** Docs change in pull requests, so results belong in the pull request.
+- **Keep safety in one place.** Per-language images share one base with the proxy settings and certificate, and custom images must start from it.
