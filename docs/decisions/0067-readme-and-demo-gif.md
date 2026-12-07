@@ -41,7 +41,7 @@ The GIF is `docs/assets/demo.gif`, with a caption under it that gives the real n
 
 ## Consequences
 
-- The GIF shows "Shakedown 0.0.0" in the share banner, because that's the version today. Re-recording after 0.1.0 is one command, as long as the bundle is kept or written again from a scored copy.
+- The share banner shows the version that wrote the bundle (`shakedownVersion`), not the version that serves it, so re-recording after a release means writing the bundle again with `share --dry-run` first. The first GIF showed 0.0.0; it was re-recorded from a fresh bundle after 0.1.0 was published (2026-12-07).
 - The README's quick start doesn't work until 0.1.0 is published; the status line says so and points to running from a clone.
 - A dashboard change can make the GIF out of date without failing any test. The script fails if a page it clicks through has changed shape, so re-recording finds that.
 - The recording isn't run in CI: it needs ffmpeg and real check data, which isn't in the repository.
