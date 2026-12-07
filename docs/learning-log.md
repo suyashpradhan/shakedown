@@ -6093,3 +6093,33 @@ All 3 breaks are caught: `record-demo.mjs` skipping argument 0 again, `process.e
 - **Use the real artifact, the real way.** Pack the packages, install them with npm in an empty folder, and follow the docs word for word. Don't use the repo's own build or your shell history.
 - **Write down every friction, not just failures:** a hint you can't follow, a step the docs skip, an error that doesn't say what to do.
 - **Turn findings into tests where you can,** so the next walkthrough starts further on. Say plainly what the walkthrough didn't cover (here, the paid sandbox run).
+
+## Fix: the smoke test that failed on GitHub since Phase 4
+
+**Date:** 2026-12-07 · **Branch:** `fix/e2e-run-detail`
+
+### What we did
+
+- **Found why CI was red on `main`.** In "moves through a page with the keys", Enter on the first task card opens run-1. The e2e output (`e2e/output.ts`) only wrote run-6, so the request for run-1 got a 404, and the `page-errors.ts` fixture fails a test on any console error. Locally the test ended before the response came back, so it passed. GitHub's slower runners got the 404 before the test ended. Because the job stops at the first failed step, the `pnpm test:pack` step after it had never run in CI.
+- **Wrote run-1 into the output**, as a pass of the hourly forecast, which is how the check lists it.
+- **Made the test wait for the run page's heading**, and assert the exact URL instead of `run-\d+`. The heading only renders once the run has loaded, so a failed request can't slip past the end of the test any more.
+
+### Guards
+
+Removing run-1 from the output makes the test fail in both ways: the heading never appears, and the fixture reports the 404.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A test navigates to data the output doesn't have | Passes locally, fails on slower machines | End each navigation by waiting for content that needs the data |
+| `pnpm test:pack` now runs in CI for the first time | It could fail on GitHub for its own reasons | It passed locally in `pnpm release:first`; read the log if it fails |
+
+### Interview question
+
+**Q: A test passes on your machine and fails in CI. How do you find out why?**
+
+**Model answer:**
+- **Treat it as a race until proven otherwise.** Look for something the test triggers but doesn't wait for: a request, a timer, an animation. A faster machine finishes the test before the slow part happens.
+- **Make the race happen locally.** Here, waiting for `networkidle` at the end of the test showed the 404 every time.
+- **Fix the cause, then make the test wait for it.** The missing data was the bug. The loose assertion (`run-\d+`, no wait) is why it hid. A test should end on something that proves the work it started is done.

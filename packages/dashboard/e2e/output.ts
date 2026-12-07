@@ -7,11 +7,29 @@ import { bundle, laterBundle, runDetail, shareBundle } from "../src/testing/fixt
 // test fixtures, written as the files `shakedown check` saves, so the real
 // `shakedown view` reads them through core's real readers.
 
-/** Writes two checks of one site, and one run, under `<dir>/checks` and `<dir>/runs`. */
+/**
+ * Writes two checks of one site, and two runs, under `<dir>/checks` and
+ * `<dir>/runs`: run-6, which the findings link to, and run-1, which Enter
+ * opens from the first task card. A run the page asks for and can't find is a
+ * 404 in the console, which fails the test (page-errors.ts).
+ */
 export function writeOutput(dir: string): void {
   rmSync(dir, { recursive: true, force: true });
   for (const report of [bundle(), laterBundle()]) writeCheck(dir, report);
   writeRun(dir, runDetail());
+  writeRun(dir, firstRun());
+}
+
+/** Run-1 as the check lists it: a pass of the hourly forecast. */
+function firstRun(): RunDetail {
+  const base = runDetail();
+  const at = { runId: "run-1" };
+  return {
+    ...base,
+    ...at,
+    meta: { ...base.meta, ...at, taskId: "hourly-forecast", repeatIndex: 0 },
+    verdict: base.verdict && { ...base.verdict, ...at, status: "pass", reasons: [] },
+  };
 }
 
 /** Writes a share bundle of the first check, as `shakedown share --dry-run` would (ADR 0059). */
