@@ -5758,3 +5758,71 @@ All 24 breaks are caught:
   I combined the caller's signal with each using `AbortSignal.any`, instead of building a second stop mechanism.
 - **One distinct error, and an audit.** Everything throws `ABORTED`. The steps that keep going after one failure each catch specific codes, and I checked every `catch` so none swallows it. Checks between steps are the backstop.
 - **Cleanup stays in `finally`.** A cut run rethrows through the same path as "Docker disappeared", so containers are removed and the run is saved as unfinished. Tests break each link on purpose, and the containers-gone case runs against real Docker in CI.
+
+## Step 6.3: the packages as npm users get them
+
+**Date:** 2026-12-07 · **Branch:** `feat/phase-6` · **ADR:** [0064](decisions/0064-packaging-and-pack-test.md)
+
+### What we built
+
+- **Fixes for five problems that only show after packing:**
+  - test helpers in core, and test fixtures in runner, would have been published;
+  - no README or LICENSE in any package;
+  - no homepage, bugs link, keywords or repository folder in the manifests;
+  - a Node warning when a user's TypeScript config uses `import` in a project whose `package.json` has no `"type"`.
+- **`scripts/pack-test.mjs`** (`pnpm test:pack`, and a CI step). It packs the four published packages, checks what's inside, installs them with npm into an empty project, and uses them: the command, `doctor` with a TypeScript config, the library, and the dashboard.
+
+### Why
+
+All 1,100 tests run inside the workspace, where pnpm links the packages to their source folders. A user gets something else: four tarballs holding only what each `files` list lets through. A package can pass every test and still be broken on npm. Before 6.4 publishes anything, something has to test what is actually published.
+
+### How it works
+
+- **Pack like a publish.** `pnpm pack` does what `pnpm publish` does to the manifest: `workspace:*` becomes the real version. The script reads each tarball's `package.json` back to check that.
+- **Install like a user.** The project is made the way `npm init` leaves one: a `package.json` with no `"type"`. That's how the Node warning showed up. Our own repo has `"type": "module"`, so we never saw it.
+- **Use it, don't just list it.** A file list can look right and still break at run time: a path that only resolves from the repo, or a missing dashboard asset. So the script runs the installed `shakedown` and imports the installed library.
+- **The warning fix is narrow.** `importQuietly` replaces `process.emitWarning` only while one `import()` runs. It drops a warning only if its code is `MODULE_TYPELESS_PACKAGE_JSON` and it names the file being loaded. Then it puts the original back in `finally`.
+- **Free and offline from your accounts.** No Docker, no key: `doctor` reports both missing, and the library call gets a signal that's already aborted, so it stops before anything costs money. It does need the npm registry for third-party dependencies.
+
+### Manual test
+
+```bash
+pnpm test:pack
+```
+
+It prints a ✓ line per check, 31 in all, and ends with "The packed packages install and work." To keep the temp folder and look around it, run `pnpm test:pack --keep`.
+
+To see the warning a user would have seen, make an empty folder with `npm init -y`, install the tarballs, add a `shakedown.config.ts` that imports from `@shakedownhq/core`, and run `npx shakedown doctor` on the commit before this one.
+
+### Guards
+
+All 7 breaks are caught:
+
+| Break | Caught by |
+|---|---|
+| Core's `files` no longer leaves out test helpers | "ships no tests, fixtures or local files" |
+| Runner's `files` no longer includes `images` | "ships what it needs: missing package/images/…" |
+| Runner ships the Python proxy test | "ships no tests…" |
+| Runner ships `src/fixtures` | "ships no tests…" |
+| Config loading uses plain `import()` again | "loading it prints no Node warning" |
+| The CLI ships only `dist/*.js` | "missing package/dist/dashboard/index.html", and the command fails |
+| A package's LICENSE differs from the root one | "ships the repo's LICENSE, unchanged" |
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A new file a package needs isn't in `files` | Repo tests pass; the pack test or users fail | Add it to `files`, and to the script's `NEEDS` |
+| The root LICENSE changes | The pack test fails on every package | Copy it into each package |
+| The npm registry is down | The install step fails in CI | Re-run; nothing in our code changed |
+| Node renames the warning code | The warning comes back; the pack test fails | Match the new code in `importQuietly` |
+
+### Interview question
+
+**Q: Your monorepo's tests all pass. How do you know the packages you publish actually work?**
+
+**Model answer:**
+- **The workspace hides the problems.** Inside a monorepo, packages link to their source folders. Every file is visible, and `workspace:` versions resolve. So a missing file, a shipped test file, or a path that only works from the repo can't fail there.
+- **Test the artifact, not the source.** I pack each package the way publish does, then install the tarballs with npm into an empty project shaped like a new user's. Then I run the installed binary and import the installed library. That checks the `files` lists, the rewritten versions, the bin entry and the runtime paths together.
+- **Check contents both ways.** The script lists files each package must ship (the runner's Docker image files) and patterns none may ship (tests, fixtures, `.env`). It runs in CI, so a broken package fails a pull request instead of a release.
+- **It found real problems.** Test helpers and fixtures would have been published. There was no README or LICENSE. A user-facing Node warning only showed up in a project without `"type": "module"`, which ours has.

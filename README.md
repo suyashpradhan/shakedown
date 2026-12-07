@@ -104,6 +104,7 @@ pnpm install
 | `pnpm test` | Build, then run all tests (Vitest) |
 | `pnpm test --project core` | Tests for one package |
 | `pnpm test:e2e` | Build, then drive the dashboard in Chromium against the real `shakedown view` (Playwright). Once per machine: `pnpm exec playwright install chromium` ([ADR 0055](docs/decisions/0055-dashboard-smoke-test.md)) |
+| `pnpm test:pack` | Clean build, pack the published packages, install them with npm in an empty folder and use them as a user would. Needs the npm registry, not Docker ([ADR 0064](docs/decisions/0064-packaging-and-pack-test.md)) |
 | `pnpm check` | Lint, format check and import order (Biome), read-only |
 | `pnpm check:fix` | Apply safe fixes |
 | `pnpm shakedown --help` | Build and run the CLI from source |
