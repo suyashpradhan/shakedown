@@ -11,6 +11,9 @@ name: Release
 # 4. `publish` waits for a maintainer to approve the `npm` environment, then
 #    publishes those same files with npm trusted publishing: no stored token,
 #    provenance included. It also tags the release and makes a GitHub release.
+# 5. After a publish, `image` builds the container image from the same commit,
+#    pushes it to ghcr.io with the same version, and signs its provenance.
+#    `action-tag` moves the GitHub Action's major tag (v0) to the release.
 #
 # The very first version is published by hand, because npm can only trust a
 # workflow for a package that already exists.
@@ -174,3 +177,79 @@ jobs:
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           publish-script: pnpm exec changeset publish --from-pack-dir release
+
+  image:
+    name: Publish the container image
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write # sign the provenance attestation
+      attestations: write # store it
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The image carries the version just published to npm, built from the
+      # same commit (ADR 0076).
+      - name: Read the version
+        id: version
+        run: echo "version=$(node -p "require('./packages/shakedown/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      # arm64 too, for Apple silicon and arm Linux machines. Emulated, so the
+      # build is slow but needs no second runner.
+      - name: Set up arm64 emulation and a multi-platform builder
+        run: |
+          docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
+          docker buildx create --use --name shakedown-release
+
+      - name: Log in to the GitHub container registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+
+      - name: Build and push
+        id: build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          image=ghcr.io/suyashpradhan/shakedown
+          docker buildx build . --file container/Dockerfile \
+            --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$image:$VERSION" --tag "$image:latest" \
+            --metadata-file "$RUNNER_TEMP/image.json" --push
+          echo "name=$image" >> "$GITHUB_OUTPUT"
+          echo "digest=$(node -p "require(process.argv[1])['containerimage.digest']" "$RUNNER_TEMP/image.json")" >> "$GITHUB_OUTPUT"
+
+      - name: Sign where the image came from
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.build.outputs.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+  action-tag:
+    name: Move the Action's major tag
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # move the tag
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # `uses: suyashpradhan/shakedown/action@v0` follows each 0.x release.
+      - name: Point v<major> at this release
+        run: |
+          version="$(node -p "require('./packages/shakedown/package.json').version")"
+          tag="v${version%%.*}"
+          git tag --force "$tag"
+          git push --force origin "refs/tags/$tag"
