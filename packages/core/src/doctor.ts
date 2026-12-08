@@ -2,11 +2,14 @@ import { dirname, isAbsolute, relative } from "node:path";
 import {
   type DockerVersion,
   dockerVersion,
+  type HostProbe,
+  type HostTarget,
   type ImageSpec,
   imageExists,
   imageRef,
   OPENCODE_VERSION,
   PROXY_IMAGE,
+  probeHosts,
   SANDBOX_IMAGE,
 } from "@shakedownhq/runner";
 import {
@@ -17,6 +20,7 @@ import {
 } from "@shakedownhq/schemas";
 import { type LoadedConfig, loadConfig } from "./config.js";
 import { helperModelOf, isLoopback, resolveModel } from "./model-providers.js";
+import { hostTargets, reachabilityChecks, tasksIfAny } from "./reachability.js";
 import { inspectSecrets, liveKeyHint, MISSING_SECRET_HINT, readEnvFile } from "./secrets.js";
 
 /** The lowest Node version Shakedown supports (`engines` in package.json, ADR 0015). */
@@ -47,11 +51,14 @@ export interface DoctorOptions {
   probeDocker?: () => Promise<DockerVersion>;
   /** Default: `docker image inspect`. Tests pass a stand-in. */
   probeImage?: (ref: string) => Promise<boolean>;
+  /** Default: a container from the proxy image (ADR 0071). Tests pass a stand-in. */
+  probeHosts?: (targets: readonly HostTarget[]) => Promise<HostProbe[]>;
 }
 
 /**
  * Checks that this machine and project can run Shakedown: Node, Docker, the
- * images, the config file and every key the config needs. Expected problems become
+ * images, the config file, every key the config needs, and whether Docker
+ * reaches the hosts a run needs. Expected problems become
  * failed checks rather than errors, so one run reports all of them. Key
  * values are never part of the report, only their names and where they came from.
  */
@@ -61,9 +68,15 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorChec
   const checks: DoctorCheck[] = [checkNode(options.nodeVersion ?? process.versions.node)];
   const docker = await checkDocker(options.probeDocker ?? (() => dockerVersion()));
   checks.push(docker);
+  // The reachability probe runs in a proxy container, so it needs both.
+  let proxyReady = false;
   if (docker.status === "pass") {
     const probe = options.probeImage ?? ((ref) => imageExists(ref));
-    for (const image of IMAGES) checks.push(await checkImage(image, probe));
+    for (const image of IMAGES) {
+      const check = await checkImage(image, probe);
+      if (image.spec === PROXY_IMAGE) proxyReady = check.status === "pass";
+      checks.push(check);
+    }
   } else {
     checks.push({ status: "skip", summary: "Images: checked once Docker is reachable" });
   }
@@ -73,7 +86,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorChec
     loaded = await loadConfig({ cwd, configPath: options.configPath });
   } catch (error) {
     checks.push(failure(error));
-    checks.push({ status: "skip", summary: "Keys: checked once the config loads" });
+    checks.push({ status: "skip", summary: "Keys and hosts: checked once the config loads" });
     return checks;
   }
   checks.push({
@@ -82,7 +95,28 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorChec
   });
   checks.push(...checkModels(loaded));
   checks.push(...checkSecrets(loaded, env));
+  checks.push(...(await checkHosts(loaded, proxyReady, docker.status === "pass", options)));
   return checks;
+}
+
+/** Whether Docker reaches each host a run needs (ADR 0071), or why that wasn't checked. */
+async function checkHosts(
+  loaded: LoadedConfig,
+  proxyReady: boolean,
+  dockerReady: boolean,
+  options: DoctorOptions,
+): Promise<DoctorCheck[]> {
+  if (!dockerReady) return [{ status: "skip", summary: "Hosts: checked once Docker is reachable" }];
+  if (!proxyReady) {
+    return [{ status: "skip", summary: "Hosts: checked once the proxy image is built" }];
+  }
+  const targets = hostTargets(loaded, tasksIfAny(loaded));
+  try {
+    return reachabilityChecks(await (options.probeHosts ?? ((t) => probeHosts(t)))(targets));
+  } catch (error) {
+    if (!(error instanceof ShakedownError)) throw error;
+    return [{ status: "warn", summary: `Hosts: not checked: ${error.message}`, hint: error.hint }];
+  }
 }
 
 function checkNode(version: string): DoctorCheck {

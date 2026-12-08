@@ -57,6 +57,14 @@ export {
   servedRoute,
 } from "./proxy.js";
 export {
+  type HostProbe,
+  type HostTarget,
+  PROBE_TIMEOUT_SEC,
+  type ProbeHostsOptions,
+  probeHosts,
+  type Reachability,
+} from "./reachability.js";
+export {
   closeAllRunEnvironments,
   DEFAULT_LIMITS,
   type ExecOptions,
