@@ -24,7 +24,9 @@ FROM node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec
 COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=build /opt/shakedown /opt/shakedown
 RUN ln -s /opt/shakedown/dist/bin.js /usr/local/bin/shakedown && chmod +x /opt/shakedown/dist/bin.js
-ENV NODE_ENV=production
+# SHAKEDOWN_IN_CONTAINER changes hints that only make sense on a host.
+ENV NODE_ENV=production \
+    SHAKEDOWN_IN_CONTAINER=1
 LABEL org.opencontainers.image.title="Shakedown" \
       org.opencontainers.image.description="Sends coding agents through your docs, finds why they fail, and tests fixes." \
       org.opencontainers.image.source="https://github.com/suyashpradhan/shakedown" \
