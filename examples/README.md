@@ -4,14 +4,15 @@
 |---|---|
 | [`open-meteo/`](open-meteo/) | A project with hand-written tasks for [Open-Meteo](https://open-meteo.com/en/docs), a free weather API with no key: `current-temperature` (easy), `hourly-forecast-csv` (medium), `historical-max-temperature` (hard) |
 | [`stripe/`](stripe/) | The same for [Stripe](https://docs.stripe.com/) in test mode, with the product's key kept out of the sandbox: `create-customer` (easy), `checkout-session` (medium). Needs `STRIPE_SECRET_KEY`, a test-mode key (`sk_test_…`) |
+| [`in-house-api/`](in-house-api/) | An internal API on your machine, with its own docs and key, checked with writes allowed and read-only: `list-design` (read), `add-member` (write). Needs only a made-up `TEAM_API_KEY` |
 | [`library/`](library/) | Checking a docs site from code with `createShakedown().check()`: progress events, the report as JSON, a score threshold, Ctrl+C |
 | [`github-actions/`](github-actions/) | A workflow that checks your docs every week and keeps the report |
 
 To start your own project, run `npx @shakedownhq/cli init` in an empty folder ([getting started](../docs/getting-started.md)).
 
-## The two task projects
+## The task projects
 
-Each has a config, task folders, and a reference solution for every task. Both use Claude Haiku 5.5 through OpenRouter, so you need `OPENROUTER_API_KEY` too. Each config runs every task 3 times; `-r 1` runs each once.
+Each has a config, task folders, and a reference solution for every task. All use Claude Haiku 5.5 through OpenRouter, so you need `OPENROUTER_API_KEY` too. Each config runs every task 3 times; `-r 1` runs each once.
 
 Outside this repository, copy a project's folder and run it with the published command:
 
