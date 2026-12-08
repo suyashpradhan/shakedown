@@ -10,6 +10,7 @@ export {
   type DockerResult,
   type DockerVersion,
   dockerVersion,
+  engineProduct,
   type RunDockerOptions,
   runDocker,
 } from "./docker.js";

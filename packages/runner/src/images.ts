@@ -83,15 +83,46 @@ export async function ensureImage(
   if (await imageExists(ref, options)) {
     return { ref, built: false };
   }
+  const podman = (await dockerVersion(options)).server.product?.startsWith("Podman") === true;
   const result = await runDocker(
     ["build", "--tag", ref, "--label", `${DOCKER_LABEL_PREFIX}.image=${spec.name}`, spec.dir],
-    { timeoutMs: 10 * 60_000, ...options },
+    {
+      timeoutMs: 10 * 60_000,
+      ...options,
+      // Podman builds with its own builder behind the classic build API.
+      // Through BuildKit, the CLI would start a separate builder container,
+      // which keeps a second copy of every layer (ADR 0072).
+      ...(podman ? { env: { ...(options.env ?? process.env), DOCKER_BUILDKIT: "0" } } : {}),
+    },
   );
   if (result.exitCode !== 0) {
     const tail = result.stderr.trim().split("\n").slice(-5).join("\n");
     throw new ShakedownError("IMAGE_BUILD_FAILED", `building ${ref} failed:\n${tail}`, {
-      hint: "Check your network connection (the base image is downloaded from Docker Hub) and retry.",
+      hint:
+        podman && REFUSED_LOGIN.test(result.stderr)
+          ? `Docker Hub refused the login the docker CLI passed to Podman (often Docker Desktop's). Pull the base image with Podman's own login, then retry: podman pull ${baseImage(spec)}`
+          : "Check your network connection (the base image is downloaded from Docker Hub) and retry.",
     });
   }
   return { ref, built: true };
+}
+
+/** How a registry says it refused the credentials it was sent. */
+const REFUSED_LOGIN = /incorrect username or password|unauthorized/i;
+
+/**
+ * The image the Dockerfile builds `FROM`, written out in full
+ * (`docker.io/library/node:…`), so `podman pull` needs no short-name lookup.
+ */
+export function baseImage(spec: ImageSpec): string {
+  const dockerfile = readFileSync(join(spec.dir, "Dockerfile"), "utf8");
+  const from = /^FROM\s+(\S+)/m.exec(dockerfile)?.[1];
+  if (from === undefined) {
+    throw new Error(`${spec.dir}/Dockerfile has no FROM line`);
+  }
+  const [first, ...rest] = from.split("/");
+  if (rest.length > 0 && (first?.includes(".") || first?.includes(":") || first === "localhost")) {
+    return from;
+  }
+  return rest.length === 0 ? `docker.io/library/${from}` : `docker.io/${from}`;
 }

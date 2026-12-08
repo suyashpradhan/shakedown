@@ -140,7 +140,8 @@ async function checkDocker(probe: () => Promise<DockerVersion>): Promise<DoctorC
   }
   const { client, server } = version;
   const context = client.context === undefined ? "" : `, context ${client.context}`;
-  const summary = `Docker ${client.version}${context}, engine ${server.version} ${server.os}/${server.arch}`;
+  const product = server.product === undefined ? "" : ` (${server.product})`;
+  const summary = `Docker ${client.version}${context}, engine ${server.version} ${server.os}/${server.arch}${product}`;
   if (server.os !== "linux") {
     return {
       status: "fail",

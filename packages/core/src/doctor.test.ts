@@ -76,6 +76,30 @@ describe("runDoctor", () => {
     ]);
   });
 
+  it("names the product behind the engine when Docker says (ADR 0072)", async () => {
+    const podman = async (): Promise<DockerVersion> => ({
+      client: { version: "29.9.3", context: undefined },
+      server: {
+        version: "6.2.1",
+        apiVersion: "1.41",
+        os: "linux",
+        arch: "arm64",
+        product: "Podman 6.2.1",
+      },
+    });
+    const checks = await runDoctor({
+      cwd: project({ "shakedown.config.mjs": CONFIG }),
+      env: goodEnv,
+      nodeVersion: "22.18.0",
+      probeDocker: podman,
+      probeImage: imagePresent,
+      probeHosts: allReachable,
+    });
+    expect(named(checks, "Docker").map((c) => [c.status, c.summary])).toEqual([
+      ["pass", "Docker 29.9.3, engine 6.2.1 linux/arm64 (Podman 6.2.1)"],
+    ]);
+  });
+
   it("names a config outside the current folder by its absolute path", async () => {
     const elsewhere = project({ "shakedown.config.mjs": CONFIG });
     const configPath = join(elsewhere, "shakedown.config.mjs");
