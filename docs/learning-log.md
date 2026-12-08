@@ -6305,3 +6305,33 @@ A model is now a provider, an id and a price. `openrouter`, `openai`, `anthropic
 - **The proxy stays the only way out.** Each local port is listed, checked and recorded like any other host, so the report still shows every request.
 - **The cost is small:** an 80-line forwarder and one rewrite in the proxy, both covered by tests and break checks.
 
+## Step 7.4: reachability in `doctor` (ADR 0071)
+
+`doctor` now tries every host a run needs from Docker, and says why each one that fails, fails: the name doesn't resolve, the port refuses, or nothing answers.
+
+### What I learned building it
+
+- **Ask from where the traffic leaves.** Checking from Node on the laptop would pass for a VPN host and miss the real problem: containers may not use the VPN or its DNS. The probe runs in a container of the proxy image, with the same host mapping a run uses.
+- **Connect, don't request.** Opening a TCP connection answers "can I get there?" without sending anything a server could act on, and without keys. That's safe to do against production hosts by default.
+- **Silence is its own answer.** The plan had three outcomes. A firewall or a VPN route that drops packets gives no refusal, just a timeout, and the fix is different, so there are four.
+- **Test outcomes without the internet.** Each outcome comes from something guaranteed: a local server, a port just closed, a name under `.invalid` (never resolves, RFC 6761), and `192.0.2.1` (a documentation address, never routed, RFC 5737).
+- **Wording is behaviour.** "Ready, with 2 warnings above: nothing to fix first" was true when warnings were only unbuilt images. With "this host is unreachable" among them it would mislead, so the line changed.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Proxy image not built yet | "Hosts: checked once the proxy image is built" | Run once, or run `doctor` again after the first run |
+| A VPN host on a Linux engine | "doesn't resolve from Docker" | Connect the VPN; add its DNS server under `dns` in `/etc/docker/daemon.json` |
+| A local server on 127.0.0.1 on Linux | "nothing listens on port N on this machine" | Listen on `0.0.0.0` |
+| A slow network | A host shows "no answer within 5s" once | Run `doctor` again; it's a warning, not a failure |
+
+### Interview question
+
+**Q: Why are unreachable hosts warnings and not failures?**
+
+**Model answer:**
+- **Failures mean "no run can work".** A missing key or no Docker stops every run. An unreachable host may matter to one task, or come back in a minute.
+- **The run still tells the truth.** Blocked or failed requests are recorded and shown, so nothing is hidden by not failing here.
+- **Doctor runs in CI too.** A flaky network shouldn't fail a pipeline before any work starts. The warning and its hint are what save the money.
+

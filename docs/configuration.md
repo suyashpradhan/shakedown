@@ -101,6 +101,8 @@ allowHosts: [
 - **Keys are never sent over plain HTTP**, so a local server on `http://` gets the placeholder, and the run records the key as withheld. Use a key the local server doesn't check, or serve it over HTTPS.
 - **A task's `hosts` can't name a port.** For a server on your machine, put `localhost:<port>` in `allowHosts`.
 
+`shakedown doctor` tries each of these hosts from Docker before you spend anything, and says if a name doesn't resolve (often a VPN), a port refuses, or nothing answers ([doctor](cli.md#shakedown-doctor)).
+
 ## Judge
 
 Checks decide every verdict. The judge adds what they can't see: whether a pass is genuine, and whether the work meets the task's [rubric](tasks.md#rubric). It reads only runs that passed every check, and can only turn a pass into a fail ([ADR 0032](decisions/0032-judge.md)).

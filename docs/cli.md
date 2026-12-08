@@ -60,6 +60,7 @@ It checks, in order:
 3. **Images**: the recording proxy and the sandbox (with its OpenCode version) are built, one line each. A missing image is a warning (`!`), not a failure: it's built before the first run.
 4. **Config**: the file loads and is valid. See [configuration.md](configuration.md). Two warnings about the [models](configuration.md#models) may follow: a free model has no spend limit, and an agent model on this machine is on a port below 1024, which the sandbox can't reach.
 5. **Keys**: every variable the config needs is set, and none is a live key. Doctor prints the variable's name, where it was found (shell or `.env`) and whether its hosts are read-only ([read-only keys](configuration.md#read-only-keys)), never its value.
+6. **Hosts**: whether Docker reaches each host a run needs: the agent models, the keys' hosts, `allowHosts`, and each task's docs and hosts ([ADR 0071](decisions/0071-local-and-private-hosts.md)). It asks from a short-lived container of the proxy image, where a run's traffic leaves from, so a VPN or private DNS that only this machine uses shows up here. It looks each name up and opens a connection, nothing more: no request is sent and no key is used. A host that doesn't answer is a warning with a hint: the name doesn't resolve (check the spelling, or connect the VPN), the connection is refused (nothing listens on that port; on Linux a local server must listen on `0.0.0.0`), or there's no answer within 5 seconds (a firewall, or a VPN Docker's traffic doesn't use). Skipped until the proxy image is built.
 
 ```
 $ shakedown doctor
@@ -71,6 +72,9 @@ $ shakedown doctor
 ✗ OPENROUTER_API_KEY is not set
     hint: Add it to .env next to shakedown.config.ts (see .env.example), or export it in your shell.
 ✓ STRIPE_SECRET_KEY is set (from .env), scoped to api.stripe.com
+✓ Reachable from Docker: openrouter.ai, api.stripe.com, docs.stripe.com
+! api.staging.internal:8080: the name doesn't resolve from Docker
+    hint: Check the spelling. If api.staging.internal is only on a VPN or private DNS, connect the VPN and try again. […]
 
 1 problem found. Fix it and run `shakedown doctor` again.
 ```

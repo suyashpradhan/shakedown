@@ -1,6 +1,6 @@
 # 0071. Reaching APIs on the user's machine and private networks
 
-- Status: accepted (step 7.3 built; the reachability check is step 7.4)
+- Status: accepted (built in steps 7.3 and 7.4)
 - Date: 2026-12-07
 - Builds on: [ADR 0018](0018-recording-proxy.md) (the recording proxy), [ADR 0025](0025-proxying-library-agents.md) (proxying library agents)
 
@@ -52,5 +52,15 @@ The spike changed one part of the plan: **`NO_PROXY=localhost` stays.** Removing
 - **ADR 0070's refusal is gone.** An agent model on this machine runs; `doctor` warns only when its port is below 1024.
 - **Keys over plain HTTP** are withheld as before (ADR 0027), and the recording says so. There's no separate error.
 - **Tested:** a real sandbox reaches a server on the host with `curl` and Node's `fetch` (by `localhost` and `127.0.0.1`), the other port is refused directly and through the proxy, and `host.docker.internal` is refused. A full `runAll` reaches an app on `allowHosts` and a model on its own port. The real OpenCode completes a run against an Ollama-style server on the host. Nine break checks were all caught.
-- **Not yet tested:** a real Linux engine, until CI (Ubuntu) runs these tests on the branch; the flag it needs is checked on every engine. Also untested: Python's `requests` (the sandbox has no Python until Phase 8), and a real Ollama model, which is a manual check.
+- **On a Linux engine:** the same sandbox tests pass in CI on Ubuntu (Docker Engine, servers on `0.0.0.0`), as well as on Docker Desktop. **Not yet tested:** Python's `requests` (the sandbox has no Python until Phase 8), and a real Ollama model, which is a manual check.
+
+## As built (step 7.4)
+
+- **Where it asks from:** a short-lived container of the proxy image (`probeHosts` in `runner/src/reachability.ts`), on Docker's default network, with `--add-host host.docker.internal:host-gateway` the way a run maps the host machine. That's where a run's traffic leaves from, so a VPN or DNS setting that reaches this machine but not containers shows up. `localhost:<port>` is tried at the host machine.
+- **What it does:** resolves each name and opens a TCP connection, in parallel, 5 seconds each. No HTTP request is sent and no key is involved, so it's safe against any host. Outcomes: `reachable`, `dns-failed`, `refused`, and `no-answer`, a fourth the proposal didn't name: a firewall or a VPN that drops packets gives silence, not a refusal, and the hint differs.
+- **Which hosts:** the agent models, the keys' hosts, `allowHosts`, and each task's target URLs and hosts when the tasks load (a broken task folder isn't `doctor`'s to report). A bare host is tried on 443. `helperModel` is left out: Shakedown's own calls leave from this machine, not the proxy.
+- **Warnings, not failures.** A network can come back, and a host may matter to only some tasks; the exit code stays for what stops every run. The verdict line became "Ready, with N warnings above." instead of "…: nothing to fix first", which these warnings made untrue.
+- **Skipped** until Docker is reachable and the proxy image is built: `doctor` never builds an image. If the probe itself can't run, that's one warning.
+- **Hints:** a name that doesn't resolve points at the spelling and the VPN, and at Docker's `dns` setting on a Linux engine. A refused port on this machine names the Linux `0.0.0.0` rule.
+- **Tested** against the real engine, offline: a server on this machine (reachable), a closed port (refused), a name under `.invalid` (dns-failed) and an RFC 5737 documentation address (no answer). Eight break checks were all caught.
 

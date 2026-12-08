@@ -101,7 +101,7 @@ The architecture choices that shape the product, newest first. Each links to its
 
 | Date | Decision | Why it matters |
 |---|---|---|
-| 2026-12-08 | **Servers on your machine, through the proxy** ([0071](decisions/0071-local-and-private-hosts.md), accepted, built) | `localhost:3000` in the config is your machine, that port only. A local API or an Ollama model can be checked without exposing it, and the proxy stays the sandbox's only way out |
+| 2026-12-08 | **Servers on your machine, through the proxy** ([0071](decisions/0071-local-and-private-hosts.md), accepted, built) | `localhost:3000` in the config is your machine, that port only. A local API or an Ollama model can be checked without exposing it, and the proxy stays the sandbox's only way out. `doctor` tries each host from Docker first, so a VPN problem shows before a run is paid for |
 | 2026-12-08 | **Models from any provider, inside core** ([0070](decisions/0070-models-from-any-provider.md), accepted, built) | OpenAI, Anthropic, Ollama, OpenRouter or any gateway, with no extra package. Two wire formats cover them all, and spend limits work from the price in the config |
 | 2026-12-07 | **Keys are read-only by default** ([0069](decisions/0069-read-only-keys.md), accepted, built) | An agent can't change a production API's data by accident: the proxy refuses writes unless the config allows them |
 | 2026-12-07 | **Phase 8 planned: delivery to any team** (ADRs [0073](decisions/0073-one-public-package.md)–[0076](decisions/0076-delivery-channels.md), proposed) | One package to install, YAML or JSON configs, toolchains for Python, Go and React, a GitHub Action and a container image |
