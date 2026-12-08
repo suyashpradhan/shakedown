@@ -161,6 +161,13 @@ describe("formatCheckSummary", () => {
     );
   });
 
+  it("names committed tasks as such, and doesn't tell you to copy them anywhere", () => {
+    const text = formatCheckSummary(session(), DIR, false, { committed: true });
+    expect(text).toMatch(/Checked \S+ · \d+ committed tasks? · /);
+    expect(text).not.toContain("tasks written");
+    expect(text).not.toContain("copy them into tasks/");
+  });
+
   it("says when nothing was run, and why", () => {
     const none = formatCheckSummary(
       session({ tasksAccepted: 0, tasks: [], runs: [], passRate: null, docsPagesRead: null }),

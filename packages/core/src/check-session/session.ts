@@ -236,6 +236,7 @@ export async function runCheckSession(
           startUrl: options.startUrl,
           loaded,
           tasks: options.tasks,
+          tasksDir,
           ...(options.maxPages === undefined ? {} : { maxPages: options.maxPages }),
           ...signal,
           now,

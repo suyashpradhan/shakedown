@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type PageMap, ShakedownConfigSchema } from "@shakedownhq/schemas";
@@ -81,10 +81,16 @@ describe("recordCommittedTasks", () => {
   it("reads the preview's docs with no model call, and records the tasks as a generation", async () => {
     const loaded = project();
     const read: string[] = [];
+    const committed = task(loaded);
+    mkdirSync(join(committed.dir, "fixtures"));
+    writeFileSync(join(committed.dir, "fixtures", "data.json"), "{}\n");
+    const tasksDir = join(work, "check", "tasks");
+    const copy = join(tasksDir, "make-a-button");
     const result = await recordCommittedTasks({
       startUrl: PREVIEW,
       loaded,
-      tasks: [task(loaded)],
+      tasksDir,
+      tasks: [committed],
       readDocs: async (url) => {
         read.push(url);
         return pageMap;
@@ -92,7 +98,14 @@ describe("recordCommittedTasks", () => {
       now: () => new Date("2026-12-09T10:00:00Z"),
     });
     expect(read).toEqual([PREVIEW]);
-    expect(result.tasks[0]?.manifest.target.docsUrl).toBe(PREVIEW);
+    // The copy is what runs: pointed at the preview, with its fixtures, and
+    // where the analysis and fixes look for a check's tasks.
+    expect(result.tasks[0]?.dir).toBe(copy);
+    expect(loadTask(copy).manifest.target.docsUrl).toBe(PREVIEW);
+    expect(loadTask(copy).prompt).toContain("https://pr-7.preview.example.test/docs/button");
+    expect(readFileSync(join(copy, "fixtures", "data.json"), "utf8")).toBe("{}\n");
+    // The committed task itself is untouched.
+    expect(loadTask(committed.dir).manifest.target.docsUrl).toBe("https://ui.example.test/docs/");
     expect(result.generation).toMatchObject({
       model: COMMITTED_TASKS_MODEL,
       costUsd: 0,
@@ -101,7 +114,7 @@ describe("recordCommittedTasks", () => {
         {
           taskId: "make-a-button",
           status: "accepted",
-          taskDir: join(loaded.paths.tasksDir, "make-a-button"),
+          taskDir: copy,
         },
       ],
     });
@@ -114,7 +127,12 @@ describe("recordCommittedTasks", () => {
 
   it("refuses an empty tasks folder before reading anything", async () => {
     await expect(
-      recordCommittedTasks({ startUrl: PREVIEW, loaded: project(), tasks: [] }),
+      recordCommittedTasks({
+        startUrl: PREVIEW,
+        loaded: project(),
+        tasksDir: "/nowhere",
+        tasks: [],
+      }),
     ).rejects.toThrow("the tasks folder has no tasks");
   });
 });

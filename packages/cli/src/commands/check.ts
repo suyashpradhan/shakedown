@@ -213,6 +213,7 @@ export function registerCheck(program: Command, ctx: CliContext): void {
           ...(outcome.fixes === undefined ? {} : { fixes: outcome.fixes }),
           ...(outcome.experiments === undefined ? {} : { experiments: outcome.experiments }),
           ...(pagesRead === undefined ? {} : { pagesRead }),
+          ...(committed === undefined ? {} : { committed: true }),
           durationMs: Date.now() - ctx.startedAt,
         }),
       );
@@ -286,6 +287,8 @@ export interface CheckSummaryExtras {
   pagesRead?: number;
   /** The whole command's wall time. */
   durationMs?: number;
+  /** The tasks were committed ones (--tasks-dir), not written by this check. */
+  committed?: boolean;
 }
 
 /**
@@ -305,7 +308,10 @@ export function formatCheckSummary(
   const models = check.models.map((m) => m.id).join(", ");
   const lines = [
     "",
-    `Checked ${check.startUrl} · ${check.tasksAccepted} of ${check.tasksRequested} tasks written · ` +
+    `Checked ${check.startUrl} · ` +
+      (extras.committed
+        ? `${check.tasksAccepted} committed ${check.tasksAccepted === 1 ? "task" : "tasks"} · `
+        : `${check.tasksAccepted} of ${check.tasksRequested} tasks written · `) +
       `${models} · ${check.repeats} ${check.repeats === 1 ? "repeat" : "repeats"}` +
       (check.judge ? " · judged" : ""),
   ];
@@ -389,7 +395,7 @@ export function formatCheckSummary(
       (c.verify === undefined ? "" : ` · experiments $${c.verify.toFixed(4)}`) +
       (extras.durationMs === undefined ? "" : ` · took ${duration(extras.durationMs)}`),
   );
-  if (check.tasksAccepted > 0) {
+  if (check.tasksAccepted > 0 && !extras.committed) {
     lines.push(
       paint(
         "dim",
