@@ -100,7 +100,7 @@ export function loadTask(dir: string): Task {
 export function loadTasks(tasksDir: string): Task[] {
   if (!existsSync(tasksDir)) {
     throw new ShakedownError("INVALID_TASK", `no tasks folder at ${tasksDir}`, {
-      hint: "Create it, or set tasksDir in shakedown.config.ts.",
+      hint: "Create it, or set tasksDir in your Shakedown config.",
     });
   }
   const tasks = readdirSync(tasksDir, { withFileTypes: true })

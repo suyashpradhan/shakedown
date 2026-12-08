@@ -250,3 +250,123 @@ describe("loadConfigOrDefaults (real Node)", () => {
     expect(error?.code).toBe("CONFIG_NOT_FOUND");
   });
 });
+
+// ADR 0074: YAML and JSON configs, read as data and validated by the same schema.
+describe("YAML and JSON configs (real Node)", () => {
+  const SAME = {
+    ts: `export default {
+  models: [{ provider: "anthropic", id: "claude-sonnet-5-5", price: { inputPerMTok: 3, outputPerMTok: 15 } }],
+  repeats: 2,
+  allowHosts: ["localhost:4010"],
+  secrets: [{ env: "TEAM_API_KEY", hosts: ["localhost"], methods: "any" }],
+};`,
+    yaml: `# a comment
+models:
+  - provider: anthropic
+    id: claude-sonnet-5-5
+    price: { inputPerMTok: 3, outputPerMTok: 15 }
+repeats: 2
+allowHosts: ["localhost:4010"]
+secrets:
+  - env: TEAM_API_KEY
+    hosts: [localhost]
+    methods: any
+`,
+    json: JSON.stringify({
+      $schema: "https://unpkg.com/@shakedownhq/shakedown@0/config.schema.json",
+      models: [
+        {
+          provider: "anthropic",
+          id: "claude-sonnet-5-5",
+          price: { inputPerMTok: 3, outputPerMTok: 15 },
+        },
+      ],
+      repeats: 2,
+      allowHosts: ["localhost:4010"],
+      secrets: [{ env: "TEAM_API_KEY", hosts: ["localhost"], methods: "any" }],
+    }),
+  };
+
+  it("loads the same config in all three formats to the same object and hash", () => {
+    const ts = load(project({ "shakedown.config.ts": SAME.ts })).ok;
+    const yaml = load(project({ "shakedown.config.yaml": SAME.yaml })).ok;
+    const yml = load(project({ "shakedown.config.yml": SAME.yaml })).ok;
+    const json = load(project({ "shakedown.config.json": SAME.json })).ok;
+    expect(ts?.config.repeats).toBe(2);
+    for (const other of [yaml, yml, json]) {
+      expect(other?.config).toEqual(ts?.config);
+      expect(other?.hash).toBe(ts?.hash);
+    }
+    expect(json?.config).not.toHaveProperty("$schema");
+  });
+
+  it("gives the same validation error whatever the format", () => {
+    const bad = (format: "ts" | "yaml" | "json") =>
+      load(
+        project({
+          [`shakedown.config.${format}`]: {
+            ts: `export default { repeats: 0, models: [${MODEL}] };`,
+            yaml: `repeats: 0\nmodels: [{ provider: openrouter, id: anthropic/claude-sonnet-5.5 }]\n`,
+            json: `{"repeats": 0, "models": [${JSON.stringify({ provider: "openrouter", id: "anthropic/claude-sonnet-5.5" })}]}`,
+          }[format],
+        }),
+      ).error;
+    const [ts, yaml, json] = [bad("ts"), bad("yaml"), bad("json")];
+    expect(ts?.code).toBe("INVALID_CONFIG");
+    const detail = (message = "") => message.slice(message.indexOf(": ") + 2);
+    expect(detail(yaml?.message)).toBe(detail(ts?.message));
+    expect(detail(json?.message)).toBe(detail(ts?.message));
+    expect(yaml?.message).toContain("repeats");
+  });
+
+  it("refuses an unknown key in YAML, as it does in TypeScript", () => {
+    const { error } = load(
+      project({
+        "shakedown.config.yaml": `modles: []\nmodels: [{ provider: openrouter, id: x/y }]\n`,
+      }),
+    );
+    expect(error?.code).toBe("INVALID_CONFIG");
+    expect(error?.message).toContain("modles");
+  });
+
+  it("says where broken YAML or JSON is", () => {
+    const yaml = load(
+      project({ "shakedown.config.yaml": "models:\n  - provider: openrouter\n   id: x\n" }),
+    ).error;
+    expect(yaml?.code).toBe("INVALID_CONFIG");
+    expect(yaml?.message).toMatch(/line \d/);
+    const json = load(project({ "shakedown.config.json": `{ "models": [], }` })).error;
+    expect(json?.code).toBe("INVALID_CONFIG");
+    expect(json?.hint).toContain("trailing commas");
+    const dup = load(
+      project({ "shakedown.config.yaml": "repeats: 1\nrepeats: 2\nmodels: []\n" }),
+    ).error;
+    expect(dup?.message).toMatch(/unique|duplicate/i);
+  });
+
+  it("calls an empty file empty", () => {
+    const { error } = load(project({ "shakedown.config.yaml": "# nothing yet\n" }));
+    expect(error?.code).toBe("INVALID_CONFIG");
+    expect(error?.message).toContain("is empty");
+  });
+
+  it("refuses to guess between a TypeScript and a YAML config", () => {
+    const { error } = load(
+      project({
+        "shakedown.config.ts": `export default { models: [${MODEL}] };`,
+        "shakedown.config.yaml": "models: [{ provider: openrouter, id: x/y }]\n",
+      }),
+    );
+    expect(error?.code).toBe("INVALID_CONFIG");
+    expect(error?.message).toContain("shakedown.config.ts, shakedown.config.yaml");
+  });
+
+  it("never runs a YAML config's contents", () => {
+    // A tag YAML could use to build objects is just an unknown tag here.
+    const { error, ok } = load(
+      project({ "shakedown.config.yaml": `models: !!js/function "function () { return 1 }"\n` }),
+    );
+    expect(ok).toBeUndefined();
+    expect(error?.code).toBe("INVALID_CONFIG");
+  });
+});

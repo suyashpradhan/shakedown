@@ -219,7 +219,7 @@ export function modelsFromIds(ids: readonly string[], configured: readonly Model
       "INVALID_ARGUMENT",
       `model ${id} isn't in the config's models, and ${first.provider} needs each model's price`,
       {
-        hint: `Add { provider: "${first.provider}", id: "${id}", price: … } to models in shakedown.config.ts.`,
+        hint: `Add { provider: "${first.provider}", id: "${id}", price: … } to models in your Shakedown config.`,
       },
     );
   });
@@ -251,6 +251,6 @@ export function configuredModel(recorded: Model, configured: readonly Model[]): 
   throw new ShakedownError(
     "INVALID_CONFIG",
     `the check ran ${recorded.provider} model ${recorded.id}, which the config's models no longer list`,
-    { hint: "Add it back to models in shakedown.config.ts, with its address and price." },
+    { hint: "Add it back to models in your Shakedown config, with its address and price." },
   );
 }

@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   type Model,
@@ -9,16 +9,26 @@ import {
   ShakedownConfigSchema,
   ShakedownError,
 } from "@shakedownhq/schemas";
+import { parseDocument } from "yaml";
 import { canonicalJson, sha256Hex } from "./hash.js";
 import { modelKeys } from "./model-providers.js";
 
-/** File names Shakedown looks for, in the directory it runs from. */
+/**
+ * File names Shakedown looks for, in the directory it runs from (ADR 0074).
+ * Code first, then data. Two of them in one folder is an error, never a pick.
+ */
 export const CONFIG_FILE_NAMES = [
   "shakedown.config.ts",
   "shakedown.config.mts",
   "shakedown.config.js",
   "shakedown.config.mjs",
+  "shakedown.config.yaml",
+  "shakedown.config.yml",
+  "shakedown.config.json",
 ] as const;
+
+/** Config files read as data rather than run as code. */
+const DATA_EXTENSIONS = new Set([".yaml", ".yml", ".json"]);
 
 /**
  * Typed helper for `shakedown.config.ts`. It returns its argument unchanged;
@@ -47,11 +57,14 @@ export interface LoadedConfig {
 }
 
 /**
- * Finds, runs and validates the config file.
+ * Finds, runs (or reads) and validates the config file.
  *
  * `.ts` files run through Node's built-in type stripping (Node 22.18+), which
  * removes type annotations without a compiler. TypeScript features that need
  * code generation, such as enums, aren't supported (ADR 0015).
+ *
+ * `.yaml`, `.yml` and `.json` files are parsed, never run, then validated by
+ * the same schema, so every error reads the same whatever the format (ADR 0074).
  *
  * @throws ShakedownError `CONFIG_NOT_FOUND` or `INVALID_CONFIG`
  */
@@ -60,7 +73,9 @@ export async function loadConfig(
 ): Promise<LoadedConfig> {
   const cwd = options.cwd ?? process.cwd();
   const path = findConfigFile(cwd, options.configPath);
-  const exported = await importConfig(path);
+  const exported = DATA_EXTENSIONS.has(extname(path).toLowerCase())
+    ? readDataConfig(path)
+    : await importConfig(path);
   const config = parseOrThrow(ShakedownConfigSchema, exported, {
     code: "INVALID_CONFIG",
     source: path,
@@ -109,7 +124,7 @@ function findConfigFile(cwd: string, configPath: string | undefined): string {
     const path = resolve(cwd, configPath);
     if (!existsSync(path)) {
       throw new ShakedownError("CONFIG_NOT_FOUND", `config file not found: ${path}`, {
-        hint: "Check the path given to --config, or leave --config out to use shakedown.config.ts here, if there is one.",
+        hint: "Check the path given to --config, or leave --config out to use the shakedown.config file here, if there is one.",
       });
     }
     return path;
@@ -117,8 +132,8 @@ function findConfigFile(cwd: string, configPath: string | undefined): string {
   const found = CONFIG_FILE_NAMES.map((name) => join(cwd, name)).filter((path) => existsSync(path));
   const [first, ...others] = found;
   if (first === undefined) {
-    throw new ShakedownError("CONFIG_NOT_FOUND", `no shakedown.config.ts in ${cwd}`, {
-      hint: "Create shakedown.config.ts in this folder, or pass --config <path>.",
+    throw new ShakedownError("CONFIG_NOT_FOUND", `no shakedown.config file in ${cwd}`, {
+      hint: "Create one with `shakedown init` (shakedown.config.ts, .yaml or .json), or pass --config <path>.",
     });
   }
   if (others.length > 0) {
@@ -170,6 +185,48 @@ export async function importQuietly(url: string): Promise<unknown> {
       realEmitWarning = undefined;
     }
   }
+}
+
+/**
+ * Reads a YAML or JSON config. JSON is valid YAML, but JSON files go through
+ * `JSON.parse`, so a YAML-only feature in a .json file is an error, as editors
+ * would say. A top-level `$schema` (for editor completion) is dropped.
+ *
+ * @throws ShakedownError `INVALID_CONFIG`
+ */
+export function readDataConfig(path: string): unknown {
+  const text = readFileSync(path, "utf8");
+  let data: unknown;
+  if (extname(path).toLowerCase() === ".json") {
+    try {
+      data = JSON.parse(text);
+    } catch (error) {
+      throw new ShakedownError("INVALID_CONFIG", `could not read ${path}: ${messageOf(error)}`, {
+        hint: "The file must be valid JSON: double-quoted keys and strings, no comments, no trailing commas.",
+        cause: error,
+      });
+    }
+  } else {
+    const document = parseDocument(text, { prettyErrors: true, uniqueKeys: true });
+    const [first] = document.errors;
+    if (first !== undefined) {
+      throw new ShakedownError("INVALID_CONFIG", `could not read ${path}: ${first.message}`, {
+        hint: "Check the YAML at that line: indent with spaces, and quote values containing `: ` or `#`.",
+        cause: first,
+      });
+    }
+    data = document.toJS();
+  }
+  if (data === null || data === undefined) {
+    throw new ShakedownError("INVALID_CONFIG", `${path} is empty`, {
+      hint: "A config needs at least models: run `shakedown init --format yaml` for a commented one.",
+    });
+  }
+  if (typeof data === "object" && !Array.isArray(data) && "$schema" in data) {
+    const { $schema: _, ...rest } = data as Record<string, unknown>;
+    return rest;
+  }
+  return data;
 }
 
 async function importConfig(path: string): Promise<unknown> {

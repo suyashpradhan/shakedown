@@ -69,7 +69,12 @@ const NEEDS = {
   ],
   core: ["package/dist/index.js", "package/dist/index.d.ts"],
   cli: ["package/dist/bin.js", "package/dist/dashboard/index.html"],
-  shakedown: ["package/dist/index.js", "package/dist/index.d.ts", "package/dist/bin.js"],
+  shakedown: [
+    "package/dist/index.js",
+    "package/dist/index.d.ts",
+    "package/dist/bin.js",
+    "package/config.schema.json",
+  ],
 };
 /** The one package users install (ADR 0073). The others come with it. */
 const PUBLIC = "@shakedownhq/shakedown";
@@ -211,18 +216,45 @@ try {
 
   // `shakedown init` in a new folder: the config it writes loads as it is.
   const started = shakedown("init", "started");
-  check(started.status === 0, "shakedown init starts a project");
+  check(started.status === 0, "shakedown init starts a project (YAML: no package.json there)");
   const startedDoctor = spawnSync(join(project, "node_modules", ".bin", "shakedown"), ["doctor"], {
     cwd: join(project, "started"),
     encoding: "utf8",
     env,
   });
   check(
-    /✓ Config shakedown\.config\.ts: 1 model, 1 agent, 3 repeats/.test(
+    /✓ Config shakedown\.config\.yaml: 1 model, 1 agent, 3 repeats/.test(
       `${startedDoctor.stdout}${startedDoctor.stderr}`,
     ),
     "and doctor loads the config it wrote",
   );
+  // A JSON config pointing at the shipped JSON Schema (ADR 0074): the schema
+  // resolves where editors are told to look, and the config loads.
+  const schemaPath = join(project, "node_modules", PUBLIC, "config.schema.json");
+  const resolved = spawnSync(
+    process.execPath,
+    ["-e", `console.log(require.resolve("${PUBLIC}/config.schema.json"))`],
+    { cwd: project, encoding: "utf8", env },
+  );
+  check(
+    resolved.status === 0 && realpathSync(resolved.stdout.trim()) === realpathSync(schemaPath),
+    `${PUBLIC}/config.schema.json resolves to the shipped file`,
+  );
+  mkdirSync(join(project, "json-config"));
+  writeFileSync(
+    join(project, "json-config", "shakedown.config.json"),
+    `${JSON.stringify({ $schema: `../node_modules/${PUBLIC}/config.schema.json`, models: [{ provider: "openrouter", id: "anthropic/claude-haiku-5.5" }] }, null, 2)}\n`,
+  );
+  const jsonDoctor = spawnSync(join(project, "node_modules", ".bin", "shakedown"), ["doctor"], {
+    cwd: join(project, "json-config"),
+    encoding: "utf8",
+    env,
+  });
+  check(
+    /✓ Config shakedown\.config\.json: 1 model/.test(`${jsonDoctor.stdout}${jsonDoctor.stderr}`),
+    "a JSON config with $schema loads",
+  );
+
   const doctorOut = `${doctor.stdout}${doctor.stderr}`;
   check(
     doctor.status === 0 || doctor.status === 3,

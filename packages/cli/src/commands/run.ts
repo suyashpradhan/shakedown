@@ -36,7 +36,7 @@ export function registerRun(program: Command, ctx: CliContext): void {
   program
     .command("run")
     .description("run the tasks against every configured agent and model, and save the results")
-    .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here)")
+    .option("-c, --config <path>", "config file to use (default: the shakedown.config file here)")
     .option("-t, --task <path>", "run only this task folder")
     .option("-r, --repeats <n>", "repeats per task, agent and model (default: from the config)")
     .option("-j, --concurrency <n>", `runs at the same time, 1 to ${MAX_CONCURRENCY}`, "2")

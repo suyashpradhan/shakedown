@@ -40,7 +40,10 @@ export function registerFix(program: Command, ctx: CliContext): void {
     )
     .argument("[findingId]", "which finding (default: all of them)")
     .option("--check <checkId>", "which check (default: the newest)")
-    .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
+    .option(
+      "-c, --config <path>",
+      "config file to use (default: the shakedown.config file here, if any)",
+    )
     .option(
       "--model <id>",
       `model id that writes fixes, at the helper model's provider (default: the helper model's, or ${DEFAULT_FIXER_MODEL})`,

@@ -13,7 +13,10 @@ export function registerReview(program: Command, ctx: CliContext): void {
     .command("review")
     .description("read each generated task with the solution that proved it, and keep or delete it")
     .argument("[generationId]", "which generation (default: the newest)")
-    .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
+    .option(
+      "-c, --config <path>",
+      "config file to use (default: the shakedown.config file here, if any)",
+    )
     .option("--again", "go through tasks that were already reviewed too")
     .action(async (id: string | undefined, options: { config?: string; again?: boolean }) => {
       const { deps, io } = ctx;

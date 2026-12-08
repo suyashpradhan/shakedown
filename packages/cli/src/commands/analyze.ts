@@ -44,7 +44,10 @@ export function registerAnalyze(program: Command, ctx: CliContext): void {
     .command("analyze")
     .description("find out why a check's runs failed, grouped into findings by where to fix them")
     .argument("[checkId]", "which check (default: the newest)")
-    .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
+    .option(
+      "-c, --config <path>",
+      "config file to use (default: the shakedown.config file here, if any)",
+    )
     .option(
       "--model <id>",
       `model id that classifies failures, at the helper model's provider (default: the helper model's, or ${DEFAULT_CLASSIFIER_MODEL})`,

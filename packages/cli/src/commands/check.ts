@@ -68,7 +68,10 @@ export function registerCheck(program: Command, ctx: CliContext): void {
       "write tasks from a docs site, run agents on them, report how they did and why they failed, and propose fixes with their measured lift",
     )
     .argument("<url>", "the docs site's root, e.g. https://resend.com/docs")
-    .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
+    .option(
+      "-c, --config <path>",
+      "config file to use (default: the shakedown.config file here, if any)",
+    )
     .option(
       "-n, --tasks <n>",
       `tasks to aim for, 1 to ${MAX_TASK_COUNT}`,

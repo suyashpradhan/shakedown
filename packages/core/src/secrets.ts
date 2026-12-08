@@ -70,7 +70,7 @@ export type SecretStatus = { name: string; hosts: readonly string[]; methods: Se
 );
 
 export const MISSING_SECRET_HINT =
-  "Add it to .env next to shakedown.config.ts (see .env.example), or export it in your shell.";
+  "Add it to .env next to your Shakedown config (see .env.example), or export it in your shell.";
 
 /**
  * Checks every secret the config needs, without throwing: the key for each

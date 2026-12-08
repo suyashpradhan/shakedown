@@ -9,7 +9,7 @@ export function registerDoctor(program: Command, ctx: CliContext): void {
   program
     .command("doctor")
     .description("check that this machine and project are ready: Node, Docker, config, keys, hosts")
-    .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here)")
+    .option("-c, --config <path>", "config file to use (default: the shakedown.config file here)")
     .option(...JSON_OPTION)
     .action(async (options: { config?: string }) => {
       const checks = await ctx.deps.runDoctor({ configPath: options.config });

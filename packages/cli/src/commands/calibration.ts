@@ -66,7 +66,10 @@ export function registerCalibrate(program: Command, ctx: CliContext): void {
     .command("calibrate")
     .description("judge the labelled calibration runs and report how far the judge agrees")
     .option(...SET_OPTION)
-    .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
+    .option(
+      "-c, --config <path>",
+      "config file to use (default: the shakedown.config file here, if any)",
+    )
     .option(
       "-m, --model <id>",
       "judge model id (default: the config's judge.model, the helper model's, or the default)",

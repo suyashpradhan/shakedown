@@ -42,7 +42,10 @@ export function registerVerify(program: Command, ctx: CliContext): void {
     )
     .argument("[fixId]", "which fix (default: every proposed fix)")
     .option("--check <checkId>", "which check (default: the newest)")
-    .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
+    .option(
+      "-c, --config <path>",
+      "config file to use (default: the shakedown.config file here, if any)",
+    )
     .option("-r, --repeats <n>", "runs per task, model and arm, 1 to 20", String(VERIFY_REPEATS))
     .option(
       "--budget <usd>",

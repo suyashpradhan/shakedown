@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { CONFIG_FILE_NAMES, DEFAULT_AGENT_MODEL } from "@shakedownhq/core";
-import type { Command } from "commander";
+import { CONFIG_FILE_NAMES, CONFIG_SCHEMA_URL, DEFAULT_AGENT_MODEL } from "@shakedownhq/core";
+import { type Command, Option } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
 import { JSON_OPTION, printJson } from "../json.js";
@@ -12,6 +12,10 @@ import { displayPath } from "./run.js";
 // overwrites: a file that's there already is left as it is, or only appended to.
 
 export type InitAction = "created" | "updated" | "unchanged";
+
+/** The config formats `init` can write (ADR 0074). */
+export const CONFIG_FORMATS = ["ts", "yaml", "json"] as const;
+export type ConfigFormat = (typeof CONFIG_FORMATS)[number];
 
 export interface InitFile {
   /** Relative to the project folder. */
@@ -62,8 +66,58 @@ export default {
 `;
 }
 
+/**
+ * The YAML config `init` writes: the same settings and notes as the
+ * TypeScript one. Its first line points editors at the JSON Schema.
+ */
+export function yamlConfigTemplate(): string {
+  return `# yaml-language-server: $schema=${CONFIG_SCHEMA_URL}
+#
+# Shakedown's settings for this project. Every field is described in
+# ${DOCS}/configuration.md
+
+# The models the agents run on. Each task runs on each model. OpenRouter
+# reaches most models with one key; openai, anthropic, ollama and custom
+# (any OpenAI- or Anthropic-format server) work too, with a price:
+#   - provider: anthropic
+#     id: …
+#     price: { inputPerMTok: 3, outputPerMTok: 15 }
+models:
+  - provider: openrouter
+    id: ${DEFAULT_AGENT_MODEL}
+
+# Runs per task and model. Agents vary from run to run, so 3 or more gives a pass rate.
+repeats: 3
+
+# Spend limits for \`shakedown run\`, in US dollars. \`check\` has its own --budget.
+budget:
+  maxUsdPerRun: 0.5
+  maxUsdTotal: 5
+
+# Keys your product's API needs, by environment variable name. Put the values
+# in .env. They never enter the sandbox: the agent sees a placeholder, and the
+# recording proxy swaps in the real value only on requests to these hosts.
+# Those hosts are read-only unless you allow more: agents make real calls,
+# so add methods: any only for a sandbox or test-mode key.
+# secrets:
+#   - env: EXAMPLE_API_KEY
+#     hosts: [api.example.com]
+`;
+}
+
+/** The JSON config `init` writes. JSON has no comments: the docs explain each field. */
+export function jsonConfigTemplate(): string {
+  const config = {
+    $schema: CONFIG_SCHEMA_URL,
+    models: [{ provider: "openrouter", id: DEFAULT_AGENT_MODEL }],
+    repeats: 3,
+    budget: { maxUsdPerRun: 0.5, maxUsdTotal: 5 },
+  };
+  return `${JSON.stringify(config, null, 2)}\n`;
+}
+
 const ENV_EXAMPLE = `# Copy to .env (which git ignores) and fill in. Shakedown reads .env from the
-# folder holding shakedown.config.ts. Variables already set in your shell win.
+# folder holding your Shakedown config. Variables already set in your shell win.
 # The values never enter the sandbox.
 
 `;
@@ -77,17 +131,23 @@ const IGNORED = [".env", ".shakedown/"];
 // different, unscoped package (ADR 0062); this works installed or not.
 const CLI = "npx @shakedownhq/shakedown";
 
-/** Writes what's missing in `dir` (created if needed). Never overwrites. */
-export function initProject(dir: string): InitResult {
+/**
+ * Writes what's missing in `dir` (created if needed). Never overwrites.
+ * `format` defaults to TypeScript in a folder with a package.json, else YAML.
+ */
+export function initProject(dir: string, format?: ConfigFormat): InitResult {
   mkdirSync(dir, { recursive: true });
   const files: InitFile[] = [];
 
   // The config. Any existing config file, of any accepted name, wins.
   const existing = CONFIG_FILE_NAMES.find((name) => existsSync(join(dir, name)));
-  const configName = existing ?? configFileName(dir);
+  const chosen = format ?? defaultFormat(dir);
+  const configName = existing ?? configFileName(dir, chosen);
   if (existing === undefined) {
-    writeFileSync(join(dir, configName), configTemplate(), { flag: "wx" });
-    files.push({ path: configName, action: "created", note: "a commented config to edit" });
+    const template = { ts: configTemplate, yaml: yamlConfigTemplate, json: jsonConfigTemplate };
+    writeFileSync(join(dir, configName), template[chosen](), { flag: "wx" });
+    const note = chosen === "json" ? "a config to edit" : "a commented config to edit";
+    files.push({ path: configName, action: "created", note });
   } else {
     files.push({ path: existing, action: "unchanged", note: "a config is here already" });
   }
@@ -134,8 +194,18 @@ export function initProject(dir: string): InitResult {
   return { dir, configPath: join(dir, configName), files };
 }
 
-/** `.mts` when the project's package.json says CommonJS, where `.ts` would load as CommonJS. */
-function configFileName(dir: string): string {
+/** A JavaScript project (it has a package.json) gets TypeScript; any other gets YAML. */
+function defaultFormat(dir: string): ConfigFormat {
+  return existsSync(join(dir, "package.json")) ? "ts" : "yaml";
+}
+
+/**
+ * The file name for `format`. For TypeScript, `.mts` when the project's
+ * package.json says CommonJS, where `.ts` would load as CommonJS.
+ */
+function configFileName(dir: string, format: ConfigFormat): string {
+  if (format === "yaml") return "shakedown.config.yaml";
+  if (format === "json") return "shakedown.config.json";
   const pkg = join(dir, "package.json");
   if (!existsSync(pkg)) return "shakedown.config.ts";
   try {
@@ -164,11 +234,17 @@ export function registerInit(program: Command, ctx: CliContext): void {
     .command("init")
     .description("start a Shakedown project here: a config, .env.example and .gitignore lines")
     .argument("[dir]", "the project folder (default: here)")
+    .addOption(
+      new Option(
+        "--format <format>",
+        "the config's format (default: ts with a package.json, else yaml)",
+      ).choices(CONFIG_FORMATS),
+    )
     .option(...JSON_OPTION)
-    .action((dirArg: string | undefined) => {
+    .action((dirArg: string | undefined, options: { format?: ConfigFormat }) => {
       const { io } = ctx;
       const dir = resolve(dirArg ?? ".");
-      const result = initProject(dir);
+      const result = initProject(dir, options.format);
       const cwd = process.cwd();
       const shown = (path: string) => displayPath(join(dir, path), cwd);
       const verbs: Record<InitAction, string> = {

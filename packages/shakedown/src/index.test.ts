@@ -24,6 +24,15 @@ describe("@shakedownhq/shakedown", () => {
     );
   });
 
+  it("ships the config's JSON Schema exactly as core generates it (ADR 0074)", () => {
+    const committed = JSON.parse(
+      readFileSync(new URL("../config.schema.json", import.meta.url), "utf8"),
+    );
+    // If this fails: pnpm build && pnpm config-schema, then commit the file.
+    expect(committed).toEqual(core.configJsonSchema());
+    expect(committed.$id).toBe(core.CONFIG_SCHEMA_URL);
+  });
+
   it("shares its version with the packages it's made of", () => {
     const read = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
     const own = read("../package.json");

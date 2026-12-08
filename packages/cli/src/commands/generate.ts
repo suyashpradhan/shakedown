@@ -43,7 +43,10 @@ export function registerGenerate(program: Command, ctx: CliContext): void {
       "read a docs site, write tasks from it, and keep those whose reference solution passes in the sandbox",
     )
     .argument("<url>", "the docs site's root, e.g. https://resend.com/docs")
-    .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
+    .option(
+      "-c, --config <path>",
+      "config file to use (default: the shakedown.config file here, if any)",
+    )
     .option(
       "-n, --count <n>",
       `tasks to aim for, 1 to ${MAX_TASK_COUNT}`,
