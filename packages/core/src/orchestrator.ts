@@ -13,7 +13,6 @@ import {
   type ProxyConfigInput,
   RunEnvironment,
   runOpenCode,
-  SANDBOX_IMAGE,
   SANDBOX_WORKDIR,
   type Sandbox,
   servedRoute,
@@ -39,6 +38,13 @@ import { aboutDuration, HostPauseWatch } from "./host-pause.js";
 import { applyJudge, type JudgeInput, type RunJudge } from "./judge/judge.js";
 import { openCodeModel, resolveModel } from "./model-providers.js";
 import { newRunId, RunStore } from "./run-store.js";
+import {
+  PROFILE_REGISTRIES,
+  profileImage,
+  REGISTRY_HOSTS,
+  REGISTRY_METHODS,
+  taskProfile,
+} from "./sandbox-profiles.js";
 import type { ResolvedSecret } from "./secrets.js";
 import type { Task } from "./tasks.js";
 import { SHAKEDOWN_VERSION } from "./version.js";
@@ -219,11 +225,20 @@ export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
   }
 
   throwIfAborted(options.signal);
-  // Before anything starts: leftovers of crashed runs go, and both images
-  // exist, so parallel runs don't race to build them.
+  // Before Docker: every task's toolchain has an image (custom needs a Dockerfile).
+  const images = new Map(
+    options.tasks.map((task) => {
+      const profile = taskProfile(task.manifest, options.loaded.config);
+      return [profile, profileImage(profile, options.loaded.config, options.loaded.path)];
+    }),
+  );
+
+  throwIfAborted(options.signal);
+  // Before anything starts: leftovers of crashed runs go, and every image
+  // exists, so parallel runs don't race to build them.
   await sweepStaleResources(options.docker ? { docker: options.docker } : {});
   await ensureImage(PROXY_IMAGE, options.docker);
-  await ensureImage(SANDBOX_IMAGE, options.docker);
+  for (const image of images.values()) await ensureImage(image, options.docker);
 
   const hostPause = options.hostPause ?? new HostPauseWatch().start();
   try {
@@ -372,10 +387,12 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
   let judgeInput: JudgeInput | undefined;
   try {
     const { proxy, sandboxEnv } = networkPolicy(task, model, ctx, arm);
+    const profile = taskProfile(task.manifest, ctx.loaded.config);
     env = await RunEnvironment.start({
       runId,
       proxy,
       env: sandboxEnv,
+      sandboxImage: profileImage(profile, ctx.loaded.config, ctx.loaded.path),
       ...(task.fixturesDir === undefined ? {} : { workspace: task.fixturesDir }),
       ...(arm?.files === undefined ? {} : { files: arm.files }),
       ...(ctx.labels === undefined ? {} : { labels: ctx.labels }),
@@ -524,12 +541,8 @@ function networkPolicy(task: Task, model: Model, ctx: RunOneContext, arm?: RunAr
     sandboxEnv[secret.name] = placeholder;
     return { name: secret.name, placeholder, value: secret.reveal(), hosts: [...hosts] };
   });
-  const methods = hostMethods(ctx.secrets);
   const proxy: ProxyConfigInput = {
-    allow: allow.entries().map((entry) => {
-      const allowed = methods.get(entry.host);
-      return allowed === undefined ? entry : { ...entry, methods: allowed };
-    }),
+    allow: proxyAllowEntries(allow, ctx.secrets),
     secrets,
     serve,
   };
@@ -544,7 +557,7 @@ function networkPolicy(task: Task, model: Model, ctx: RunOneContext, arm?: RunAr
 export function allowFor(
   task: Task,
   model: Model,
-  config: Pick<ShakedownConfig, "allowHosts">,
+  config: Pick<ShakedownConfig, "allowHosts" | "sandbox">,
   arm?: RunArm,
 ): Allowlist {
   const allow = new Allowlist();
@@ -563,8 +576,33 @@ export function allowFor(
     const { host, port } = parseAllowHost(entry);
     allow.add(host, "other", port, `allowHosts entry ${entry}`);
   }
+  // The toolchain's package registry, read-only (ADR 0075).
+  for (const host of PROFILE_REGISTRIES[taskProfile(task.manifest, config)]) {
+    allow.add(
+      host,
+      "other",
+      undefined,
+      `the ${taskProfile(task.manifest, config)} registry ${host}`,
+    );
+  }
   for (const page of arm?.serve ?? []) allow.addUrl(page.url, "target", `served page ${page.url}`);
   return allow;
+}
+
+/**
+ * The proxy's allow entries, each with the methods its host accepts: a key's
+ * hosts as the config says (ADR 0069), and a package registry only reads,
+ * whatever a key says, so an agent can never publish (ADR 0075).
+ */
+export function proxyAllowEntries(
+  allow: Allowlist,
+  secrets: readonly ResolvedSecret[],
+): ProxyConfigInput["allow"] {
+  const methods = hostMethods(secrets);
+  return allow.entries().map((entry) => {
+    const allowed = REGISTRY_HOSTS.has(entry.host) ? REGISTRY_METHODS : methods.get(entry.host);
+    return allowed === undefined ? entry : { ...entry, methods: allowed };
+  });
 }
 
 /**

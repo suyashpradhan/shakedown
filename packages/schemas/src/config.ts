@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { HostnameSchema } from "./common.js";
+import { SandboxConfigSchema } from "./sandbox.js";
 
 /** An environment variable name, e.g. `STRIPE_SECRET_KEY`. */
 export const EnvVarNameSchema = z
@@ -236,6 +237,11 @@ export const ShakedownConfigSchema = z.strictObject({
    */
   allowHosts: z.array(AllowHostSchema).default([]),
   judge: JudgeConfigSchema.optional(),
+  /**
+   * Which sandbox image tasks run in (ADR 0075). Absent: the `node` profile.
+   * Optional, with no default, so configs written before it keep their hash.
+   */
+  sandbox: SandboxConfigSchema.optional(),
   secrets: z
     .array(SecretSpecSchema)
     .default([])

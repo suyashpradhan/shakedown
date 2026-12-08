@@ -185,6 +185,21 @@
       },
       "additionalProperties": false
     },
+    "sandbox": {
+      "type": "object",
+      "properties": {
+        "profile": {
+          "default": "node",
+          "type": "string",
+          "enum": ["node", "python", "go", "custom"]
+        },
+        "dockerfile": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
     "secrets": {
       "default": [],
       "type": "array",
