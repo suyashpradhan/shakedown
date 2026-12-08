@@ -90,7 +90,7 @@ Today: `npx @shakedownhq/cli check <docs URL>`, with Node and Docker. Planned ([
 
 Honest limits, so nobody over-sells it:
 
-- It needs a **container engine** (Docker, OrbStack, Colima; Podman is planned), because the agent is untrusted code and the sandbox is the safety boundary. There is deliberately no "no sandbox" mode.
+- It needs a **container engine** (Docker, or Podman; others that provide the Docker API should work), because the agent is untrusted code and the sandbox is the safety boundary. There is deliberately no "no sandbox" mode.
 - Models can be on **OpenRouter, OpenAI, Anthropic, Ollama or any OpenAI- or Anthropic-format gateway**, all in the same package. A model on your own machine works for the agents too.
 - The sandbox can run **JavaScript and shell** tasks today. Python, Go and React toolchains are planned (Phase 8). React Native can be built and typechecked, but not run on a device.
 - A score depends on the model: strong models already know famous APIs and may pass without reading the docs. Shakedown says so when it sees it.
@@ -101,6 +101,7 @@ The architecture choices that shape the product, newest first. Each links to its
 
 | Date | Decision | Why it matters |
 |---|---|---|
+| 2026-12-08 | **Podman, tested; no sandbox-free mode** ([0072](decisions/0072-docker-compatible-engines-only.md), accepted, built) | Podman runs Shakedown unchanged. Images build with Podman's own builder, `doctor` names the engine, and getting started says which engines are tested and why there's no mode without one |
 | 2026-12-08 | **Servers on your machine, through the proxy** ([0071](decisions/0071-local-and-private-hosts.md), accepted, built) | `localhost:3000` in the config is your machine, that port only. A local API or an Ollama model can be checked without exposing it, and the proxy stays the sandbox's only way out. `doctor` tries each host from Docker first, so a VPN problem shows before a run is paid for |
 | 2026-12-08 | **Models from any provider, inside core** ([0070](decisions/0070-models-from-any-provider.md), accepted, built) | OpenAI, Anthropic, Ollama, OpenRouter or any gateway, with no extra package. Two wire formats cover them all, and spend limits work from the price in the config |
 | 2026-12-07 | **Keys are read-only by default** ([0069](decisions/0069-read-only-keys.md), accepted, built) | An agent can't change a production API's data by accident: the proxy refuses writes unless the config allows them |

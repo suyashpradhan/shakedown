@@ -56,7 +56,7 @@ Checks that this machine and project can run Shakedown, and prints a fix for eac
 It checks, in order:
 
 1. **Node.js** is 22.18 or newer.
-2. **Docker**: the `docker` CLI is on PATH and reaches its engine (whichever context is active, or `DOCKER_HOST`), and the engine runs Linux containers.
+2. **Docker**: the `docker` CLI is on PATH and reaches its engine (whichever context is active, or `DOCKER_HOST`), and the engine runs Linux containers. It names the product behind the engine when it can tell: Docker Desktop, Podman, OrbStack, Colima or Rancher Desktop.
 3. **Images**: the recording proxy and the sandbox (with its OpenCode version) are built, one line each. A missing image is a warning (`!`), not a failure: it's built before the first run.
 4. **Config**: the file loads and is valid. See [configuration.md](configuration.md). Two warnings about the [models](configuration.md#models) may follow: a free model has no spend limit, and an agent model on this machine is on a port below 1024, which the sandbox can't reach.
 5. **Keys**: every variable the config needs is set, and none is a live key. Doctor prints the variable's name, where it was found (shell or `.env`) and whether its hosts are read-only ([read-only keys](configuration.md#read-only-keys)), never its value.
@@ -65,7 +65,7 @@ It checks, in order:
 ```
 $ shakedown doctor
 ✓ Node.js 22.23.1
-✓ Docker 29.9.3, context desktop-linux, engine 29.9.3 linux/arm64
+✓ Docker 29.9.3, context desktop-linux, engine 29.9.3 linux/arm64 (Docker Desktop 4.100.1)
 ✓ Proxy image shakedown-proxy:477c543e01ff
 ✓ Sandbox image shakedown-sandbox:f0180fd9585d (OpenCode 1.19.6)
 ✓ Config shakedown.config.ts: 1 model, 1 agent, 3 repeats

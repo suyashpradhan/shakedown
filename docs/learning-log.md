@@ -6335,3 +6335,33 @@ A model is now a provider, an id and a price. `openrouter`, `openai`, `anthropic
 - **The run still tells the truth.** Blocked or failed requests are recorded and shown, so nothing is hidden by not failing here.
 - **Doctor runs in CI too.** A flaky network shouldn't fail a pipeline before any work starts. The warning and its hint are what save the money.
 
+
+## Step 7.5: Podman (ADR 0072)
+
+Shakedown now runs on Podman, tested on macOS. `doctor` names the engine, and getting started lists which engines are tested and why there's no mode without one.
+
+### What I learned building it
+
+- **"Compatible" holds at run time and breaks at build time.** Every sandbox test passed on Podman unchanged: networks, `--add-host host-gateway`, `docker cp`, the forwarder. Both problems were in `docker build`, the one command where the CLI does more than forward a request.
+- **The CLI picks the builder, not the engine.** Through Podman's socket, `docker build` went through buildx, which started its own BuildKit container. It keeps a second copy of every layer, and on a nearly full disk it failed with "input/output error", which looks like a broken disk, not a full one. `DOCKER_BUILDKIT=0` sends the build to Podman's own builder.
+- **Credentials travel with the build.** The CLI sends its saved registry logins along with a build. Docker Desktop's Docker Hub login doesn't work from Podman, so a machine with both fails to pull a public image. Fixing that in code would mean hiding the user's Docker config, which also holds their contexts, so the error names the `podman pull` that gets past it instead.
+- **Ask the engine what it is.** `docker version` already says: Podman lists itself in the server components, OrbStack in the kernel version, Docker Desktop in the platform name. Colima and Rancher Desktop only show in the context name.
+- **Test the failure you expect from a stand-in.** A five-line shell script playing `docker` (missing image, Podman version, failing build) covers the Podman branches in CI, where there's no Podman. The real engine confirmed the same paths by hand.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Docker Desktop signed in, building on Podman | "incorrect username or password" | Run the `podman pull` in the hint, then retry |
+| Default 2 GB Podman machine under load | `docker cp` or `image inspect` "did not finish within 30s" | `podman machine set --memory 4096` |
+| A new Podman release changes its component name | `doctor` shows no "(Podman …)" | Only the label is lost; builds fall back to BuildKit, so update the match in `engineProduct` |
+| Disk full during a build | "input/output error" from BuildKit | Free space; check `df -h` first |
+
+### Interview question
+
+**Q: Why not offer a mode that runs the agent without a container, for people who can't install Docker?**
+
+**Model answer:**
+- **The agent is untrusted code.** It follows instructions from docs we don't control. Without a container it can read `~/.ssh` and every file the user can.
+- **The proxy needs the container.** Swapping fake keys for real ones and recording every request only works if the proxy is the agent's only way out, and only a separate network makes that true.
+- **Lowering the bar the other way works.** Free engines (Podman, Colima) remove the Docker Desktop licence problem while keeping the sandbox. A hosted runner is the later answer for machines with no engine at all.
