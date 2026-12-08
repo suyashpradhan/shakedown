@@ -77,6 +77,7 @@ Everything is read from `.shakedown/` in this folder. Nothing is uploaded.
 - **Write your own tasks.** Generated tasks are a start; hand-written ones test exactly what matters to you ([tasks.md](tasks.md)), and `shakedown run` runs them.
 - **Choose models and repeats** in the config ([configuration.md](configuration.md)).
 - **Check your own API**, with its key, even one that only runs on your machine: [below](#checking-your-own-api).
+- **Check every docs pull request** with the [GitHub Action](github-action.md).
 - **Run it every week** in GitHub Actions ([example](../examples/github-actions/)).
 - **Call it from code** with `createShakedown().check()` ([api.md](api.md), [example](../examples/library/)).
 

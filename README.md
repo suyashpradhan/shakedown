@@ -64,6 +64,7 @@ Agents are non-deterministic, so Shakedown always reports rates over repeated ru
 ## Beyond the terminal
 
 - **Share a report:** `shakedown share --dry-run` writes a redacted copy, with keys, tokens, emails and local paths replaced, and says what's in it. Uploading needs a share service; none is deployed yet ([cli.md](docs/cli.md#shakedown-share-checkid)).
+- **Check every docs pull request** with the [GitHub Action](docs/github-action.md): a comment with the score change, why agents failed, and tested fixes.
 - **Check your docs every week** in GitHub Actions ([example](examples/github-actions/)).
 - **Call it from code** with `createShakedown().check()` from `@shakedownhq/shakedown`: typed events and an `AbortSignal` ([api.md](docs/api.md), [example](examples/library/)).
 - **Write your own tasks** for what matters most to you ([tasks.md](docs/tasks.md), [examples](examples/)).
