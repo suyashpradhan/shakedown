@@ -29,8 +29,10 @@ export function hostTargets(loaded: LoadedConfig, tasks: readonly Task[] = []): 
     add(parsed.hostname, urlPort(parsed));
   };
   for (const model of loaded.config.models) addUrl(resolveModel(model).baseURL);
+  // This machine without a port can't be tried: allowHosts names its port.
+  const remote = (host: string) => canonicalHost(host) !== "localhost";
   for (const secret of loaded.config.secrets) {
-    for (const host of secret.hosts) add(host, 443);
+    for (const host of secret.hosts) if (remote(host)) add(host, 443);
   }
   for (const entry of loaded.config.allowHosts) {
     const { host, port } = parseAllowHost(entry);
@@ -41,8 +43,7 @@ export function hostTargets(loaded: LoadedConfig, tasks: readonly Task[] = []): 
     for (const url of [target.docsUrl, target.llmsTxtUrl, target.openApiUrl]) {
       if (url !== undefined) addUrl(url);
     }
-    // This machine without a port can't be tried: allowHosts names its port.
-    for (const host of hosts) if (canonicalHost(host) !== "localhost") add(host, 443);
+    for (const host of hosts) if (remote(host)) add(host, 443);
   }
   return [...targets.values()];
 }

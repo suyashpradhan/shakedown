@@ -72,6 +72,19 @@ describe("hostTargets", () => {
     expect(targets).toEqual([{ host: "openrouter.ai", port: 443 }]);
   });
 
+  it("tries a localhost key's server on its allowHosts port, never on 443", () => {
+    const targets = hostTargets(
+      loaded({
+        secrets: [{ env: "TEAM_API_KEY", hosts: ["localhost", "127.0.0.1"] }],
+        allowHosts: ["localhost:4010"],
+      }),
+    );
+    expect(targets).toEqual([
+      { host: "openrouter.ai", port: 443 },
+      { host: "localhost", port: 4010 },
+    ]);
+  });
+
   it("leaves out a task's localhost host, which has no port", () => {
     expect(hostTargets(loaded({}), [task({}, ["localhost"])])).toEqual([
       { host: "openrouter.ai", port: 443 },

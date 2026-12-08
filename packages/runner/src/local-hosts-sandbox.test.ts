@@ -19,7 +19,12 @@ import { ROLE_LABEL, RUN_LABEL, RunEnvironment } from "./run-environment.js";
 // reach a server listening on 127.0.0.1 only; Docker Desktop's does.
 const LISTEN_ON = process.platform === "linux" ? "0.0.0.0" : "127.0.0.1";
 
+// A made-up key for a server on this machine, as an in-house API would have.
+const LOCAL_KEY = "inhouse_test_REALVALUE0123456789";
+const LOCAL_PLACEHOLDER = "inhouse_test_shakedown_placeholder_0001";
+
 const seen: Array<{ url: string; host: string | undefined }> = [];
+const keys: Array<string | undefined> = [];
 let allowed: Server;
 let other: Server;
 let allowedPort: number;
@@ -31,6 +36,7 @@ const work = mkdtempSync(join(tmpdir(), "shakedown-local-hosts-"));
 async function serve(text: string): Promise<[Server, number]> {
   const server = createServer((req, res) => {
     seen.push({ url: req.url ?? "", host: req.headers.host });
+    if (req.url === "/with-key") keys.push(req.headers["x-api-key"] as string | undefined);
     res.writeHead(200, { "content-type": "text/plain" });
     res.end(text);
   });
@@ -46,8 +52,16 @@ beforeAll(async () => {
     runId,
     proxy: {
       allow: [{ host: "localhost", ports: [allowedPort], category: "target" }],
-      secrets: [],
+      secrets: [
+        {
+          name: "INHOUSE_KEY",
+          placeholder: LOCAL_PLACEHOLDER,
+          value: LOCAL_KEY,
+          hosts: ["localhost"],
+        },
+      ],
     },
+    env: { INHOUSE_KEY: LOCAL_PLACEHOLDER },
     labels: { [`${DOCKER_LABEL_PREFIX}.test`]: "local-hosts" },
   });
 }, 300_000);
@@ -66,6 +80,14 @@ describe("localhost:<port> in the sandbox is the user's machine, for listed port
     const result = await sh(`curl -s http://localhost:${allowedPort}/from-curl`);
     expect(result.stdout).toBe("hello from the host");
     expect(seen).toContainEqual({ url: "/from-curl", host: `localhost:${allowedPort}` });
+  });
+
+  it("swaps in a key scoped to localhost over plain http, and the sandbox never holds it", async () => {
+    const result = await sh(
+      `curl -s -H "x-api-key: $INHOUSE_KEY" http://localhost:${allowedPort}/with-key; echo; echo "$INHOUSE_KEY"`,
+    );
+    expect(result.stdout).toBe(`hello from the host\n${LOCAL_PLACEHOLDER}\n`);
+    expect(keys).toEqual([LOCAL_KEY]);
   });
 
   it("reaches it with Node's fetch, and on 127.0.0.1 too", async () => {

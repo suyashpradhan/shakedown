@@ -221,13 +221,14 @@ class ShakedownProxy:
     # ── keys ───────────────────────────────────────────────────────────────
 
     def _swap_in(self, req: http.Request) -> dict[str, list[str]]:
-        """Placeholder → real value, only over HTTPS to hosts the key is scoped to."""
+        """Placeholder → real value, only to hosts the key is scoped to, and only privately."""
         host = req.host.lower()
         # Over plain HTTP the real key would cross the internet unencrypted,
         # even to its own host (`http://api.stripe.com`). The agent gets the
         # API's answer to a placeholder instead, which is the honest result of
-        # using http://.
-        encrypted = req.scheme == "https"
+        # using http://. A localhost tunnel is the exception: it goes from this
+        # container to the user's machine and no further (ADR 0071).
+        encrypted = req.scheme == "https" or host == LOCAL_HOST
         swapped: list[str] = []
         withheld: list[str] = []
         for secret in self.secrets:

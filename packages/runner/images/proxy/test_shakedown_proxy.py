@@ -21,6 +21,8 @@ REAL = "sk_test_REALVALUE0123456789"
 PLACEHOLDER = "sk_test_shakedown_placeholder_0001"
 RO_REAL = "zl_REALREADONLYVALUE0123456789"
 RO_PLACEHOLDER = "zl_shakedown_placeholder_readonly_0001"
+LOCAL_REAL = "local_REALVALUE0123456789"
+LOCAL_PLACEHOLDER = "local_shakedown_placeholder_0001"
 WORK = tempfile.mkdtemp()
 RECORDS = os.path.join(WORK, "http.jsonl")
 CONFIG = {
@@ -39,6 +41,7 @@ CONFIG = {
             "value": RO_REAL,
             "hosts": ["api.readonly.example"],
         },
+        {"name": "LOCAL_KEY", "placeholder": LOCAL_PLACEHOLDER, "value": LOCAL_REAL, "hosts": ["localhost"]},
     ],
     "serve": [
         {
@@ -173,6 +176,35 @@ class LocalHost(unittest.TestCase):
         flow.request.headers["Host"] = "127.0.0.1"
         proxy.request(flow)
         self.assertEqual(flow.response.status_code, 403)
+
+    def test_swaps_a_key_in_over_plain_http_to_this_machine(self):
+        # A local server is plain http, and the request never leaves the
+        # machine: proxy container to host. The internet rule doesn't apply.
+        flow = self.local_flow()
+        flow.request.headers["X-Api-Key"] = LOCAL_PLACEHOLDER
+        proxy.request(flow)
+        self.assertEqual(flow.request.headers["X-Api-Key"], LOCAL_REAL)
+        flow.response = http.Response.make(200, b"ok", {"Content-Type": "text/plain"})
+        proxy.response(flow)
+        record = records()[-1]
+        self.assertEqual(record["request"]["headers"]["X-Api-Key"], LOCAL_PLACEHOLDER)
+        self.assertEqual(record["secrets"], {"swapped": ["LOCAL_KEY"], "withheld": []})
+
+    def test_still_withholds_a_key_scoped_elsewhere_from_this_machine(self):
+        flow = self.local_flow()
+        flow.request.headers["Authorization"] = f"Bearer {PLACEHOLDER}"
+        record = complete(flow)
+        self.assertEqual(flow.request.headers["Authorization"], f"Bearer {PLACEHOLDER}")
+        self.assertEqual(record["secrets"], {"swapped": [], "withheld": ["STRIPE_SECRET_KEY"]})
+
+    def test_withholds_a_local_key_from_a_plain_http_host_that_only_calls_itself_localhost(self):
+        # Only the tunnel decides "this machine", never a Host header.
+        req = http.Request.make("GET", "http://api.stripe.com/", b"", {"X-Api-Key": LOCAL_PLACEHOLDER})
+        req.headers["Host"] = "localhost:8000"
+        flow = tflow.tflow(req=req)
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
+        self.assertEqual(flow.request.headers["X-Api-Key"], LOCAL_PLACEHOLDER)
 
     def test_the_host_machine_by_name_is_not_in_the_allowlist(self):
         req = http.Request.make("GET", "http://host.docker.internal:8000/")
