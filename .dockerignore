@@ -1,0 +1,12 @@
+# What `docker build -f container/Dockerfile .` leaves out of the context.
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+**/.shakedown
+.git
+.env
+.env.*
+!.env.example
+coverage
+playwright-report
+test-results
