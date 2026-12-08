@@ -79,9 +79,8 @@ Some startups are starting to run agents against docs too. We haven't compared o
 
 ## How teams use it
 
-Today: one package, `@shakedownhq/shakedown`, for both the command (`npx @shakedownhq/shakedown check <docs URL>`) and the API (`import { createShakedown } from "@shakedownhq/shakedown"`), with Node and a container engine. Planned ([roadmap](roadmap.md), Phase 8):
+Today: one package, `@shakedownhq/shakedown`, configured in TypeScript, YAML or JSON, for both the command (`npx @shakedownhq/shakedown check <docs URL>`) and the API (`import { createShakedown } from "@shakedownhq/shakedown"`), with Node and a container engine. Planned ([roadmap](roadmap.md), Phase 8):
 
-- **Any language's repository:** a YAML or JSON config instead of TypeScript, if you prefer.
 - **No Node needed:** a GitHub Action (`uses: shakedownhq/check@v1`) that comments on docs pull requests, and a container image for other CI systems and local runs.
 - **Docs for any language:** sandboxes with Python, Go or React toolchains, so agents can write and run code in the language your docs are for.
 
@@ -100,6 +99,7 @@ The architecture choices that shape the product, newest first. Each links to its
 
 | Date | Decision | Why it matters |
 |---|---|---|
+| 2026-12-08 | **Configs in YAML or JSON** ([0074](decisions/0074-yaml-and-json-config.md), accepted, built) | A Python or Go repository configures Shakedown without Node tooling. All formats go through one schema with the same errors, and a published JSON Schema gives editors completion |
 | 2026-12-08 | **One package to install** ([0073](decisions/0073-one-public-package.md), accepted, built) | Users install and import `@shakedownhq/shakedown` only. It holds no code: it re-exports the API and runs the command, so the internal packages keep their boundaries. All five ship together, at one version |
 | 2026-12-08 | **An API on your machine, with its key** ([0071](decisions/0071-local-and-private-hosts.md), completed) | A server on `localhost` gets its real key over plain `http`, since the request never leaves the machine, and tasks may point at docs served there. `examples/in-house-api` shows the whole path, writes allowed and read-only |
 | 2026-12-08 | **Podman, tested; no sandbox-free mode** ([0072](decisions/0072-docker-compatible-engines-only.md), accepted, built) | Podman runs Shakedown unchanged. Images build with Podman's own builder, `doctor` names the engine, and getting started says which engines are tested and why there's no mode without one |

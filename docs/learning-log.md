@@ -6427,3 +6427,34 @@ Users now install one name, `@shakedownhq/shakedown`, for the command and the AP
 - **The boundaries are worth keeping.** Each package's dependencies stop the wrong code reaching the wrong place: the browser-safe schemas never pull in Docker. One merged package would lose that check.
 - **Bundling was the other option.** It would hide the internal packages, but needs a bundler, and stack traces would point into one bundled file. A thin facade gets one name for users at almost no cost.
 
+## Step 8.2: YAML and JSON configs (ADR 0074)
+
+A Python or Go team can now write `shakedown.config.yaml` or `.json`. Both are read as data, then validated by the same zod schema as a TypeScript config, so every error reads the same. A JSON Schema generated from that zod schema ships with the package for editor completion. `init` picks the format from the folder: TypeScript with a `package.json`, YAML otherwise.
+
+### What I learned building it
+
+- **One schema, many front doors.** The only new code is reading the file. Validation, defaults, the key-role check and the hash are shared, so a YAML config can't be "more lenient". The test that matters loads the same config in four file types and compares the objects and hashes.
+- **Generated files need a freshness test.** The JSON Schema is generated, but committed so it ships and can be reviewed. A test regenerates it and compares, so forgetting `pnpm config-schema` fails CI instead of shipping a stale schema.
+- **"Input" and "output" types differ.** zod can describe what you write (defaults optional) or what you get (defaults filled in). Editors need the input side, or they'd demand fields that have defaults.
+- **Data formats must stay data.** YAML can express more than JSON: tags, anchors, duplicate keys. Refusing duplicates and taking only plain values keeps a config from meaning something other than what it shows.
+- **Strict schemas meet editor conventions.** Unknown keys are errors, but editors find a schema through a `$schema` key. The loader drops that one key, and the published schema allows it.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Schema changed, file not regenerated | The schema-sync test fails | `pnpm build && pnpm config-schema`, commit the file |
+| Indentation slip in YAML | `INVALID_CONFIG … at line N` | Fix that line; indent with spaces |
+| A key repeated in YAML | `Map keys must be unique` | Keep one |
+| Editor shows no completion | The unpkg URL isn't published yet, or the YAML extension is missing | Use the `node_modules` path, or install the extension |
+| Both `shakedown.config.ts` and `.yaml` | "found more than one config file" | Keep one, or pass `--config` |
+
+### Interview question
+
+**Q: You added YAML and JSON configs next to TypeScript. How do you stop the three formats drifting apart?**
+
+**Model answer:**
+- **One validator.** Each format only turns the file into plain data; the same zod schema then validates it, applies defaults and produces the same hash. There's no per-format rule to drift.
+- **A test across formats.** One config written four ways must load to the same object and hash, and the same mistake must give the same error.
+- **The editor schema is generated, and checked.** The JSON Schema comes from the zod schema, and a test fails when the committed copy is stale, so editors never accept what Shakedown rejects.
+

@@ -21,17 +21,21 @@ Starts a project: run it once in an empty folder, or in the repository that hold
 | Argument or option | Description |
 |---|---|
 | `[dir]` | The project folder, made if it doesn't exist. Default: the current folder |
+| `--format <format>` | The config's format: `ts`, `yaml` or `json`. Default: `ts` when the folder has a `package.json`, otherwise `yaml` ([ADR 0074](decisions/0074-yaml-and-json-config.md)) |
 | `--json` | Print the files and what was done to each as one JSON document |
 
 It writes:
 
-- **`shakedown.config.ts`**, a commented config: the default model, 3 repeats, spend limits, and a commented-out `secrets` line. It uses `import type` and `satisfies`, so it loads even when `@shakedownhq/shakedown` isn't installed. In a project whose `package.json` says `"type": "commonjs"`, it's `shakedown.config.mts`. If any config file is there already, it's kept and no second one is written.
+- **A config**: the default model, 3 repeats, spend limits, and a commented-out `secrets` line. If any config file is there already, in any format, it's kept and no second one is written.
+  - `shakedown.config.ts`, commented. It uses `import type` and `satisfies`, so it loads even when `@shakedownhq/shakedown` isn't installed. In a project whose `package.json` says `"type": "commonjs"`, it's `shakedown.config.mts`.
+  - `shakedown.config.yaml`, with the same comments, and a first line that points editors at the JSON Schema.
+  - `shakedown.config.json`, with `"$schema"` and no comments: JSON has none.
 - **`.env.example`**, with an empty `OPENROUTER_API_KEY=` line. If the file exists without that line, the line is added. `.env` itself is never read or written.
 - **`.gitignore` lines** for `.env` and `.shakedown/`, added only if missing.
 
 ```
 $ npx @shakedownhq/shakedown init
-Created shakedown.config.ts: a commented config to edit
+Created shakedown.config.yaml: a commented config to edit
 Created .env.example: the keys to put in .env
 Created .gitignore: ignores .env and .shakedown/
 

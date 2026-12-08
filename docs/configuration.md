@@ -1,6 +1,8 @@
 # Configuration
 
-Shakedown reads `shakedown.config.ts` from the folder you run it in. `shakedown.config.mts`, `.js` and `.mjs` also work. If there is more than one, Shakedown stops rather than guess; `--config <path>` (arriving with the first command that reads config) picks one explicitly.
+Shakedown reads its config from the folder you run it in: `shakedown.config.ts`, `.mts`, `.js` or `.mjs`, or `shakedown.config.yaml`, `.yml` or `.json` ([ADR 0074](decisions/0074-yaml-and-json-config.md)). If there is more than one, Shakedown stops rather than guess; `--config <path>` picks one explicitly.
+
+Use whichever format your repository already uses. A JavaScript project might keep TypeScript; a Python or Go repository can use YAML and never touch Node's tooling. All formats are validated by the same schema, with the same errors.
 
 ```ts
 import { defineConfig } from "@shakedownhq/shakedown";
@@ -13,6 +15,37 @@ export default defineConfig({
 ```
 
 `defineConfig` returns its argument unchanged. It exists so your editor autocompletes fields and flags typos.
+
+The same config in YAML:
+
+```yaml
+# yaml-language-server: $schema=https://unpkg.com/@shakedownhq/shakedown@0/config.schema.json
+models:
+  - provider: openrouter
+    id: anthropic/claude-sonnet-5.5
+repeats: 3
+secrets:
+  - env: STRIPE_SECRET_KEY
+    hosts: [api.stripe.com]
+    methods: any
+```
+
+And in JSON:
+
+```json
+{
+  "$schema": "https://unpkg.com/@shakedownhq/shakedown@0/config.schema.json",
+  "models": [{ "provider": "openrouter", "id": "anthropic/claude-sonnet-5.5" }],
+  "repeats": 3,
+  "secrets": [{ "env": "STRIPE_SECRET_KEY", "hosts": ["api.stripe.com"], "methods": "any" }]
+}
+```
+
+### Editor completion for YAML and JSON
+
+`@shakedownhq/shakedown` ships a JSON Schema of the config, `config.schema.json`, generated from the schema Shakedown validates with. The first line of the YAML file above, or the `"$schema"` key in JSON, points editors at it: VS Code (with the YAML extension for YAML) and JetBrains IDEs then complete fields and flag mistakes as you type. The URL serves the file from npm for the latest 0.x release. With the package installed, `./node_modules/@shakedownhq/shakedown/config.schema.json` works offline. Shakedown itself ignores `$schema`.
+
+YAML and JSON configs are read as data, never run, so they can't compute values. A TypeScript config can, for example reading an environment variable.
 
 ## Fields
 
