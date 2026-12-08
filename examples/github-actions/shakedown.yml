@@ -35,7 +35,7 @@ concurrency:
 env:
   DOCS_URL: https://docs.example.com # your docs site
   # Pinned, so a new release never changes your results without you choosing it.
-  SHAKEDOWN_VERSION: 0.1.0
+  SHAKEDOWN_VERSION: 0.2.0
 
 jobs:
   check:
@@ -62,7 +62,7 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           BUDGET: ${{ inputs.budget || '5' }}
-        run: npx --yes "@shakedownhq/cli@${SHAKEDOWN_VERSION}" check "$DOCS_URL" --budget "$BUDGET"
+        run: npx --yes "@shakedownhq/shakedown@${SHAKEDOWN_VERSION}" check "$DOCS_URL" --budget "$BUDGET"
 
       # .shakedown/ starts with a dot, which upload-artifact skips unless told.
       - name: Keep the report

@@ -1,4 +1,4 @@
-import type { ShakedownConfigInput } from "@shakedownhq/core";
+import type { ShakedownConfigInput } from "@shakedownhq/shakedown";
 
 // An in-house API on this machine, with writes allowed, as you would for a
 // sandbox or a local copy of your API. Start it first:

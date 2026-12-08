@@ -314,6 +314,15 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  packages/shakedown:
+    dependencies:
+      '@shakedownhq/cli':
+        specifier: workspace:*
+        version: link:../cli
+      '@shakedownhq/core':
+        specifier: workspace:*
+        version: link:../core
+
 packages:
 
   '@ai-sdk/anthropic@4.0.111':

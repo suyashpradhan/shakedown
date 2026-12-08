@@ -30,6 +30,10 @@
   "bin": {
     "shakedown": "./dist/bin.js"
   },
+  "exports": {
+    "./bin": "./dist/bin.js",
+    "./package.json": "./package.json"
+  },
   "files": [
     "dist",
     "!**/*.test.*",

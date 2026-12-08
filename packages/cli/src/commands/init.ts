@@ -31,13 +31,13 @@ const DOCS = "https://github.com/suyashpradhan/shakedown/blob/main/docs";
 
 /** The config `init` writes. It must load as it is: a test loads it. */
 export function configTemplate(): string {
-  return `import type { ShakedownConfigInput } from "@shakedownhq/core";
+  return `import type { ShakedownConfigInput } from "@shakedownhq/shakedown";
 
 // Shakedown's settings for this project. Every field is described in
 // ${DOCS}/configuration.md
 //
 // \`import type\` and \`satisfies\` give your editor completion when
-// @shakedownhq/core is installed, and Node removes them when the file runs,
+// @shakedownhq/shakedown is installed, and Node removes them when the file runs,
 // so this file works with \`npx\` too.
 export default {
   // The models the agents run on. Each task runs on each model. OpenRouter
@@ -75,7 +75,7 @@ OPENROUTER_API_KEY=
 const IGNORED = [".env", ".shakedown/"];
 // How to run the CLI in every printed step. `npx shakedown` would fetch a
 // different, unscoped package (ADR 0062); this works installed or not.
-const CLI = "npx @shakedownhq/cli";
+const CLI = "npx @shakedownhq/shakedown";
 
 /** Writes what's missing in `dir` (created if needed). Never overwrites. */
 export function initProject(dir: string): InitResult {

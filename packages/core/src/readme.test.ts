@@ -29,7 +29,7 @@ describe("README", () => {
   it("starts with init, then doctor, check and view, as npm users run them", () => {
     const commands = shellBlocks(read("README.md")).join("\n");
     const order = ["init", "doctor", "check", "view"].map((command) =>
-      commands.indexOf(`npx @shakedownhq/cli ${command}`),
+      commands.indexOf(`npx @shakedownhq/shakedown ${command}`),
     );
     expect(order.every((index) => index >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
@@ -40,6 +40,29 @@ describe("README", () => {
       for (const block of shellBlocks(read(page))) {
         expect(block, page).not.toMatch(/npx (--yes )?shakedown\b/);
       }
+    }
+  });
+});
+
+describe("the pages npm users read", () => {
+  // One package to install and import from (ADR 0073). The internal ones stay
+  // out of what users copy, so nobody has to choose between them.
+  const PAGES = [
+    ...NPM_PAGES,
+    "docs/cli.md",
+    "docs/api.md",
+    "docs/configuration.md",
+    "examples/library/README.md",
+    "examples/library/check-docs.ts",
+    "examples/library/package.json",
+    "examples/github-actions/README.md",
+    "examples/github-actions/shakedown.yml",
+    "packages/shakedown/README.md",
+  ];
+
+  it("name only @shakedownhq/shakedown, never the internal packages", () => {
+    for (const page of PAGES) {
+      expect(read(page), page).not.toMatch(/@shakedownhq\/(schemas|runner|core|cli)\b/);
     }
   });
 });

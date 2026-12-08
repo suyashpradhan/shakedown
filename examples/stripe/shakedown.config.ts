@@ -1,4 +1,4 @@
-import type { ShakedownConfigInput } from "@shakedownhq/core";
+import type { ShakedownConfigInput } from "@shakedownhq/shakedown";
 
 // Stripe, in test mode. Needs a test-mode secret key (sk_test_…) in
 // STRIPE_SECRET_KEY; a live key is refused. The sandbox only ever sees a
