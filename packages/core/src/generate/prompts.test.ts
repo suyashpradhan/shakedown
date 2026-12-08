@@ -47,6 +47,20 @@ describe("prompts", () => {
     );
   });
 
+  it("says when a key's hosts only accept reads, so tasks don't try to write", () => {
+    const readOnly = systemPrompt([
+      { env: "PROD_API_KEY", hosts: ["api.example.com"], methods: ["GET", "HEAD", "OPTIONS"] },
+    ]);
+    expect(readOnly).toContain(
+      "- PROD_API_KEY, valid for api.example.com. These hosts accept only GET, HEAD, OPTIONS",
+    );
+    expect(readOnly).toContain("never create, change or delete");
+    const open = systemPrompt([
+      { env: "STRIPE_SECRET_KEY", hosts: ["api.stripe.com"], methods: "any" },
+    ]);
+    expect(open).not.toContain("accept only");
+  });
+
   it("doesn't offer a check that fails agents for exploring, and says why", () => {
     const prompt = systemPrompt([]);
     expect(prompt).not.toContain("noHttpErrorsFrom");

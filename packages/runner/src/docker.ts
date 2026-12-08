@@ -100,13 +100,46 @@ export function runDocker(
 const VersionOutputSchema = z.object({
   Client: z.object({ Version: z.string(), Context: z.string().optional() }),
   Server: z
-    .object({ Version: z.string(), ApiVersion: z.string(), Os: z.string(), Arch: z.string() })
+    .object({
+      Version: z.string(),
+      ApiVersion: z.string(),
+      Os: z.string(),
+      Arch: z.string(),
+      KernelVersion: z.string().optional(),
+      Platform: z.object({ Name: z.string() }).nullish(),
+      Components: z.array(z.object({ Name: z.string(), Version: z.string() })).nullish(),
+    })
     .nullable(),
 });
 
 export interface DockerVersion {
   client: { version: string; context: string | undefined };
-  server: { version: string; apiVersion: string; os: string; arch: string };
+  server: {
+    version: string;
+    apiVersion: string;
+    os: string;
+    arch: string;
+    /** The product behind the engine, e.g. `Docker Desktop 4.100.1`, `Podman 6.2.1` (ADR 0072). */
+    product?: string;
+  };
+}
+
+/**
+ * Which product runs the engine, from what `docker version` reports (ADR 0072),
+ * so a bug report says what was used. Undefined when nothing says.
+ */
+export function engineProduct(
+  server: z.infer<typeof VersionOutputSchema>["Server"] & object,
+  context: string | undefined,
+): string | undefined {
+  const podman = server.Components?.find((c) => /podman/i.test(c.Name));
+  if (podman !== undefined) return `Podman ${podman.Version}`;
+  if (/orbstack/i.test(server.KernelVersion ?? "")) return "OrbStack";
+  if (context !== undefined && /^colima(-|$)/.test(context)) return "Colima";
+  if (context === "rancher-desktop") return "Rancher Desktop";
+  // "Docker Desktop 4.100.1 (247138)": the build number in brackets adds nothing.
+  const platform = server.Platform?.Name.replace(/\s*\(\d+\)$/, "").trim();
+  return platform === undefined || platform === "" ? undefined : platform;
 }
 
 /**
@@ -138,6 +171,7 @@ export async function dockerVersion(options: DockerCliOptions = {}): Promise<Doc
       },
     );
   }
+  const product = engineProduct(server, client.Context);
   return {
     client: { version: client.Version, context: client.Context },
     server: {
@@ -145,6 +179,7 @@ export async function dockerVersion(options: DockerCliOptions = {}): Promise<Doc
       apiVersion: server.ApiVersion,
       os: server.Os,
       arch: server.Arch,
+      ...(product === undefined ? {} : { product }),
     },
   };
 }

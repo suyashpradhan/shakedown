@@ -1,7 +1,7 @@
 # 0070. Models from any provider, inside core: two protocols, presets, prices from the config
 
-- Status: proposed
-- Date: 2026-12-07
+- Status: accepted
+- Date: 2026-12-07 (proposed); accepted 2026-12-08, built in step 7.2
 - Revised: 2026-12-07, before acceptance. The first draft added one `openai-compatible` provider. The user asked for one model layer in the existing package that covers OpenAI, Anthropic, Ollama and every other model, with no new Shakedown package.
 - Builds on: [ADR 0016](0016-handling-secrets.md) (keys scoped to hosts), [ADR 0021](0021-opencode-adapter.md) (the OpenCode adapter), [ADR 0046](0046-step-and-spend-limits-per-run.md) (spend limits)
 
@@ -63,3 +63,16 @@ models: [
 - A local server on the user's machine has to be reachable from the sandbox's proxy: [ADR 0071](0071-local-and-private-hosts.md).
 - Errors from arbitrary servers vary. They're mapped by status code (401, 402, 429, 5xx), not by OpenRouter's messages.
 - `@openrouter/ai-sdk-provider` can later be replaced by the OpenAI-compatible adapter, keeping only OpenRouter's cost field. That's a follow-up, not part of this ADR.
+
+## As built (step 7.2)
+
+- **Config:** `provider` is `openrouter`, `openai`, `anthropic`, `ollama` or `custom`, with optional `protocol` (custom only, required there), `baseURL` (required for custom, overrides a preset's), `keyEnv` and `price` (`{ inputPerMTok, outputPerMTok }` or `"free"`; required everywhere but OpenRouter, refused on OpenRouter). An address may not hold a query, fragment or user name. A new `helperModel` names the model for Shakedown's own calls.
+- **Presets** are the table `MODEL_PRESETS` in `core/src/model-providers.ts`; `resolveModel` fills one in. `MODEL_PROVIDERS` is gone.
+- **Helper model default:** `helperModel`, else OpenRouter with a default per job when the first agent model is on OpenRouter, else the first agent model. The last rule wasn't in the proposal: without it, an Anthropic-only team would still need an OpenRouter key for task writing. `judge.model` no longer defaults in the schema; it falls back the same way.
+- **Gateway:** `LlmGateway` takes a `connection`. OpenRouter keeps its adapter and its reported cost. OpenAI's format uses `@ai-sdk/openai-compatible` (chat completions, structured outputs), Anthropic's `@ai-sdk/anthropic`. Cost is tokens × price. Error hints go by status code and name the key variable. Cache keys add the endpoint for non-OpenRouter connections, so OpenRouter's existing cache still hits.
+- **Agents:** checked against OpenCode 1.19.6 rather than assumed. A non-OpenRouter model is passed as `OPENCODE_CONFIG_CONTENT`: OpenAI's format as a provider entry using `@ai-sdk/openai-compatible` (bundled in OpenCode, no npm download), Anthropic's on OpenCode's built-in `anthropic` entry. Each declares the model with `cost: { input, output }` per million tokens, which OpenCode uses for each step's reported cost. A sandbox test shows 1M input and 0.5M output tokens at $0.40 and $1.60 costing exactly $1.20, and the run's spend limit stopping on it. The key is `{env:NAME}`, a placeholder the proxy swaps.
+- **Network:** the model's host is allowed as `llm`, and a port other than 80 or 443 is allowed on that host. An agent model on a loopback address was refused before Docker starts; [ADR 0071](0071-local-and-private-hosts.md) lifted this in step 7.3. `doctor` warns that a free model has no spend limit.
+- **Files that can be shared** (run meta, `check.json`) record a model's provider, id and price only, never its address or key name. `verify` finds the full model in the config again (`configuredModel`).
+- **One variable, one role:** a model's key can't also be in `secrets`, since one variable has one set of hosts and methods. Tasks get only product keys (`productKeys`).
+- **`--models`** takes ids: a listed id keeps its provider and price; another id is an OpenRouter id only when the config is on OpenRouter.
+- **Not yet:** the dashboard doesn't show the price next to costs (it's recorded in the run's meta); replacing `@openrouter/ai-sdk-provider` stays a follow-up.

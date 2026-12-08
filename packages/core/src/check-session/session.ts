@@ -30,8 +30,10 @@ import {
   type RunGenerationOptions,
   runGeneration,
 } from "../generate/generation.js";
+import { DEFAULT_GENERATOR_MODEL } from "../generate/generator.js";
+import { type HelperModel, helperGateway, helperModelId, productKeys } from "../helper-model.js";
 import { createJudge } from "../judge/judge.js";
-import { LlmGateway } from "../llm-gateway.js";
+import { publicModel } from "../model-providers.js";
 import {
   type FinishedRun,
   type RunAllOptions,
@@ -40,7 +42,7 @@ import {
   runAll,
 } from "../orchestrator.js";
 import { RunStore } from "../run-store.js";
-import type { ResolvedSecret, Secret } from "../secrets.js";
+import type { ResolvedSecret } from "../secrets.js";
 import { loadTask, type Task } from "../tasks.js";
 import { docsPagesRead } from "./docs-reads.js";
 
@@ -97,9 +99,9 @@ export interface RunCheckSessionOptions {
   startUrl: string;
   /** The project's config, or defaults. Its `budget` and `judge` limits still apply. */
   loaded: LoadedConfig;
-  /** The OpenRouter key: generation, the agents and the judge all use it. */
-  modelKey: Secret;
-  /** Every resolved secret: the model key and the keys tasks may use. */
+  /** The model Shakedown's own calls use: writing tasks, the judge, the analysis, fixes (ADR 0070). */
+  helper: HelperModel;
+  /** Every resolved secret: the models' keys and the keys tasks may use. */
   secrets: readonly ResolvedSecret[];
   /** The whole check's spend limit: writing tasks, the agents and the judge. */
   budgetUsd: number;
@@ -222,10 +224,10 @@ export async function runCheckSession(
   const { generation } = await (options.runGeneration ?? runGeneration)({
     startUrl: options.startUrl,
     loaded,
-    llm: new LlmGateway({ apiKey: options.modelKey, maxUsd: budgetUsd, cacheDir, ...signal }),
-    keys: options.secrets.filter((s) => s.secret.name !== options.modelKey.name),
+    llm: helperGateway(options.helper, { maxUsd: budgetUsd, cacheDir, ...signal }),
+    keys: productKeys(loaded.config, options.secrets),
     tasksDir,
-    ...(options.generatorModel === undefined ? {} : { model: options.generatorModel }),
+    model: helperModelId(options.helper, options.generatorModel, DEFAULT_GENERATOR_MODEL),
     ...(options.count === undefined ? {} : { count: options.count }),
     ...(options.maxPages === undefined ? {} : { maxPages: options.maxPages }),
     ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
@@ -271,13 +273,8 @@ export async function runCheckSession(
     const judge =
       options.judge && judgeUsd > 0
         ? (options.createJudge ?? createJudge)({
-            llm: new LlmGateway({
-              apiKey: options.modelKey,
-              maxUsd: judgeUsd,
-              cacheDir,
-              ...signal,
-            }),
-            model: loaded.config.judge?.model ?? DEFAULT_JUDGE_MODEL,
+            llm: helperGateway(options.helper, { maxUsd: judgeUsd, cacheDir, ...signal }),
+            model: helperModelId(options.helper, loaded.config.judge?.model, DEFAULT_JUDGE_MODEL),
           })
         : undefined;
     result = await (options.runAll ?? runAll)({
@@ -306,7 +303,7 @@ export async function runCheckSession(
     generationId: generation.generationId,
     tasksRequested: generation.requested,
     tasksAccepted: tasks.length,
-    models: [...options.models],
+    models: options.models.map(publicModel),
     repeats: options.repeats,
     judge: options.judge,
     budgetUsd,
@@ -329,14 +326,18 @@ export async function runCheckSession(
   // 4. Why runs failed. check.json is already saved, so a failure here loses no verdicts.
   const failedRuns = runs.filter((r) => r.status === "fail" || r.status === "incomplete").length;
   emit({ type: "analyzing", analysisUsd, failedRuns });
-  const classifierModel = options.classifierModel ?? DEFAULT_CLASSIFIER_MODEL;
+  const classifierModel = helperModelId(
+    options.helper,
+    options.classifierModel,
+    DEFAULT_CLASSIFIER_MODEL,
+  );
   const analysis = await analyzeCheck({
     outDir: loaded.paths.outDir,
     checkDir: dir,
     check,
     // Analysis runs only after agents did, so its share is never empty here.
     classify: (options.createClassifier ?? createClassifier)({
-      llm: new LlmGateway({ apiKey: options.modelKey, maxUsd: analysisUsd, cacheDir, ...signal }),
+      llm: helperGateway(options.helper, { maxUsd: analysisUsd, cacheDir, ...signal }),
       model: classifierModel,
     }),
     classifierModel,
@@ -365,8 +366,8 @@ export async function runCheckSession(
     check: analysed,
     analysis: analysis.analysis,
     fix: (options.createFixer ?? createFixer)({
-      llm: new LlmGateway({ apiKey: options.modelKey, maxUsd: fixUsd, cacheDir, ...signal }),
-      model: options.fixerModel ?? DEFAULT_FIXER_MODEL,
+      llm: helperGateway(options.helper, { maxUsd: fixUsd, cacheDir, ...signal }),
+      model: helperModelId(options.helper, options.fixerModel, DEFAULT_FIXER_MODEL),
     }),
     limit: CHECK_FIX_LIMIT,
     onEvent: (event) => emit({ type: "fix", event }),
@@ -421,7 +422,7 @@ function checkRun(run: FinishedRun, store: RunStore, docsUrl: string): CheckRun 
   return {
     runId: run.runId,
     taskId: run.run.task.manifest.id,
-    model: run.run.model,
+    model: publicModel(run.run.model),
     status: run.verdict.status,
     docsPagesRead: docsPagesRead(store.readHttp(run.runId), docsUrl),
   };

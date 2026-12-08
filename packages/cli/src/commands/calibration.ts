@@ -6,6 +6,8 @@ import {
   type CalibrationReport,
   DEFAULT_CALIBRATION_DIR,
   DEFAULT_JUDGE_MODEL,
+  helperModelId,
+  resolveHelper,
 } from "@shakedownhq/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context.js";
@@ -65,7 +67,10 @@ export function registerCalibrate(program: Command, ctx: CliContext): void {
     .description("judge the labelled calibration runs and report how far the judge agrees")
     .option(...SET_OPTION)
     .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
-    .option("-m, --model <id>", "judge model (default: the config's judge.model, or the default)")
+    .option(
+      "-m, --model <id>",
+      "judge model id (default: the config's judge.model, the helper model's, or the default)",
+    )
     .option("--max-usd <usd>", "stop calling the judge once it has cost this much (default: 2)")
     .option(...JSON_OPTION)
     .action(async (options: { set: string; config?: string; model?: string; maxUsd?: string }) => {
@@ -75,7 +80,6 @@ export function registerCalibrate(program: Command, ctx: CliContext): void {
         ...(options.config === undefined ? {} : { configPath: options.config }),
         defaultModel: { provider: "openrouter", id: DEFAULT_JUDGE_MODEL },
       });
-      const model = options.model ?? loaded.config.judge?.model ?? DEFAULT_JUDGE_MODEL;
       const maxUsd =
         options.maxUsd === undefined
           ? (loaded.config.judge?.maxUsd ?? 2)
@@ -85,7 +89,12 @@ export function registerCalibrate(program: Command, ctx: CliContext): void {
         process.env,
         deps.readEnvFile(dirname(loaded.path)),
       );
-      const judge = makeJudge({ model, maxUsd }, secrets, loaded.paths.outDir);
+      const model = helperModelId(
+        resolveHelper(loaded.config, secrets),
+        options.model ?? loaded.config.judge?.model,
+        DEFAULT_JUDGE_MODEL,
+      );
+      const judge = makeJudge(loaded.config, { model, maxUsd }, secrets, loaded.paths.outDir);
       const report = await deps.calibrate({
         dir,
         judge,

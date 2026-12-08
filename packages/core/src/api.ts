@@ -23,8 +23,10 @@ import {
 import { loadConfigOrDefaults } from "./config.js";
 import { DEFAULT_MAX_PAGES, MAX_MAX_PAGES } from "./docs/reader.js";
 import { DEFAULT_TASK_COUNT, MAX_TASK_COUNT } from "./generate/generator.js";
+import { resolveHelper } from "./helper-model.js";
+import { modelsFromIds } from "./model-providers.js";
 import { DEFAULT_CONCURRENCY, MAX_CONCURRENCY, type RunEvent } from "./orchestrator.js";
-import { MODEL_PROVIDERS, readEnvFile, resolveSecrets } from "./secrets.js";
+import { readEnvFile, resolveSecrets } from "./secrets.js";
 
 // The programmatic API (spec Part F, ADR 0063): createShakedown().check()
 // does what `shakedown check <url>` does, with typed events and an
@@ -195,13 +197,11 @@ export function createShakedownWith(
         options.env ?? process.env,
         readEnvFile(dirname(loaded.path)),
       );
-      const keyName = MODEL_PROVIDERS.openrouter.keyEnv;
-      const modelKey = secrets.find((s) => s.secret.name === keyName);
-      if (modelKey === undefined) {
-        throw new ShakedownError("MISSING_SECRET", `not set: ${keyName}`, {
-          hint: "A check calls models through OpenRouter. Set the key in the environment or in .env.",
-        });
-      }
+      const helper = resolveHelper(loaded.config, secrets);
+      const models =
+        settings.models === undefined
+          ? loaded.config.models
+          : modelsFromIds(settings.models, loaded.config.models);
       // Before any model call is paid for.
       await internals.dockerVersion();
       throwIfAborted(signal);
@@ -211,13 +211,10 @@ export function createShakedownWith(
       const result = await internals.runCheckSession({
         startUrl: checkOptions.target.docsUrl,
         loaded,
-        modelKey: modelKey.secret,
+        helper,
         secrets,
         budgetUsd: settings.budgetUsd,
-        models:
-          settings.models === undefined
-            ? loaded.config.models
-            : settings.models.map((id) => ({ provider: "openrouter" as const, id })),
+        models,
         repeats:
           settings.repeats ?? (loaded.fromFile ? loaded.config.repeats : DEFAULT_CHECK_REPEATS),
         judge: checkOptions.judge ?? loaded.config.judge !== undefined,

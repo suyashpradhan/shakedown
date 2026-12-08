@@ -2,15 +2,25 @@ import { dirname, isAbsolute, relative } from "node:path";
 import {
   type DockerVersion,
   dockerVersion,
+  type HostProbe,
+  type HostTarget,
   type ImageSpec,
   imageExists,
   imageRef,
   OPENCODE_VERSION,
   PROXY_IMAGE,
+  probeHosts,
   SANDBOX_IMAGE,
 } from "@shakedownhq/runner";
-import { type ErrorCategory, ShakedownError } from "@shakedownhq/schemas";
+import {
+  type ErrorCategory,
+  READ_ONLY_METHODS,
+  type SecretMethods,
+  ShakedownError,
+} from "@shakedownhq/schemas";
 import { type LoadedConfig, loadConfig } from "./config.js";
+import { helperModelOf, isLoopback, resolveModel } from "./model-providers.js";
+import { hostTargets, reachabilityChecks, tasksIfAny } from "./reachability.js";
 import { inspectSecrets, liveKeyHint, MISSING_SECRET_HINT, readEnvFile } from "./secrets.js";
 
 /** The lowest Node version Shakedown supports (`engines` in package.json, ADR 0015). */
@@ -41,11 +51,14 @@ export interface DoctorOptions {
   probeDocker?: () => Promise<DockerVersion>;
   /** Default: `docker image inspect`. Tests pass a stand-in. */
   probeImage?: (ref: string) => Promise<boolean>;
+  /** Default: a container from the proxy image (ADR 0071). Tests pass a stand-in. */
+  probeHosts?: (targets: readonly HostTarget[]) => Promise<HostProbe[]>;
 }
 
 /**
  * Checks that this machine and project can run Shakedown: Node, Docker, the
- * images, the config file and every key the config needs. Expected problems become
+ * images, the config file, every key the config needs, and whether Docker
+ * reaches the hosts a run needs. Expected problems become
  * failed checks rather than errors, so one run reports all of them. Key
  * values are never part of the report, only their names and where they came from.
  */
@@ -55,9 +68,15 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorChec
   const checks: DoctorCheck[] = [checkNode(options.nodeVersion ?? process.versions.node)];
   const docker = await checkDocker(options.probeDocker ?? (() => dockerVersion()));
   checks.push(docker);
+  // The reachability probe runs in a proxy container, so it needs both.
+  let proxyReady = false;
   if (docker.status === "pass") {
     const probe = options.probeImage ?? ((ref) => imageExists(ref));
-    for (const image of IMAGES) checks.push(await checkImage(image, probe));
+    for (const image of IMAGES) {
+      const check = await checkImage(image, probe);
+      if (image.spec === PROXY_IMAGE) proxyReady = check.status === "pass";
+      checks.push(check);
+    }
   } else {
     checks.push({ status: "skip", summary: "Images: checked once Docker is reachable" });
   }
@@ -67,15 +86,37 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorChec
     loaded = await loadConfig({ cwd, configPath: options.configPath });
   } catch (error) {
     checks.push(failure(error));
-    checks.push({ status: "skip", summary: "Keys: checked once the config loads" });
+    checks.push({ status: "skip", summary: "Keys and hosts: checked once the config loads" });
     return checks;
   }
   checks.push({
     status: "pass",
     summary: `Config ${displayPath(cwd, loaded.path)}: ${describe(loaded)}`,
   });
+  checks.push(...checkModels(loaded));
   checks.push(...checkSecrets(loaded, env));
+  checks.push(...(await checkHosts(loaded, proxyReady, docker.status === "pass", options)));
   return checks;
+}
+
+/** Whether Docker reaches each host a run needs (ADR 0071), or why that wasn't checked. */
+async function checkHosts(
+  loaded: LoadedConfig,
+  proxyReady: boolean,
+  dockerReady: boolean,
+  options: DoctorOptions,
+): Promise<DoctorCheck[]> {
+  if (!dockerReady) return [{ status: "skip", summary: "Hosts: checked once Docker is reachable" }];
+  if (!proxyReady) {
+    return [{ status: "skip", summary: "Hosts: checked once the proxy image is built" }];
+  }
+  const targets = hostTargets(loaded, tasksIfAny(loaded));
+  try {
+    return reachabilityChecks(await (options.probeHosts ?? ((t) => probeHosts(t)))(targets));
+  } catch (error) {
+    if (!(error instanceof ShakedownError)) throw error;
+    return [{ status: "warn", summary: `Hosts: not checked: ${error.message}`, hint: error.hint }];
+  }
 }
 
 function checkNode(version: string): DoctorCheck {
@@ -99,7 +140,8 @@ async function checkDocker(probe: () => Promise<DockerVersion>): Promise<DoctorC
   }
   const { client, server } = version;
   const context = client.context === undefined ? "" : `, context ${client.context}`;
-  const summary = `Docker ${client.version}${context}, engine ${server.version} ${server.os}/${server.arch}`;
+  const product = server.product === undefined ? "" : ` (${server.product})`;
+  const summary = `Docker ${client.version}${context}, engine ${server.version} ${server.os}/${server.arch}${product}`;
   if (server.os !== "linux") {
     return {
       status: "fail",
@@ -142,6 +184,39 @@ async function checkImage(
   };
 }
 
+/**
+ * Warnings about the models, none when all is well (ADR 0070): a free model
+ * has no spend limit, and an agent model on this machine needs a port the
+ * sandbox can tunnel (ADR 0071).
+ */
+export function checkModels(loaded: LoadedConfig): DoctorCheck[] {
+  const checks: DoctorCheck[] = [];
+  const helper = helperModelOf(loaded.config).model;
+  const all = [
+    ...loaded.config.models.map((m) => ({ m, agent: true })),
+    { m: helper, agent: false },
+  ];
+  const seen = new Set<string>();
+  for (const { m, agent } of all) {
+    const resolved = resolveModel(m);
+    if (agent && isLoopback(resolved.host) && resolved.port < 1024) {
+      checks.push({
+        status: "warn",
+        summary: `Model ${m.id} is at ${resolved.baseURL}, on this machine at port ${resolved.port}: the sandbox reaches this machine only on a port of 1024 or above`,
+        hint: "Point baseURL at the server's own port, e.g. http://localhost:11434/v1 for Ollama.",
+      });
+    }
+    if (resolved.price === "free" && !seen.has(m.id)) {
+      seen.add(m.id);
+      checks.push({
+        status: "warn",
+        summary: `Model ${m.id} is free, so no spend limit applies to it: only each task's maxSteps bounds a run`,
+      });
+    }
+  }
+  return checks;
+}
+
 function checkSecrets(
   loaded: LoadedConfig,
   env: Readonly<Record<string, string | undefined>>,
@@ -150,9 +225,10 @@ function checkSecrets(
   return inspectSecrets(loaded.config, env, envFile).map((status): DoctorCheck => {
     const hosts = status.hosts.join(", ");
     if (status.state === "ok") {
+      const access = accessNote(status.methods);
       return {
         status: "pass",
-        summary: `${status.name} is set (from ${status.source}), scoped to ${hosts}`,
+        summary: `${status.name} is set (from ${status.source}), scoped to ${hosts}${access}`,
       };
     }
     if (status.state === "missing") {
@@ -170,6 +246,14 @@ function checkSecrets(
       category: "environment",
     };
   });
+}
+
+/** How a key's hosts are limited (ADR 0069), for its doctor line: nothing when they aren't. */
+export function accessNote(methods: SecretMethods): string {
+  if (methods === "any") return "";
+  const list = methods.join(", ");
+  const readOnly = methods.every((m) => (READ_ONLY_METHODS as readonly string[]).includes(m));
+  return readOnly ? `, read-only (${list})` : `, limited to ${list}`;
 }
 
 /** Turns an expected error into a failed check; anything else is a bug and propagates. */

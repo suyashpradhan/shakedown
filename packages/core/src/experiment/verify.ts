@@ -23,6 +23,7 @@ import { applyEdits } from "../fix/edits.js";
 import { GENERATED_DIR, PAGES_FILE } from "../generate/generation.js";
 import { canonicalJson, sha256Hex } from "../hash.js";
 import { readJsonFile } from "../json-file.js";
+import { configuredModel } from "../model-providers.js";
 import {
   type RunAllOptions,
   type RunAllResult,
@@ -152,7 +153,7 @@ export async function verifyCheck(options: VerifyCheckOptions): Promise<CheckExp
             ...options.loaded,
             config: {
               ...options.loaded.config,
-              models: [...check.models],
+              models: check.models.map((m) => configuredModel(m, options.loaded.config.models)),
               repeats,
               budget: {
                 maxUsdTotal: shareUsd,

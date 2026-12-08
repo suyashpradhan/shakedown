@@ -124,6 +124,7 @@ describe("verifyCheck against real Docker", () => {
         {
           secret: new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001"),
           hosts: ["openrouter.ai"],
+          methods: "any" as const,
         },
       ],
       budgetUsd: 1,

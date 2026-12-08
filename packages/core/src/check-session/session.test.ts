@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { LoadedConfig } from "../config.js";
 import type { RunGenerationOptions } from "../generate/generation.js";
 import { writeTaskFolder } from "../generate/prove.js";
+import { resolveHelper } from "../helper-model.js";
 import { manifest } from "../judge/fixtures.test-helpers.js";
 import {
   type FinishedRun,
@@ -42,8 +43,12 @@ const modelKey = new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001");
 const weatherKey = {
   secret: new Secret("WEATHER_API_KEY", "weather_test_0001"),
   hosts: ["api.open-meteo.test"],
+  methods: "any" as const,
 };
-const secrets = [{ secret: modelKey, hosts: ["openrouter.ai"] }, weatherKey];
+const secrets = [
+  { secret: modelKey, hosts: ["openrouter.ai"], methods: "any" as const },
+  weatherKey,
+];
 
 let work: string;
 afterEach(() => rmSync(work, { recursive: true, force: true }));
@@ -185,7 +190,7 @@ function options(
   return {
     startUrl: DOCS,
     loaded,
-    modelKey,
+    helper: resolveHelper(loaded.config, secrets),
     secrets,
     budgetUsd: 5,
     models: [{ provider: "openrouter", id: "m/agent" }],

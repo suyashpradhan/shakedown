@@ -21,7 +21,7 @@ const report: DoctorCheck[] = [
     hint: "Create one.",
     category: "config",
   },
-  { status: "skip", summary: "Keys: checked once the config loads" },
+  { status: "skip", summary: "Keys and hosts: checked once the config loads" },
 ];
 
 describe("formatDoctorReport", () => {
@@ -33,7 +33,7 @@ describe("formatDoctorReport", () => {
         "    hint: Start Docker and retry.",
         "✗ no shakedown.config.ts in /p",
         "    hint: Create one.",
-        "- Keys: checked once the config loads",
+        "- Keys and hosts: checked once the config loads",
         "",
         "2 problems found. Fix them and run `shakedown doctor` again.",
         "",
@@ -47,7 +47,7 @@ describe("formatDoctorReport", () => {
       false,
     );
     expect(text).toContain("! Proxy image x is not built yet\n    hint: Built on first run.");
-    expect(text).toContain("Ready, with 1 warning above: nothing to fix first.");
+    expect(text).toContain("Ready, with 1 warning above.");
     expect(text).not.toContain("all checks passed");
     const two = { status: "warn", summary: "w" } as const;
     expect(formatDoctorReport([two, two], false)).toContain("Ready, with 2 warnings above");

@@ -56,21 +56,25 @@ Checks that this machine and project can run Shakedown, and prints a fix for eac
 It checks, in order:
 
 1. **Node.js** is 22.18 or newer.
-2. **Docker**: the `docker` CLI is on PATH and reaches its engine (whichever context is active, or `DOCKER_HOST`), and the engine runs Linux containers.
+2. **Docker**: the `docker` CLI is on PATH and reaches its engine (whichever context is active, or `DOCKER_HOST`), and the engine runs Linux containers. It names the product behind the engine when it can tell: Docker Desktop, Podman, OrbStack, Colima or Rancher Desktop.
 3. **Images**: the recording proxy and the sandbox (with its OpenCode version) are built, one line each. A missing image is a warning (`!`), not a failure: it's built before the first run.
-4. **Config**: the file loads and is valid. See [configuration.md](configuration.md).
-5. **Keys**: every variable the config needs is set, and none is a live key. Doctor prints the variable's name and where it was found (shell or `.env`), never its value.
+4. **Config**: the file loads and is valid. See [configuration.md](configuration.md). Two warnings about the [models](configuration.md#models) may follow: a free model has no spend limit, and an agent model on this machine is on a port below 1024, which the sandbox can't reach.
+5. **Keys**: every variable the config needs is set, and none is a live key. Doctor prints the variable's name, where it was found (shell or `.env`) and whether its hosts are read-only ([read-only keys](configuration.md#read-only-keys)), never its value.
+6. **Hosts**: whether Docker reaches each host a run needs: the agent models, the keys' hosts, `allowHosts`, and each task's docs and hosts ([ADR 0071](decisions/0071-local-and-private-hosts.md)). It asks from a short-lived container of the proxy image, where a run's traffic leaves from, so a VPN or private DNS that only this machine uses shows up here. It looks each name up and opens a connection, nothing more: no request is sent and no key is used. A host that doesn't answer is a warning with a hint: the name doesn't resolve (check the spelling, or connect the VPN), the connection is refused (nothing listens on that port; on Linux a local server must listen on `0.0.0.0`), or there's no answer within 5 seconds (a firewall, or a VPN Docker's traffic doesn't use). Skipped until the proxy image is built.
 
 ```
 $ shakedown doctor
 ✓ Node.js 22.23.1
-✓ Docker 29.9.3, context desktop-linux, engine 29.9.3 linux/arm64
+✓ Docker 29.9.3, context desktop-linux, engine 29.9.3 linux/arm64 (Docker Desktop 4.100.1)
 ✓ Proxy image shakedown-proxy:477c543e01ff
 ✓ Sandbox image shakedown-sandbox:f0180fd9585d (OpenCode 1.19.6)
 ✓ Config shakedown.config.ts: 1 model, 1 agent, 3 repeats
 ✗ OPENROUTER_API_KEY is not set
     hint: Add it to .env next to shakedown.config.ts (see .env.example), or export it in your shell.
 ✓ STRIPE_SECRET_KEY is set (from .env), scoped to api.stripe.com
+✓ Reachable from Docker: openrouter.ai, api.stripe.com, docs.stripe.com
+! api.staging.internal:8080: the name doesn't resolve from Docker
+    hint: Check the spelling. If api.staging.internal is only on a VPN or private DNS, connect the VPN and try again. […]
 
 1 problem found. Fix it and run `shakedown doctor` again.
 ```
@@ -121,7 +125,7 @@ Verdicts are `pass` (✓), `fail` (✗), `incomplete` (!, stopped by the time li
 1 run: 1 fail · pass rate 0% · $0.0044 · judge $0.0210
 ```
 
-If the judge is on and `OPENROUTER_API_KEY` isn't set, `run` stops before starting any runs. If a judge call fails, or the judge's `maxUsd` is reached, the pass stands with "Not judged: …" among its reasons.
+If the judge is on and the [helper model](configuration.md#models)'s key isn't set, `run` stops before starting any runs. If a judge call fails, or the judge's `maxUsd` is reached, the pass stands with "Not judged: …" among its reasons.
 
 **When it stops early.** No new runs start, and the summary says how many were skipped and why, when:
 
@@ -151,12 +155,12 @@ Reads a docs site, has a model write tasks from it, and keeps each task only if 
 | `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` here, if there is one |
 | `-n, --count <n>` | Tasks to aim for, 1–20. Default 6. Fewer may survive |
 | `--max-pages <n>` | Docs pages to read, 1–1000. Default 50 |
-| `-m, --model <id>` | OpenRouter model that writes the tasks. Default `anthropic/claude-sonnet-5.5` |
+| `-m, --model <id>` | Model id that writes the tasks, at the [helper model](configuration.md#models)'s provider. Default: the helper model's, or `anthropic/claude-sonnet-5.5` on OpenRouter |
 | `--max-usd <usd>` | Stop calling the model once it has cost this much. Default 2 |
 | `--tasks-dir <path>` | Where to write tasks. Default: the config's `tasksDir`, or `./tasks` |
 | `-j, --concurrency <n>` | Sandbox runs at the same time, 1–8. Default 2 |
 
-It needs `OPENROUTER_API_KEY` and Docker, and checks Docker before the first model call.
+It needs the models' keys (`OPENROUTER_API_KEY` by default) and Docker, and checks Docker before the first model call.
 
 ```
 $ shakedown generate https://open-meteo.com/en/docs -n 3
@@ -251,12 +255,12 @@ Docs URL in, verdicts out: writes tasks from the docs (as `generate` does, each 
 | `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` here, if there is one |
 | `-n, --tasks <n>` | Tasks to aim for, 1–20. Default 6. Fewer may survive |
 | `-r, --repeats <n>` | Runs per task and model, 1–20. Default: the config's `repeats`, or 3 without a config |
-| `--models <ids>` | The agent's OpenRouter models, comma-separated, up to 5. Default: the config's, or `anthropic/claude-haiku-5.5` |
+| `--models <ids>` | The agents' model ids, comma-separated, up to 5: ids the config lists, or OpenRouter ids. Default: the config's, or `anthropic/claude-haiku-5.5` |
 | `--budget <usd>` | The whole check's spend limit: writing tasks, the agents, the judge, the analysis, the fixes and the experiments. Default 5 |
 | `--judge` / `--no-judge` | Judge passing runs, or don't. Default: on only if the config has a `judge` section |
-| `--generator-model <id>` | OpenRouter model that writes the tasks. Default `anthropic/claude-sonnet-5.5` |
-| `--classifier-model <id>` | OpenRouter model that explains failures. Default `anthropic/claude-sonnet-5.5` |
-| `--fixer-model <id>` | OpenRouter model that writes fixes. Default `anthropic/claude-sonnet-5.5` |
+| `--generator-model <id>` | Model id that writes the tasks. Default: the helper model's, or `anthropic/claude-sonnet-5.5` |
+| `--classifier-model <id>` | Model id that explains failures. Default: the helper model's, or `anthropic/claude-sonnet-5.5` |
+| `--fixer-model <id>` | Model id that writes fixes. Default: the helper model's, or `anthropic/claude-sonnet-5.5` |
 | `--no-analyze` | Don't explain the failures at the end (and so write no fixes). `shakedown analyze` can do it later |
 | `--no-fix` | Don't propose fixes for the top findings (and so run no experiments). `shakedown fix` can do it later |
 | `--no-verify` | Don't measure the fixes. `shakedown verify` can do it later |
@@ -264,7 +268,7 @@ Docs URL in, verdicts out: writes tasks from the docs (as `generate` does, each 
 | `-j, --concurrency <n>` | Sandbox runs at the same time, 1–8. Default 2 |
 | `--min-pass-rate <rate>` | Exit 1 if fewer runs than this pass, 0–1. Default 0 (off) |
 
-It needs `OPENROUTER_API_KEY` and Docker, and checks Docker before the first model call.
+It needs the models' keys (`OPENROUTER_API_KEY` by default) and Docker, and checks Docker before the first model call.
 
 **Where things go.** Tasks are written to `.shakedown/checks/<checkId>/tasks/`, not to `./tasks`: a check never changes your project. Copy a task into `tasks/` to keep running it with `shakedown run`. The record is `check.json` beside them ([report-format.md](report-format.md)); the generation record and the runs are where `generate` and `run` keep theirs.
 
@@ -335,14 +339,14 @@ Explains why a check's runs failed, and groups the failures into findings by whe
 |---|---|
 | `[checkId]` | Which check, as named under `.shakedown/checks/`. Default: the newest |
 | `-c, --config <path>` | Config file to use, for its `outDir`. Default: `shakedown.config.ts` here, if there is one |
-| `--model <id>` | OpenRouter model that classifies failures. Default `anthropic/claude-sonnet-5.5` |
+| `--model <id>` | Model id that classifies failures, at the helper model's provider. Default: the helper model's, or `anthropic/claude-sonnet-5.5` |
 | `--budget <usd>` | Spend limit for classifying failures. Default 1 |
 
 For every run of the check it builds a summary from the run's files ([ADR 0037](decisions/0037-run-summary-and-failure-step.md)). Each failed run is classified: by a rule when one applies, else by the model, which sees the run, the task and the docs pages the task was written from ([ADR 0038](decisions/0038-failure-classifier.md)). The classifications are grouped into findings, most runs first ([ADR 0039](decisions/0039-findings-by-fix-target.md)). All of it goes to `analysis.json` beside `check.json`, replacing an earlier one. Answers are cached, so analysing again with the same model costs nothing.
 
 Failed runs go to the model one task and model at a time in turn, so if the budget runs out, every task still has runs classified ([ADR 0044](decisions/0044-agents-file-for-unread-docs.md)). The rest are listed as not classified, with the reason. Up to 4 calls run at once, so the spend can pass the limit by up to 4 calls.
 
-Without `OPENROUTER_API_KEY` only the rules run; failures no rule explains are listed as not classified. A run whose files can't be read is listed and skipped; the rest are still analysed.
+Without the helper model's key only the rules run; failures no rule explains are listed as not classified. A run whose files can't be read is listed and skipped; the rest are still analysed.
 
 ```
 $ shakedown analyze 20261204-124207-esimadvice-com-54c1
@@ -389,10 +393,10 @@ Proposes a fix for each finding of a check's analysis: a patch to the docs page 
 | `[findingId]` | Which finding, as `analyze` prints it. Default: all of them |
 | `--check <checkId>` | Which check. Default: the newest |
 | `-c, --config <path>` | Config file to use, for its `outDir`. Default: `shakedown.config.ts` here, if there is one |
-| `--model <id>` | OpenRouter model that writes fixes. Default `anthropic/claude-sonnet-5.5` |
+| `--model <id>` | Model id that writes fixes, at the helper model's provider. Default: the helper model's, or `anthropic/claude-sonnet-5.5` |
 | `--budget <usd>` | Spend limit for writing fixes. Default 1 |
 
-It needs `OPENROUTER_API_KEY` and an analysed check (`shakedown analyze`).
+It needs the helper model's key and an analysed check (`shakedown analyze`).
 
 **What each finding gets:**
 - `docs_gap` or `stale_example` on a page Shakedown read: a patch to that page;
@@ -457,7 +461,7 @@ Measures each proposed fix: re-runs the finding's tasks in two arms, without the
 | `--budget <usd>` | Spend limit for every experiment together. Each gets an equal share of what's left. Default 1 |
 | `-j, --concurrency <n>` | Sandbox runs at the same time, 1–8. Default 2 |
 
-It needs `OPENROUTER_API_KEY`, Docker and the check's `fixes.json` (`shakedown fix`). The agents are the check's models.
+It needs the models' keys, Docker and the check's `fixes.json` (`shakedown fix`). The agents are the check's models.
 
 **What each arm sees:**
 - a docs patch: the proxy answers requests for the page itself, with the page as Shakedown read it (baseline) or with the edits applied (fix), both as markdown, so only the fix differs. Every other page is live;

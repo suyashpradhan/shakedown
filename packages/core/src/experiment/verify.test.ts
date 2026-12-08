@@ -253,7 +253,11 @@ function fakeRunAll(script: Script, calls: RunAllOptions[] = [], costPerRun = 0.
 }
 
 const secrets = [
-  { secret: new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001"), hosts: ["openrouter.ai"] },
+  {
+    secret: new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001"),
+    hosts: ["openrouter.ai"],
+    methods: "any" as const,
+  },
 ];
 
 function options(overrides: Partial<Parameters<typeof verifyCheck>[0]> = {}) {

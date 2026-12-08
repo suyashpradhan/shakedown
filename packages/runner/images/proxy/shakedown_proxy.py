@@ -4,6 +4,8 @@ Every request from the sandbox passes through here. For each one:
 
 1. Refuse hosts and ports that aren't allowed (at CONNECT time for HTTPS, so
    no TLS connection is ever made to a refused host).
+   Refuse methods a host doesn't allow (a read-only key's hosts, ADR 0069),
+   answering 403 here so the request never reaches the API.
 2. Record the request exactly as the agent sent it, with placeholder keys.
 3. Swap placeholders for real keys, but only on HTTPS requests to the hosts
    each key is scoped to.
@@ -34,6 +36,12 @@ from mitmproxy import ctx, http, tcp
 CONFIG_PATH = os.environ.get("SHAKEDOWN_PROXY_CONFIG", "/config/proxy.json")
 READY_LINE = "shakedown-proxy: ready"
 DEFAULT_PORTS = (80, 443)
+
+# What `localhost` in the config means: the user's machine (ADR 0071). Docker
+# Desktop and OrbStack name it; elsewhere the runner maps it on this container
+# only (--add-host host.docker.internal:host-gateway), never on the sandbox.
+LOCAL_HOST = "localhost"
+HOST_MACHINE = "host.docker.internal"
 
 
 def _complete_pem(path: str) -> bool:
@@ -71,6 +79,8 @@ class ShakedownProxy:
         for entry in config["allow"]:
             self.allow[entry["host"].lower()] = {
                 "ports": set(entry.get("ports") or DEFAULT_PORTS),
+                # None means any method.
+                "methods": set(entry["methods"]) if entry.get("methods") else None,
                 "category": entry["category"],
             }
         self.secrets = [
@@ -115,18 +125,32 @@ class ShakedownProxy:
         if flow.response is not None:
             return
         req = flow.request
+        named = _local_alias(req.host, req.pretty_host)
         # Check the connection target and the Host header: a request inside an
         # allowed tunnel must not reach a different virtual host.
-        reason = self._refusal(req.host, req.port) or self._refusal(req.pretty_host, req.port)
+        reason = self._refusal(req.host, req.port) or self._refusal(named, req.port)
         if reason is not None:
             self._block(flow, reason)
             return
-        page = self.serve.get((req.pretty_host.lower(), _route(req.path)))
+        reason = self._method_refusal(req.host, req.method) or self._method_refusal(
+            named, req.method
+        )
+        if reason is not None:
+            self._block(flow, reason, rule="method")
+            return
+        page = self.serve.get((named.lower(), _route(req.path)))
         if page is not None and req.method == "GET":
             self._serve(flow, page)
             return
         flow.metadata["shakedown.request"] = self._snapshot(req)
         flow.metadata["shakedown.secrets"] = self._swap_in(req)
+        if req.host.lower() == LOCAL_HOST:
+            # Checked and recorded as localhost:<port>; sent to the host machine,
+            # with the Host header the agent wrote, as a local server expects.
+            host_header = req.headers.get("host")
+            req.host = HOST_MACHINE
+            if host_header is not None:
+                req.headers["host"] = host_header
 
     def response(self, flow: http.HTTPFlow) -> None:
         if flow.metadata.get("shakedown.recorded") or flow.response is None:
@@ -172,12 +196,19 @@ class ShakedownProxy:
             return f"port {port} is not allowed for {host}"
         return None
 
-    def _block(self, flow: http.HTTPFlow, reason: str) -> None:
+    def _method_refusal(self, host: str, method: str) -> str | None:
+        entry = self.allow.get(host.lower())
+        if entry is None or entry["methods"] is None or method.upper() in entry["methods"]:
+            return None
+        allowed = ", ".join(sorted(entry["methods"]))
+        return f"{method} is not allowed for {host}, which only accepts {allowed}"
+
+    def _block(self, flow: http.HTTPFlow, reason: str, rule: str = "allowlist") -> None:
         flow.metadata["shakedown.request"] = self._snapshot(flow.request)
         flow.response = http.Response.make(
             403, f"Blocked by Shakedown: {reason}.\n", {"Content-Type": "text/plain"}
         )
-        self._record(flow, blocked={"rule": "allowlist", "reason": reason})
+        self._record(flow, blocked={"rule": rule, "reason": reason})
 
     def _serve(self, flow: http.HTTPFlow, page: dict[str, str]) -> None:
         # Answered here: nothing is sent upstream, so no key is swapped in.
@@ -190,13 +221,14 @@ class ShakedownProxy:
     # ── keys ───────────────────────────────────────────────────────────────
 
     def _swap_in(self, req: http.Request) -> dict[str, list[str]]:
-        """Placeholder → real value, only over HTTPS to hosts the key is scoped to."""
+        """Placeholder → real value, only to hosts the key is scoped to, and only privately."""
         host = req.host.lower()
         # Over plain HTTP the real key would cross the internet unencrypted,
         # even to its own host (`http://api.stripe.com`). The agent gets the
         # API's answer to a placeholder instead, which is the honest result of
-        # using http://.
-        encrypted = req.scheme == "https"
+        # using http://. A localhost tunnel is the exception: it goes from this
+        # container to the user's machine and no further (ADR 0071).
+        encrypted = req.scheme == "https" or host == LOCAL_HOST
         swapped: list[str] = []
         withheld: list[str] = []
         for secret in self.secrets:
@@ -338,6 +370,13 @@ def _is_text(content: bytes) -> bool:
 
 def _headers(headers: http.Headers) -> dict[str, str]:
     return {name: ", ".join(headers.get_all(name)) for name in headers.keys()}
+
+
+def _local_alias(host: str, named: str) -> str:
+    """The Host header's name, with 127.0.0.1 and ::1 read as localhost inside a localhost tunnel."""
+    if host.lower() == LOCAL_HOST and named.strip("[]") in ("127.0.0.1", "::1"):
+        return LOCAL_HOST
+    return named
 
 
 def _iso(timestamp: float) -> str:

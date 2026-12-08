@@ -92,10 +92,10 @@ The starting files are committed to a git repository in the agent's home folder,
 
 Nothing, except through the recording proxy, which allows only:
 
-- the model provider (`openrouter.ai`);
+- the model's host, on its port;
 - the hosts of `target.docsUrl`, `target.llmsTxtUrl` and `target.openApiUrl`;
-- the task's `hosts`;
-- the config's `allowHosts`.
+- the task's `hosts`, on ports 80 and 443;
+- the config's `allowHosts`, which can name ports, and servers on your machine as `localhost:<port>` ([configuration.md](configuration.md#hosts)).
 
 Everything else is blocked and recorded as blocked. Keys from the config's `secrets` reach the sandbox only as placeholders. The proxy swaps in the real value only on HTTPS requests to that key's own hosts ([ADR 0027](decisions/0027-keys-only-over-https.md), [ADR 0016](decisions/0016-handling-secrets.md), [ADR 0018](decisions/0018-recording-proxy.md)).
 

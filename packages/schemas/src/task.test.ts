@@ -64,6 +64,15 @@ describe("TaskManifestSchema", () => {
     },
   );
 
+  // An in-house API's docs are often served on the developer's machine (ADR 0071).
+  it.each(["http://localhost:4010/docs", "http://127.0.0.1:8080/", "https://docs.internal/api"])(
+    "accepts the docs URL %s",
+    (docsUrl) => {
+      const target = { docsUrl, llmsTxtUrl: docsUrl, openApiUrl: docsUrl };
+      expect(TaskManifestSchema.safeParse({ ...valid, target }).success).toBe(true);
+    },
+  );
+
   it.each([
     ["timeoutSec", 0],
     ["timeoutSec", 3601],

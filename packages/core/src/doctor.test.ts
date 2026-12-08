@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type DockerVersion,
+  type HostProbe,
+  type HostTarget,
   imageRef,
   OPENCODE_VERSION,
   PROXY_IMAGE,
@@ -10,7 +12,7 @@ import {
 } from "@shakedownhq/runner";
 import { ShakedownError } from "@shakedownhq/schemas";
 import { afterAll, describe, expect, it } from "vitest";
-import { compareVersions, type DoctorCheck, runDoctor } from "./doctor.js";
+import { accessNote, compareVersions, type DoctorCheck, runDoctor } from "./doctor.js";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "shakedown-doctor-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -34,6 +36,10 @@ const linuxEngine = async (): Promise<DockerVersion> => ({
 
 const imagePresent = async () => true;
 
+/** Every host answers. */
+const allReachable = async (targets: readonly HostTarget[]): Promise<HostProbe[]> =>
+  targets.map((t) => ({ ...t, outcome: "reachable" as const }));
+
 /** The checks whose summary starts with `prefix`, so tests don't depend on line positions. */
 function named(checks: DoctorCheck[], prefix: string): DoctorCheck[] {
   return checks.filter((c) => c.summary.startsWith(prefix));
@@ -53,6 +59,7 @@ describe("runDoctor", () => {
       nodeVersion: "22.18.0",
       probeDocker: linuxEngine,
       probeImage: imagePresent,
+      probeHosts: allReachable,
     });
     expect(checks.map((c) => [c.status, c.summary])).toEqual([
       ["pass", "Node.js 22.18.0"],
@@ -61,7 +68,35 @@ describe("runDoctor", () => {
       ["pass", `Sandbox image ${imageRef(SANDBOX_IMAGE)} (OpenCode ${OPENCODE_VERSION})`],
       ["pass", "Config shakedown.config.mjs: 1 model, 1 agent, 1 repeat"],
       ["pass", "OPENROUTER_API_KEY is set (from shell), scoped to openrouter.ai"],
-      ["pass", "STRIPE_SECRET_KEY is set (from .env), scoped to api.stripe.com"],
+      [
+        "pass",
+        "STRIPE_SECRET_KEY is set (from .env), scoped to api.stripe.com, read-only (GET, HEAD, OPTIONS)",
+      ],
+      ["pass", "Reachable from Docker: openrouter.ai, api.stripe.com"],
+    ]);
+  });
+
+  it("names the product behind the engine when Docker says (ADR 0072)", async () => {
+    const podman = async (): Promise<DockerVersion> => ({
+      client: { version: "29.9.3", context: undefined },
+      server: {
+        version: "6.2.1",
+        apiVersion: "1.41",
+        os: "linux",
+        arch: "arm64",
+        product: "Podman 6.2.1",
+      },
+    });
+    const checks = await runDoctor({
+      cwd: project({ "shakedown.config.mjs": CONFIG }),
+      env: goodEnv,
+      nodeVersion: "22.18.0",
+      probeDocker: podman,
+      probeImage: imagePresent,
+      probeHosts: allReachable,
+    });
+    expect(named(checks, "Docker").map((c) => [c.status, c.summary])).toEqual([
+      ["pass", "Docker 29.9.3, engine 6.2.1 linux/arm64 (Podman 6.2.1)"],
     ]);
   });
 
@@ -74,6 +109,7 @@ describe("runDoctor", () => {
       env: goodEnv,
       probeDocker: linuxEngine,
       probeImage: imagePresent,
+      probeHosts: allReachable,
     });
     expect(named(checks, "Config")[0]?.summary).toBe(
       `Config ${configPath}: 1 model, 1 agent, 1 repeat`,
@@ -86,6 +122,7 @@ describe("runDoctor", () => {
       nodeVersion: "22.17.1",
       probeDocker: linuxEngine,
       probeImage: imagePresent,
+      probeHosts: allReachable,
     });
     expect(node).toMatchObject({ status: "fail", category: "environment" });
     expect(node?.hint).toContain("22.18.0");
@@ -109,7 +146,11 @@ describe("runDoctor", () => {
       status: "skip",
       summary: "Images: checked once Docker is reachable",
     });
-    expect(checks.slice(3).every((c) => c.status === "pass")).toBe(true);
+    expect(checks.slice(3, -1).every((c) => c.status === "pass")).toBe(true);
+    expect(checks.at(-1)).toEqual({
+      status: "skip",
+      summary: "Hosts: checked once Docker is reachable",
+    });
   });
 
   it("lets unexpected errors through: they are bugs, not findings", async () => {
@@ -125,6 +166,7 @@ describe("runDoctor", () => {
       cwd: project({}),
       probeDocker: linuxEngine,
       probeImage: async (ref) => ref !== sandboxRef,
+      probeHosts: allReachable,
     });
     expect(named(checks, "Proxy image")).toMatchObject([{ status: "pass" }]);
     const [sandbox] = named(checks, "Sandbox image");
@@ -151,11 +193,12 @@ describe("runDoctor", () => {
       cwd: project({}),
       probeDocker: linuxEngine,
       probeImage: imagePresent,
+      probeHosts: allReachable,
     });
     const [config, keys] = checks.slice(-2);
     expect([config?.status, keys?.status]).toEqual(["fail", "skip"]);
     expect(config?.category).toBe("config");
-    expect(keys?.summary).toMatch(/^Keys:/);
+    expect(keys?.summary).toMatch(/^Keys and hosts:/);
   });
 
   it("reports each missing or live key on its own line, never showing a value", async () => {
@@ -166,6 +209,7 @@ describe("runDoctor", () => {
       env: { STRIPE_SECRET_KEY: live },
       probeDocker: linuxEngine,
       probeImage: imagePresent,
+      probeHosts: allReachable,
     });
     const keys = checks.filter((c) => c.summary.includes("_KEY"));
     expect(keys.map((c) => [c.status, c.summary])).toEqual([
@@ -173,6 +217,14 @@ describe("runDoctor", () => {
       ["fail", "STRIPE_SECRET_KEY holds a live Stripe key (from shell)"],
     ]);
     expect(JSON.stringify(checks)).not.toContain(live);
+  });
+});
+
+describe("accessNote (ADR 0069)", () => {
+  it("says read-only only when nothing but reads is allowed", () => {
+    expect(accessNote("any")).toBe("");
+    expect(accessNote(["GET", "HEAD", "OPTIONS"])).toBe(", read-only (GET, HEAD, OPTIONS)");
+    expect(accessNote(["GET", "POST"])).toBe(", limited to GET, POST");
   });
 });
 

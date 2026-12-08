@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import { DOCKER_LABEL_PREFIX } from "@shakedownhq/runner";
 import { afterAll, describe, expect, it } from "vitest";
 import { loadConfigOrDefaults } from "../config.js";
-import { MODEL_PROVIDERS, readEnvFile, resolveSecrets } from "../secrets.js";
+import { resolveHelper } from "../helper-model.js";
+import { readEnvFile, resolveSecrets } from "../secrets.js";
 import { DEFAULT_AGENT_MODEL, runCheckSession } from "./session.js";
 
 // All of `shakedown check`, for real and small: Open-Meteo's docs, Sonnet
@@ -35,13 +36,11 @@ describe.skipIf(!LIVE)("runCheckSession against Open-Meteo, OpenRouter and Docke
       defaultModel: { provider: "openrouter", id: DEFAULT_AGENT_MODEL },
     });
     const secrets = resolveSecrets(loaded.config, process.env, readEnvFile(repoRoot));
-    const modelKey = secrets.find((s) => s.secret.name === MODEL_PROVIDERS.openrouter.keyEnv);
-    if (modelKey === undefined) throw new Error("no model key resolved");
 
     const { check } = await runCheckSession({
       startUrl: "https://open-meteo.com/en/docs",
       loaded,
-      modelKey: modelKey.secret,
+      helper: resolveHelper(loaded.config, secrets),
       secrets,
       budgetUsd: 1,
       models: loaded.config.models,

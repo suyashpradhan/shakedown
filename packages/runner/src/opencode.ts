@@ -40,6 +40,12 @@ export interface OpenCodeModel {
   provider: string;
   /** The provider's model id, e.g. `anthropic/claude-sonnet-5.5`. */
   id: string;
+  /**
+   * OpenCode's config entry for `provider`: its address, key and declared
+   * models with prices (ADR 0070). Passed as `OPENCODE_CONFIG_CONTENT`.
+   * Leave out to use OpenCode's built-in entry, as for OpenRouter.
+   */
+  providerConfig?: Record<string, unknown>;
 }
 
 export interface OpenCodeInvocation {
@@ -77,6 +83,13 @@ export function openCodeInvocation(spec: {
       OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX: String(
         spec.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
       ),
+      ...(spec.model.providerConfig === undefined
+        ? {}
+        : {
+            OPENCODE_CONFIG_CONTENT: JSON.stringify({
+              provider: { [spec.model.provider]: spec.model.providerConfig },
+            }),
+          }),
     },
   };
 }

@@ -7,6 +7,7 @@ import {
   ensureImage,
   makePlaceholder,
   OPENCODE_AGENT,
+  type OpenCodeModel,
   type OpenCodeRunResult,
   PROXY_IMAGE,
   type ProxyConfigInput,
@@ -21,20 +22,24 @@ import {
 } from "@shakedownhq/runner";
 import {
   type AgentName,
+  type AllowedMethod,
   type ExitReason,
   type Model,
   type RunMeta,
   SCHEMA_VERSION,
+  type ShakedownConfig,
   ShakedownError,
   type Verdict,
 } from "@shakedownhq/schemas";
 import { throwIfAborted } from "./abort.js";
+import { Allowlist, canonicalHost, parseAllowHost } from "./allowlist.js";
 import { decideVerdict, parseHttpRecords, runChecks } from "./checks.js";
 import type { LoadedConfig } from "./config.js";
 import { aboutDuration, HostPauseWatch } from "./host-pause.js";
 import { applyJudge, type JudgeInput, type RunJudge } from "./judge/judge.js";
+import { openCodeModel, resolveModel } from "./model-providers.js";
 import { newRunId, RunStore } from "./run-store.js";
-import { MODEL_PROVIDERS, type ResolvedSecret } from "./secrets.js";
+import type { ResolvedSecret } from "./secrets.js";
 import type { Task } from "./tasks.js";
 import { SHAKEDOWN_VERSION } from "./version.js";
 
@@ -111,7 +116,8 @@ export function planRuns(
 export type AgentRunner = (
   sandbox: Sandbox,
   spec: {
-    model: Model;
+    /** The model as OpenCode addresses it, with its provider entry (ADR 0070). */
+    model: OpenCodeModel;
     prompt: string;
     timeoutMs: number;
     taskId: string;
@@ -205,6 +211,11 @@ export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > MAX_CONCURRENCY) {
     throw new ShakedownError("INVALID_ARGUMENT", `concurrency must be 1 to ${MAX_CONCURRENCY}`);
+  }
+
+  // Before Docker: a target on this machine without a usable port fails here, not in every run.
+  for (const task of options.tasks) {
+    for (const model of options.loaded.config.models) allowFor(task, model, options.loaded.config);
   }
 
   throwIfAborted(options.signal);
@@ -336,7 +347,12 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
     taskVersion: task.manifest.version,
     taskHash: task.hash,
     agent: { ...OPENCODE_AGENT },
-    model: { ...model },
+    // Not the address or key name: a run's files can be shared (ADR 0058).
+    model: {
+      provider: model.provider,
+      id: model.id,
+      ...(model.price === undefined ? {} : { price: model.price }),
+    },
     repeatIndex,
     configHash: ctx.loaded.hash,
     shakedownVersion: SHAKEDOWN_VERSION,
@@ -370,7 +386,7 @@ async function runOne(run: PlannedRun, ctx: RunOneContext): Promise<FinishedRun>
     const agent = ctx.agent ?? runOpenCode;
     const agentStarted = ctx.hostPause.now();
     const result = await agent(env, {
-      model,
+      model: openCodeModel(resolveModel(model)),
       prompt: task.prompt,
       timeoutMs: task.manifest.timeoutSec * 1000,
       taskId: task.manifest.id,
@@ -482,27 +498,17 @@ async function closeEnvironment(
 
 /**
  * What the run may reach, and with which keys:
- * - the model provider (`llm`), with the provider's key;
+ * - the model's host and port (`llm`), with its key;
  * - the task's docs site and API hosts (`target`);
  * - the config's `allowHosts` (`other`).
  * Each key's real value is sent only to its own hosts. The sandbox gets placeholders.
  * An experiment's served pages are answered by the proxy, labelled with the arm.
+ * `localhost` is the user's machine, for the ports named (ADR 0071).
  */
 function networkPolicy(task: Task, model: Model, ctx: RunOneContext, arm?: RunArm) {
-  const allow = new Map<string, "llm" | "target" | "other">();
-  const add = (host: string, category: "llm" | "target" | "other") => {
-    if (!allow.has(host)) allow.set(host, category);
-  };
-  for (const host of MODEL_PROVIDERS[model.provider].hosts) add(host, "llm");
-  const { target } = task.manifest;
-  for (const url of [target.docsUrl, target.llmsTxtUrl, target.openApiUrl]) {
-    if (url !== undefined) add(new URL(url).hostname, "target");
-  }
-  for (const host of task.manifest.hosts) add(host, "target");
-  for (const host of ctx.loaded.config.allowHosts) add(host, "other");
+  const allow = allowFor(task, model, ctx.loaded.config, arm);
   const serve = (arm?.serve ?? []).map((page) => {
     const { host, path } = servedRoute(page.url);
-    add(host, "target");
     return {
       host,
       path,
@@ -518,12 +524,73 @@ function networkPolicy(task: Task, model: Model, ctx: RunOneContext, arm?: RunAr
     sandboxEnv[secret.name] = placeholder;
     return { name: secret.name, placeholder, value: secret.reveal(), hosts: [...hosts] };
   });
+  const methods = hostMethods(ctx.secrets);
   const proxy: ProxyConfigInput = {
-    allow: [...allow].map(([host, category]) => ({ host, category })),
+    allow: allow.entries().map((entry) => {
+      const allowed = methods.get(entry.host);
+      return allowed === undefined ? entry : { ...entry, methods: allowed };
+    }),
     secrets,
     serve,
   };
   return { proxy, sandboxEnv };
+}
+
+/**
+ * The hosts and ports one run may reach (see `networkPolicy`).
+ *
+ * @throws ShakedownError `INVALID_CONFIG` for a target on this machine without a port of 1024 or above
+ */
+export function allowFor(
+  task: Task,
+  model: Model,
+  config: Pick<ShakedownConfig, "allowHosts">,
+  arm?: RunArm,
+): Allowlist {
+  const allow = new Allowlist();
+  const llm = resolveModel(model);
+  allow.addUrl(llm.baseURL, "llm", `model ${model.id} (${llm.baseURL})`);
+  const { target } = task.manifest;
+  for (const url of [target.docsUrl, target.llmsTxtUrl, target.openApiUrl]) {
+    if (url !== undefined) allow.addUrl(url, "target", `task ${task.manifest.id}'s ${url}`);
+  }
+  for (const host of task.manifest.hosts) {
+    // A task's hosts carry no port; for this machine, allowHosts names them.
+    if (canonicalHost(host) === "localhost") continue;
+    allow.add(host, "target", undefined, `task ${task.manifest.id}'s host ${host}`);
+  }
+  for (const entry of config.allowHosts) {
+    const { host, port } = parseAllowHost(entry);
+    allow.add(host, "other", port, `allowHosts entry ${entry}`);
+  }
+  for (const page of arm?.serve ?? []) allow.addUrl(page.url, "target", `served page ${page.url}`);
+  return allow;
+}
+
+/**
+ * The methods each key's hosts may receive (ADR 0069). A host no key names
+ * isn't limited. A host two keys name gets what either allows: writes are an
+ * explicit choice in the config, so one key's `"any"` is honoured.
+ */
+export function hostMethods(secrets: readonly ResolvedSecret[]): Map<string, AllowedMethod[]> {
+  const unlimited = new Set<string>();
+  const limited = new Map<string, Set<AllowedMethod>>();
+  for (const { hosts, methods } of secrets) {
+    for (const host of hosts) {
+      if (methods === "any") {
+        unlimited.add(host);
+        continue;
+      }
+      const set = limited.get(host) ?? new Set<AllowedMethod>();
+      for (const method of methods) set.add(method);
+      limited.set(host, set);
+    }
+  }
+  const result = new Map<string, AllowedMethod[]>();
+  for (const [host, set] of limited) {
+    if (!unlimited.has(host)) result.set(host, [...set]);
+  }
+  return result;
 }
 
 const git = (...args: string[]) => [

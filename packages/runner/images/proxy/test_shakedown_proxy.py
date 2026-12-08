@@ -19,6 +19,10 @@ from mitmproxy.test import tflow
 
 REAL = "sk_test_REALVALUE0123456789"
 PLACEHOLDER = "sk_test_shakedown_placeholder_0001"
+RO_REAL = "zl_REALREADONLYVALUE0123456789"
+RO_PLACEHOLDER = "zl_shakedown_placeholder_readonly_0001"
+LOCAL_REAL = "local_REALVALUE0123456789"
+LOCAL_PLACEHOLDER = "local_shakedown_placeholder_0001"
 WORK = tempfile.mkdtemp()
 RECORDS = os.path.join(WORK, "http.jsonl")
 CONFIG = {
@@ -27,9 +31,17 @@ CONFIG = {
         {"host": "docs.stripe.com", "category": "target"},
         {"host": "openrouter.ai", "category": "llm"},
         {"host": "localhost", "ports": [8000], "category": "other"},
+        {"host": "api.readonly.example", "methods": ["GET", "HEAD", "OPTIONS"], "category": "target"},
     ],
     "secrets": [
         {"name": "STRIPE_SECRET_KEY", "placeholder": PLACEHOLDER, "value": REAL, "hosts": ["api.stripe.com"]},
+        {
+            "name": "READONLY_KEY",
+            "placeholder": RO_PLACEHOLDER,
+            "value": RO_REAL,
+            "hosts": ["api.readonly.example"],
+        },
+        {"name": "LOCAL_KEY", "placeholder": LOCAL_PLACEHOLDER, "value": LOCAL_REAL, "hosts": ["localhost"]},
     ],
     "serve": [
         {
@@ -114,6 +126,140 @@ class Allowlist(unittest.TestCase):
         proxy.tcp_start(flow)
         self.assertEqual(flow.error.msg, "Connection killed.")
         self.assertEqual(records()[-1]["blocked"]["rule"], "non-http")
+
+
+class LocalHost(unittest.TestCase):
+    """localhost in the allowlist is the user's machine, on its listed ports only (ADR 0071)."""
+
+    def local_flow(self, port=8000, host_header=None, path="/health"):
+        req = http.Request.make("GET", f"http://localhost:{port}{path}")
+        # Set after construction: Request.make writes no Host header, a real client does.
+        req.headers["Host"] = host_header or f"localhost:{port}"
+        return tflow.tflow(req=req)
+
+    def test_sends_a_listed_port_to_the_host_machine_and_keeps_the_host_header(self):
+        flow = self.local_flow()
+        proxy.request(flow)
+        self.assertIsNone(flow.response)
+        self.assertEqual(flow.request.host, "host.docker.internal")
+        self.assertEqual(flow.request.port, 8000)
+        self.assertEqual(flow.request.headers["Host"], "localhost:8000")
+
+    def test_records_it_as_localhost(self):
+        record = complete(self.local_flow(path="/recorded"))
+        self.assertEqual(record["request"]["url"], "http://localhost:8000/recorded")
+
+    def test_refuses_any_other_port(self):
+        for port in (80, 443, 8001):
+            with self.subTest(port=port):
+                flow = self.local_flow(port=port)
+                proxy.request(flow)
+                self.assertEqual(flow.response.status_code, 403)
+                self.assertIn(f"port {port} is not allowed for localhost", records()[-1]["blocked"]["reason"])
+                self.assertEqual(flow.request.host, "localhost")
+
+    def test_reads_loopback_addresses_in_the_host_header_as_localhost(self):
+        for name in ("127.0.0.1:8000", "[::1]:8000"):
+            with self.subTest(name=name):
+                flow = self.local_flow(host_header=name)
+                proxy.request(flow)
+                self.assertIsNone(flow.response)
+                self.assertEqual(flow.request.headers["Host"], name)
+
+    def test_still_refuses_a_host_header_naming_another_host(self):
+        flow = self.local_flow(host_header="api.stripe.com")
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
+
+    def test_loopback_names_mean_nothing_outside_a_localhost_tunnel(self):
+        flow = request_flow("api.stripe.com", method="GET")
+        flow.request.headers["Host"] = "127.0.0.1"
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
+
+    def test_swaps_a_key_in_over_plain_http_to_this_machine(self):
+        # A local server is plain http, and the request never leaves the
+        # machine: proxy container to host. The internet rule doesn't apply.
+        flow = self.local_flow()
+        flow.request.headers["X-Api-Key"] = LOCAL_PLACEHOLDER
+        proxy.request(flow)
+        self.assertEqual(flow.request.headers["X-Api-Key"], LOCAL_REAL)
+        flow.response = http.Response.make(200, b"ok", {"Content-Type": "text/plain"})
+        proxy.response(flow)
+        record = records()[-1]
+        self.assertEqual(record["request"]["headers"]["X-Api-Key"], LOCAL_PLACEHOLDER)
+        self.assertEqual(record["secrets"], {"swapped": ["LOCAL_KEY"], "withheld": []})
+
+    def test_still_withholds_a_key_scoped_elsewhere_from_this_machine(self):
+        flow = self.local_flow()
+        flow.request.headers["Authorization"] = f"Bearer {PLACEHOLDER}"
+        record = complete(flow)
+        self.assertEqual(flow.request.headers["Authorization"], f"Bearer {PLACEHOLDER}")
+        self.assertEqual(record["secrets"], {"swapped": [], "withheld": ["STRIPE_SECRET_KEY"]})
+
+    def test_withholds_a_local_key_from_a_plain_http_host_that_only_calls_itself_localhost(self):
+        # Only the tunnel decides "this machine", never a Host header.
+        req = http.Request.make("GET", "http://api.stripe.com/", b"", {"X-Api-Key": LOCAL_PLACEHOLDER})
+        req.headers["Host"] = "localhost:8000"
+        flow = tflow.tflow(req=req)
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
+        self.assertEqual(flow.request.headers["X-Api-Key"], LOCAL_PLACEHOLDER)
+
+    def test_the_host_machine_by_name_is_not_in_the_allowlist(self):
+        req = http.Request.make("GET", "http://host.docker.internal:8000/")
+        flow = tflow.tflow(req=req)
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
+        self.assertIn("host.docker.internal is not in the allowlist", records()[-1]["blocked"]["reason"])
+
+
+class Methods(unittest.TestCase):
+    """A read-only key's hosts accept only the methods listed (ADR 0069)."""
+
+    def test_lets_a_read_through_with_the_real_key(self):
+        flow = request_flow(
+            "api.readonly.example", path="/v2/users", method="GET",
+            headers={"api-key": RO_PLACEHOLDER},
+        )
+        proxy.request(flow)
+        self.assertIsNone(flow.response)
+        self.assertEqual(flow.request.headers["api-key"], RO_REAL)
+
+    def test_refuses_a_write_before_it_leaves_and_never_swaps_the_key(self):
+        flow = request_flow(
+            "api.readonly.example", path="/v2/users/42", method="DELETE",
+            headers={"api-key": RO_PLACEHOLDER},
+        )
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
+        self.assertIn(b"DELETE is not allowed for api.readonly.example", flow.response.content)
+        self.assertIn(b"GET, HEAD, OPTIONS", flow.response.content)
+        # Nothing was sent, so the real key was never put in.
+        self.assertEqual(flow.request.headers["api-key"], RO_PLACEHOLDER)
+        record = records()[-1]
+        self.assertEqual(record["blocked"]["rule"], "method")
+        self.assertEqual(record["request"]["method"], "DELETE")
+        self.assertNotIn("secrets", record)
+
+    def test_refuses_a_write_without_the_key_too(self):
+        flow = request_flow("api.readonly.example", path="/v2/users", method="POST")
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
+        self.assertEqual(records()[-1]["blocked"]["rule"], "method")
+
+    def test_refuses_a_write_sent_to_an_open_host_with_the_read_only_host_in_host(self):
+        flow = request_flow("api.stripe.com", method="PUT")
+        # Set after construction: Request.make rewrites Host from the URL.
+        flow.request.headers["Host"] = "api.readonly.example"
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
+        self.assertEqual(records()[-1]["blocked"]["rule"], "method")
+
+    def test_hosts_without_a_limit_accept_any_method(self):
+        flow = request_flow("api.stripe.com", method="DELETE")
+        proxy.request(flow)
+        self.assertIsNone(flow.response)
 
 
 class Keys(unittest.TestCase):

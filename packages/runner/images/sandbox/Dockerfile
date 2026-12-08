@@ -29,6 +29,9 @@ RUN mkdir -p /opt/shakedown /etc/ssl/certs /workspace \
 # Sends agents that libraries create for themselves (Stripe's SDK, for one)
 # through the proxy too; see the file. Owned by root, so the agent can't edit it.
 COPY env-proxy.cjs /opt/shakedown/env-proxy.cjs
+# Tunnels localhost:<port> to the proxy for the ports a run allows on the
+# user's machine (ADR 0071). Started by the runner only when there are any.
+COPY local-forward.cjs /opt/shakedown/local-forward.cjs
 
 # The proxy is reachable as shakedown-proxy on the run's internal network.
 # These variables make tools use it; the network is what enforces it (there

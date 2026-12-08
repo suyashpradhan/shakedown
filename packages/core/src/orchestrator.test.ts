@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DOCKER_LABEL_PREFIX } from "@shakedownhq/runner";
+import { DOCKER_LABEL_PREFIX, type OpenCodeModel } from "@shakedownhq/runner";
 import {
   type ShakedownConfigInput,
   ShakedownConfigSchema,
@@ -84,7 +86,13 @@ function project(ids: string[], config: Partial<ShakedownConfigInput> = {}) {
   return { loaded, tasks: loadTasks(loaded.paths.tasksDir) };
 }
 
-const secrets = [{ secret: new Secret("OPENROUTER_API_KEY", REAL_KEY), hosts: ["openrouter.ai"] }];
+const secrets = [
+  {
+    secret: new Secret("OPENROUTER_API_KEY", REAL_KEY),
+    hosts: ["openrouter.ai"],
+    methods: "any" as const,
+  },
+];
 const labels = { [LABEL]: LABEL_VALUE };
 
 type AgentResult = Awaited<ReturnType<AgentRunner>>;
@@ -560,6 +568,206 @@ describe("runAll", () => {
     expect(http.map((r) => r.request.method)).toContain("M-SEARCH");
     expect(leftovers()).toBe("");
   }, 300_000);
+
+  it("refuses writes to a read-only key's host inside the sandbox, before they leave (ADR 0069)", async () => {
+    const { loaded, tasks } = project(["greet"], {
+      secrets: [{ env: "EXAMPLE_KEY", hosts: ["api.example.test"] }],
+    });
+    const spec = loaded.config.secrets[0];
+    if (spec === undefined) throw new Error("no secret in the config");
+    const exampleValue = "ex_REALVALUEreadOnlyKeyForTheOrchestrator0001";
+    const withKey = [
+      ...secrets,
+      {
+        secret: new Secret("EXAMPLE_KEY", exampleValue),
+        hosts: spec.hosts,
+        methods: spec.methods,
+      },
+    ];
+    let refusal = "";
+    const writer: AgentRunner = async (sandbox, agentSpec) => {
+      const deleted = await sandbox.exec(
+        [
+          "sh",
+          "-c",
+          'curl -s -X DELETE -H "authorization: Bearer $EXAMPLE_KEY" https://api.example.test/v1/users/42',
+        ],
+        { timeoutMs: 30_000 },
+      );
+      refusal = deleted.stdout;
+      return goodAgent(sandbox, agentSpec);
+    };
+    const outcome = await runAll({ loaded, tasks, secrets: withKey, labels, agent: writer });
+
+    // The agent is told why, in the answer it gets.
+    expect(refusal).toContain("Blocked by Shakedown: DELETE is not allowed for api.example.test");
+    const runId = outcome.runs[0]?.runId ?? "";
+    const http = new RunStore(loaded.paths.outDir).readHttp(runId);
+    const deleted = http.find((r) => r.request.method === "DELETE");
+    expect(deleted?.blocked).toEqual({
+      rule: "method",
+      reason: "DELETE is not allowed for api.example.test, which only accepts GET, HEAD, OPTIONS",
+    });
+    expect(deleted?.response?.status).toBe(403);
+    expect(deleted?.secrets).toBeUndefined(); // nothing was sent, so no key was put in
+    // Reads still go out.
+    expect(http.find((r) => r.request.method === "GET")?.blocked).toBeUndefined();
+    expect(outcome.runs.map((r) => r.verdict.status)).toEqual(["pass"]);
+    for (const file of Object.values(RUN_FILES)) {
+      expect(
+        readFileSync(join(new RunStore(loaded.paths.outDir).runDir(runId), file), "utf8"),
+      ).not.toContain(exampleValue);
+    }
+    expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("runs a model at any address: OpenCode gets its provider entry, the proxy its host, port and key (ADR 0070)", async () => {
+    const gateway = {
+      provider: "custom",
+      protocol: "anthropic",
+      baseURL: "https://llm.example.test:8443/v1",
+      keyEnv: "GATEWAY_KEY",
+      id: "gateway-model",
+      price: { inputPerMTok: 3, outputPerMTok: 15 },
+    } as const;
+    const { loaded, tasks } = project(["greet"], { models: [gateway] });
+    const gatewayValue = "gw_REALVALUEforTheOrchestratorGateway0001";
+    const gatewaySecrets = [
+      {
+        secret: new Secret("GATEWAY_KEY", gatewayValue),
+        hosts: ["llm.example.test"],
+        methods: "any" as const,
+      },
+    ];
+    let model: OpenCodeModel | undefined;
+    const caller: AgentRunner = async (sandbox, agentSpec) => {
+      model = agentSpec.model;
+      await sandbox.exec(
+        [
+          "sh",
+          "-c",
+          'curl -s -X POST -H "x-api-key: $GATEWAY_KEY" https://llm.example.test:8443/v1/messages; ' +
+            "curl -s https://llm.example.test:9443/v1/messages",
+        ],
+        { timeoutMs: 30_000 },
+      );
+      return goodAgent(sandbox, agentSpec);
+    };
+    const outcome = await runAll({ loaded, tasks, secrets: gatewaySecrets, labels, agent: caller });
+
+    expect(model).toMatchObject({
+      provider: "anthropic",
+      id: "gateway-model",
+      providerConfig: {
+        options: { baseURL: "https://llm.example.test:8443/v1", apiKey: "{env:GATEWAY_KEY}" },
+        models: { "gateway-model": { cost: { input: 3, output: 15 } } },
+      },
+    });
+    const runId = outcome.runs[0]?.runId ?? "";
+    const store = new RunStore(loaded.paths.outDir);
+    // The run records the model and its price, not the gateway's address or key name.
+    expect(store.read(runId).meta.model).toEqual({
+      provider: "custom",
+      id: "gateway-model",
+      price: { inputPerMTok: 3, outputPerMTok: 15 },
+    });
+    const http = store.readHttp(runId);
+    const sent = http.find((r) => r.request.url.includes(":8443/"));
+    expect(sent?.blocked).toBeUndefined();
+    expect(sent?.secrets).toEqual({ swapped: ["GATEWAY_KEY"], withheld: [] });
+    expect(http.find((r) => r.request.url.includes(":9443"))?.blocked?.rule).toBe("allowlist");
+    for (const file of Object.values(RUN_FILES)) {
+      const text = readFileSync(join(store.runDir(runId), file), "utf8");
+      expect(text).not.toContain(gatewayValue);
+    }
+    expect(leftovers()).toBe("");
+  }, 300_000);
+
+  it("reaches servers on this machine on the ports named, and no other (ADR 0071)", async () => {
+    // Two servers on this machine: an app the task calls and a model. On Linux
+    // the host machine is the bridge's gateway, so they listen on all addresses.
+    const listenOn = process.platform === "linux" ? "0.0.0.0" : "127.0.0.1";
+    const seen: string[] = [];
+    const servers = [0, 1].map(() =>
+      createServer((req, res) => {
+        seen.push(`${req.headers.host} ${req.method} ${req.url}`);
+        res.end("from the host\n");
+      }),
+    );
+    const ports = await Promise.all(
+      servers.map(
+        (server) =>
+          new Promise<number>((resolve) =>
+            server.listen(0, listenOn, () => resolve((server.address() as AddressInfo).port)),
+          ),
+      ),
+    );
+    const [appPort, modelPort] = ports as [number, number];
+    try {
+      const local = {
+        provider: "custom",
+        protocol: "openai",
+        baseURL: `http://localhost:${modelPort}/v1`,
+        id: "local-model",
+        price: "free",
+      } as const;
+      const { loaded, tasks } = project(["greet"], {
+        models: [local],
+        allowHosts: [`localhost:${appPort}`],
+      });
+      let model: OpenCodeModel | undefined;
+      let answers = "";
+      const caller: AgentRunner = async (sandbox, agentSpec) => {
+        model = agentSpec.model;
+        const result = await sandbox.exec(
+          [
+            "sh",
+            "-c",
+            `curl -s http://localhost:${appPort}/app; ` +
+              `curl -s -X POST http://127.0.0.1:${modelPort}/v1/chat/completions; ` +
+              `curl -s -o /dev/null -w '%{http_code}\\n' --max-time 5 http://localhost:${Math.max(appPort, modelPort) + 1}/other`,
+          ],
+          { timeoutMs: 30_000 },
+        );
+        answers = result.stdout;
+        return goodAgent(sandbox, agentSpec);
+      };
+      const outcome = await runAll({ loaded, tasks, secrets: [], labels, agent: caller });
+
+      expect(model?.providerConfig?.options).toMatchObject({
+        baseURL: `http://localhost:${modelPort}/v1`,
+      });
+      expect(answers).toBe("from the host\nfrom the host\n000\n");
+      expect(seen).toEqual([
+        `localhost:${appPort} GET /app`,
+        `127.0.0.1:${modelPort} POST /v1/chat/completions`,
+      ]);
+      const http = new RunStore(loaded.paths.outDir).readHttp(outcome.runs[0]?.runId ?? "");
+      const urls = http.filter((r) => r.blocked === undefined).map((r) => r.request.url);
+      expect(urls).toContain(`http://localhost:${appPort}/app`);
+      expect(urls).toContain(`http://127.0.0.1:${modelPort}/v1/chat/completions`);
+      expect(leftovers()).toBe("");
+    } finally {
+      for (const server of servers) server.close();
+    }
+  }, 300_000);
+
+  it("refuses an agent model on this machine below port 1024 before touching Docker", async () => {
+    const { loaded, tasks } = project(["greet"], {
+      models: [
+        {
+          provider: "custom",
+          protocol: "openai",
+          baseURL: "http://localhost/v1",
+          id: "local-x",
+          price: "free",
+        },
+      ],
+    });
+    await expect(
+      runAll({ loaded, tasks, secrets: [], docker: { binary: "/nonexistent/docker" } }),
+    ).rejects.toThrow(/on this machine at port 80: the sandbox reaches it only on a port of 1024/);
+  });
 
   it("keeps a run's verdict when its cleanup fails, and warns instead of stopping", async () => {
     const { loaded, tasks } = project(["greet"], { repeats: 2 });

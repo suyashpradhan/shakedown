@@ -5,7 +5,7 @@ From nothing to your first check of a docs site, with the published package.
 ## What you need
 
 - **Node.js 22.18 or newer.** `node --version` shows yours.
-- **Docker, running.** Agents run in a throwaway Linux container behind a recording proxy. Docker Desktop, OrbStack, Colima or a Linux engine all work.
+- **Docker, or an engine that works like it, running.** Agents run in a throwaway Linux container behind a recording proxy. See [container engines](#container-engines) for the ones we've tested.
 - **An [OpenRouter](https://openrouter.ai/keys) key, with some credit.** The agents, the task writer, the classifier and the fixer all call models through it.
 
 **What it costs.** Every check has a spend limit, `--budget`, which defaults to $5; [cli.md](cli.md#shakedown-check-url) says how it's split between writing tasks, the agents, the analysis, the fixes and the experiments. What a check costs depends on your docs and the model. For scale: the [Open-Meteo example](../examples/open-meteo/)'s 3 tasks, run twice each by Claude Haiku 5.5, cost $0.0101 for all 6 runs. That's the agents alone, without writing tasks or fixes. Start with `--budget 1` to see what your docs cost.
@@ -73,9 +73,76 @@ Everything is read from `.shakedown/` in this folder. Nothing is uploaded.
 
 - **Share a report.** `shakedown share --dry-run` writes a redacted copy and says what's in it ([cli.md](cli.md#shakedown-share-checkid)).
 - **Write your own tasks.** Generated tasks are a start; hand-written ones test exactly what matters to you ([tasks.md](tasks.md)), and `shakedown run` runs them.
-- **Choose models and repeats** in the config ([configuration.md](configuration.md)). If your API needs a key, add it under `secrets`: its value stays out of the sandbox the same way.
+- **Choose models and repeats** in the config ([configuration.md](configuration.md)).
+- **Check your own API**, with its key, even one that only runs on your machine: [below](#checking-your-own-api).
 - **Run it every week** in GitHub Actions ([example](../examples/github-actions/)).
 - **Call it from code** with `createShakedown().check()` ([api.md](api.md), [example](../examples/library/)).
+
+## Checking your own API
+
+Your API may need a key, may only exist in production, or may run only on your machine. Shakedown handles all three. [`examples/in-house-api`](../examples/in-house-api/) is a complete example to try first.
+
+**1. Add the key to the config, scoped to the API's host.** Put the value in `.env` next to the config (git ignores it):
+
+```ts
+secrets: [{ env: "TEAM_API_KEY", hosts: ["api.example.com"] }],
+```
+
+The agent gets a placeholder in `TEAM_API_KEY`. The proxy swaps the real value in only on requests to the hosts you list, and the recording keeps the placeholder.
+
+**2. Decide whether agents may write.** A key is read-only by default: the proxy answers any `POST`, `PUT`, `PATCH` or `DELETE` to its hosts with a 403 that says why, and the request never reaches your API. That's the right setting for an API that only exists in production. For a sandbox or a local copy, allow writes:
+
+```ts
+secrets: [{ env: "TEAM_API_KEY", hosts: ["api.sandbox.example.com"], methods: "any" }],
+```
+
+When the key is read-only, the task writer is told, and it writes reading tasks.
+
+**3. If the API runs on your machine,** name its port, and scope the key to `localhost`:
+
+```ts
+allowHosts: ["localhost:4010"],
+secrets: [{ env: "TEAM_API_KEY", hosts: ["localhost"], methods: "any" }],
+```
+
+The sandbox reaches that port on your machine and no other. Plain `http` is fine: a key is swapped in over `http` only for `localhost`, because those requests never leave your machine. On Linux, the server must listen on `0.0.0.0`, not only `127.0.0.1`.
+
+**4. Run `doctor`.** It shows each key's hosts and whether it's read-only, and tries every host from Docker, so a server that isn't running or a VPN that containers don't use shows up before you spend anything:
+
+```
+✓ TEAM_API_KEY is set (from .env), scoped to localhost
+✓ Reachable from Docker: openrouter.ai, localhost:4010
+```
+
+**5. Check the docs,** wherever they're served, including your machine:
+
+```bash
+npx @shakedownhq/cli check http://localhost:4010/docs -n 3 -r 1 --budget 1
+```
+
+On the example API this wrote 3 tasks, ran an agent on each, and all 3 passed, for $0.12 in about a minute. Your API's server log shows every call the agents made.
+
+**What read-only looks like.** In the example, an agent asked to add a member tried `POST /v1/members` twice. The proxy answered both with `403 POST is not allowed for localhost, which only accepts GET, HEAD, OPTIONS`, the run failed, and the server's log shows only `GET`s.
+
+**Limits.** The method rule can't tell a GraphQL query from a mutation, or stop a `GET` that changes data. For an API like that, use a sandbox or a test account.
+
+## Container engines
+
+Shakedown runs the `docker` command on your PATH, against whichever engine it points to (the active context, or `DOCKER_HOST`). `doctor` names the engine it found.
+
+| Engine | Tested |
+|---|---|
+| Docker Desktop (macOS) | Every change, on the maintainer's Mac. |
+| Docker Engine (Linux) | Every change, in CI on Ubuntu. |
+| Podman 6 (macOS) | By hand, with the `docker` CLI pointed at Podman's socket. All sandbox tests pass. |
+| Podman (Linux), Colima, OrbStack, Rancher Desktop | Not yet. They provide the same Docker API, so they should work; please [open an issue](https://github.com/suyashpradhan/shakedown/issues/new/choose) if one doesn't. |
+
+**Podman notes:**
+- Shakedown builds its images with Podman's own builder, so no BuildKit container is started.
+- If you also have Docker Desktop installed and signed in, the `docker` CLI passes Docker Desktop's Docker Hub login to Podman, and Docker Hub refuses it. The build fails with "incorrect username or password", and the hint names the `podman pull` command that fixes it.
+- A new Podman machine has 2 GB of memory. That's enough for one check at a time; give it more (`podman machine set --memory 4096`) if containers are slow to start.
+
+**Why there's no mode without a container engine:** the agent under test is untrusted code following instructions from docs, and the container and proxy are what keep it away from your files and your real keys.
 
 ## When something goes wrong
 

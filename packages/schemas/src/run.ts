@@ -7,6 +7,7 @@ import {
   SlugSchema,
   TimestampSchema,
 } from "./common.js";
+import { ModelPriceSchema } from "./config.js";
 import { JudgeResultSchema } from "./judge.js";
 
 /** Why the agent stopped. */
@@ -31,7 +32,12 @@ export const RunMetaSchema = z.object({
   /** Hash of the task folder's contents (manifest, prompt, checks, fixtures). */
   taskHash: Sha256Schema,
   agent: z.object({ name: SlugSchema, version: z.string().min(1) }),
-  model: z.object({ provider: z.string().min(1), id: z.string().min(1) }),
+  model: z.object({
+    provider: z.string().min(1),
+    id: z.string().min(1),
+    /** The price the run's cost was worked out from; absent when the provider reported it (ADR 0070). */
+    price: ModelPriceSchema.optional(),
+  }),
   repeatIndex: z.int().nonnegative(),
   /** Hash of the resolved config, with secrets excluded. */
   configHash: Sha256Schema,

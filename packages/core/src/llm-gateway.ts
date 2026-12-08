@@ -1,10 +1,13 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { createAnthropic } from "@ai-sdk/anthropic";
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { ShakedownError } from "@shakedownhq/schemas";
 import {
   APICallError,
   generateText,
+  type LanguageModel,
   NoObjectGeneratedError,
   Output,
   RetryError,
@@ -14,6 +17,7 @@ import { z } from "zod";
 import { abortedError } from "./abort.js";
 import { writeAtomic } from "./atomic-write.js";
 import { canonicalJson, sha256Hex } from "./hash.js";
+import { costFromPrice, describePrice, type ResolvedModel } from "./model-providers.js";
 import type { Secret } from "./secrets.js";
 
 // Every model call Shakedown makes for itself (generating tasks, judging runs)
@@ -22,7 +26,8 @@ import type { Secret } from "./secrets.js";
 //
 // One call = one structured answer, validated against a zod schema. On top of
 // the AI SDK this adds four things:
-// 1. Cost: the dollar cost OpenRouter reports for each call is added up.
+// 1. Cost: what each call cost is added up: as OpenRouter reports it, or
+//    worked out from the tokens and the price in the config (ADR 0070).
 // 2. A spend limit: once the total reaches it, further calls are refused.
 // 3. A cache: the same request returns the saved answer, at no cost.
 // 4. Errors that name the problem and never contain the API key.
@@ -36,14 +41,19 @@ export const LLM_CACHE_VERSION = 1;
 /** What OpenRouter is called with unless a test points elsewhere. */
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 
+/** Where a gateway's calls go: a resolved model, minus the id (each request names its own). */
+export type LlmConnection = Pick<ResolvedModel, "provider" | "wire" | "baseURL" | "price">;
+
 export interface LlmGatewayOptions {
-  /** The OpenRouter key. Revealed once, to build the provider. */
-  apiKey: Secret;
+  /** The provider's key. Revealed once, to build the provider. Leave out for a server that needs none. */
+  apiKey?: Secret;
+  /** Where calls go (ADR 0070). Default: OpenRouter, at `baseURL`. */
+  connection?: LlmConnection;
   /** Calls are refused once the reported cost of this gateway's calls reaches this, in US dollars. */
   maxUsd: number;
   /** Folder for saved answers, e.g. `.shakedown/cache/llm`. Leave out to turn caching off. */
   cacheDir?: string;
-  /** For tests: a server that speaks OpenRouter's chat completions API. */
+  /** For tests, without `connection`: a server that speaks OpenRouter's chat completions API. */
   baseURL?: string;
   /** Retries on rate limits and server errors (the AI SDK's backoff). Default 2. */
   maxRetries?: number;
@@ -54,7 +64,7 @@ export interface LlmGatewayOptions {
 export interface StructuredRequest<T> {
   /** What the call is for, e.g. `judge`. Named in errors. */
   purpose: string;
-  /** OpenRouter model id, e.g. `anthropic/claude-sonnet-5.5`. */
+  /** The provider's model id, e.g. `anthropic/claude-sonnet-5.5` on OpenRouter. */
   model: string;
   system?: string;
   prompt: string;
@@ -106,8 +116,9 @@ const OpenRouterUsageSchema = z.object({
 
 export class LlmGateway {
   readonly maxUsd: number;
-  readonly #apiKey: Secret;
-  readonly #provider: ReturnType<typeof createOpenRouter>;
+  readonly #apiKey: Secret | undefined;
+  readonly #connection: LlmConnection;
+  readonly #model: (id: string) => LanguageModel;
   readonly #cacheDir: string | undefined;
   readonly #maxRetries: number;
   readonly #signal: AbortSignal | undefined;
@@ -125,11 +136,13 @@ export class LlmGateway {
     this.#cacheDir = options.cacheDir;
     this.#maxRetries = options.maxRetries ?? 2;
     this.#signal = options.signal;
-    this.#provider = createOpenRouter({
-      apiKey: options.apiKey.reveal(),
+    this.#connection = options.connection ?? {
+      provider: "openrouter",
+      wire: "openrouter",
       baseURL: options.baseURL ?? OPENROUTER_BASE_URL,
-      compatibility: "strict",
-    });
+      price: "reported",
+    };
+    this.#model = buildModel(this.#connection, options.apiKey);
   }
 
   /** Reported cost of every call so far, in US dollars. Cached answers add nothing. */
@@ -155,6 +168,10 @@ export class LlmGateway {
       canonicalJson({
         version: LLM_CACHE_VERSION,
         model: request.model,
+        // OpenRouter's keys stay as they were, so existing caches still hit.
+        ...(this.#connection.wire === "openrouter"
+          ? {}
+          : { endpoint: `${this.#connection.wire} ${this.#connection.baseURL}` }),
         system: request.system ?? null,
         prompt: request.prompt,
         schemaName,
@@ -191,7 +208,7 @@ export class LlmGateway {
     let object: T;
     try {
       const response = await generateText({
-        model: this.#provider(request.model, { usage: { include: true } }),
+        model: this.#model(request.model),
         ...(request.system !== undefined ? { system: request.system } : {}),
         prompt: request.prompt,
         output: Output.object({ schema: request.schema, name: schemaName }),
@@ -210,21 +227,31 @@ export class LlmGateway {
       throw this.#failure(request, error);
     }
 
-    const usage: LlmUsage = {
+    const tokens = {
       inputTokens: result.usage.inputTokens ?? 0,
       outputTokens: result.usage.outputTokens ?? 0,
-      costUsd: this.#cost(request, result.providerMetadata),
+    };
+    const usage: LlmUsage = {
+      ...tokens,
+      costUsd:
+        costFromPrice(this.#connection.price, tokens) ??
+        this.#reportedCost(request, result.providerMetadata),
     };
     this.#spentUsd += usage.costUsd;
     this.#writeCache(key, request.model, object, usage);
     return { object, usage, cached: false };
   }
 
+  /** The connection's price, for showing next to costs. */
+  get price(): string {
+    return describePrice(this.#connection.price);
+  }
+
   /**
    * The cost OpenRouter reports for the call. Without it the spend limit
    * can't be enforced, so a missing cost is an error rather than a guess.
    */
-  #cost(request: StructuredRequest<unknown>, metadata: unknown): number {
+  #reportedCost(request: StructuredRequest<unknown>, metadata: unknown): number {
     const parsed = OpenRouterUsageSchema.safeParse(metadata);
     if (!parsed.success) {
       throw new ShakedownError(
@@ -253,30 +280,47 @@ export class LlmGateway {
     }
     if (APICallError.isInstance(cause)) {
       const status = cause.statusCode;
-      const hint =
-        status === 401
-          ? "Check OPENROUTER_API_KEY: OpenRouter didn't accept it."
-          : status === 402
-            ? "The OpenRouter account is out of credits."
-            : status === 404
-              ? `Check the model id: OpenRouter doesn't know ${request.model}.`
-              : "Check your network, or https://status.openrouter.ai.";
       const tries = RetryError.isInstance(error) ? ` (after ${error.errors.length} tries)` : "";
       return new ShakedownError(
         "LLM_FAILED",
         this.#redact(
           `${where} failed${status !== undefined ? ` (${status})` : ""}${tries}: ${cause.message}`,
         ),
-        { hint },
+        { hint: this.#hint(status, request.model) },
       );
     }
     const message = cause instanceof Error ? cause.message : String(cause);
     return new ShakedownError("LLM_FAILED", this.#redact(`${where} failed: ${message}`), {
-      hint: "Check your network, or https://status.openrouter.ai.",
+      hint: this.#hint(undefined, request.model),
     });
   }
 
+  /** What to check, by status code: servers word their errors differently, codes mean the same. */
+  #hint(status: number | undefined, model: string): string {
+    const { provider, wire, baseURL } = this.#connection;
+    const key = this.#apiKey?.name;
+    if (wire === "openrouter") {
+      return status === 401
+        ? `Check ${key ?? "OPENROUTER_API_KEY"}: OpenRouter didn't accept it.`
+        : status === 402
+          ? "The OpenRouter account is out of credits."
+          : status === 404
+            ? `Check the model id: OpenRouter doesn't know ${model}.`
+            : "Check your network, or https://status.openrouter.ai.";
+    }
+    if (status === 401 || status === 403) {
+      return key === undefined
+        ? `${baseURL} wants a key: set keyEnv on the model.`
+        : `Check ${key}: ${provider} didn't accept it.`;
+    }
+    if (status === 402) return `The ${provider} account is out of credits.`;
+    if (status === 404) return `Check the model id and baseURL: ${baseURL} has no model ${model}.`;
+    if (status === 429) return `${provider} is rate limiting: wait, or lower --concurrency.`;
+    return `Check your network, and that ${baseURL} is up.`;
+  }
+
   #redact(text: string): string {
+    if (this.#apiKey === undefined || this.#apiKey.reveal() === "") return text;
     return text.replaceAll(this.#apiKey.reveal(), this.#apiKey.toString());
   }
 
@@ -328,7 +372,11 @@ export class LlmGateway {
     const text = `${JSON.stringify(entry, null, 2)}\n`;
     // Same last line of defence as the run store: whatever the model said,
     // the key's value never lands on disk.
-    if (text.includes(this.#apiKey.reveal())) {
+    if (
+      this.#apiKey !== undefined &&
+      this.#apiKey.reveal() !== "" &&
+      text.includes(this.#apiKey.reveal())
+    ) {
       throw new ShakedownError(
         "INTERNAL",
         `refused to cache an answer that contains the value of ${this.#apiKey.name}`,
@@ -336,5 +384,40 @@ export class LlmGateway {
     }
     mkdirSync(this.#cacheDir, { recursive: true });
     writeAtomic(join(this.#cacheDir, `${key}.json`), text);
+  }
+}
+
+/** The AI SDK model factory for a connection: one adapter per wire format. */
+function buildModel(
+  connection: LlmConnection,
+  apiKey: Secret | undefined,
+): (id: string) => LanguageModel {
+  const key = apiKey?.reveal();
+  switch (connection.wire) {
+    case "openrouter": {
+      const provider = createOpenRouter({
+        ...(key === undefined ? {} : { apiKey: key }),
+        baseURL: connection.baseURL,
+        compatibility: "strict",
+      });
+      return (id) => provider(id, { usage: { include: true } });
+    }
+    case "openai": {
+      const provider = createOpenAICompatible({
+        name: connection.provider,
+        baseURL: connection.baseURL,
+        ...(key === undefined ? {} : { apiKey: key }),
+        // Token counts in streamed and plain answers alike: the cost comes from them.
+        includeUsage: true,
+        supportsStructuredOutputs: true,
+      });
+      return (id) => provider.chatModel(id);
+    }
+    case "anthropic": {
+      // Without a key the add-on would read ANTHROPIC_API_KEY from the
+      // environment on its own; every key goes through the config instead.
+      const provider = createAnthropic({ baseURL: connection.baseURL, apiKey: key ?? "none" });
+      return (id) => provider(id);
+    }
   }
 }

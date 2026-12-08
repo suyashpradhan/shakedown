@@ -1,6 +1,6 @@
 import { ShakedownError } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
-import { dockerVersion, runDocker } from "./docker.js";
+import { dockerVersion, engineProduct, runDocker } from "./docker.js";
 
 // Integration tests: these run the real docker CLI against the real engine,
 // so Docker must be running (it is on CI's ubuntu runners).
@@ -64,5 +64,68 @@ describe("runDocker", () => {
     const error = await rejection(runDocker(["5"], { binary: "sleep", timeoutMs: 200 }));
     expect(error.code).toBe("DOCKER_UNAVAILABLE");
     expect(error.message).toContain("did not finish within 0.2s");
+  });
+});
+
+describe("engineProduct", () => {
+  const server = (extra: Record<string, unknown>) => ({
+    Version: "1",
+    ApiVersion: "1",
+    Os: "linux",
+    Arch: "arm64",
+    ...extra,
+  });
+
+  it.each([
+    [
+      "Docker Desktop, without its build number",
+      server({ Platform: { Name: "Docker Desktop 4.100.1 (247138)" } }),
+      "desktop-linux",
+      "Docker Desktop 4.100.1",
+    ],
+    [
+      "Podman, by its engine component",
+      server({
+        Platform: { Name: "linux/arm64/fedora-45" },
+        Components: [{ Name: "Podman Engine", Version: "6.2.1" }],
+      }),
+      "default",
+      "Podman 6.2.1",
+    ],
+    [
+      "OrbStack, by its kernel",
+      server({
+        KernelVersion: "6.17.8-orbstack-00308",
+        Platform: { Name: "Docker Engine - Community" },
+      }),
+      "orbstack",
+      "OrbStack",
+    ],
+    [
+      "Colima, by its context",
+      server({ Platform: { Name: "Docker Engine - Community" } }),
+      "colima",
+      "Colima",
+    ],
+    ["a named Colima profile", server({}), "colima-work", "Colima"],
+    ["Rancher Desktop, by its context", server({}), "rancher-desktop", "Rancher Desktop"],
+    [
+      "Docker Engine on Linux, by its platform",
+      server({ Platform: { Name: "Docker Engine - Community" } }),
+      "default",
+      "Docker Engine - Community",
+    ],
+  ])("names %s", (_what, raw, context, expected) => {
+    expect(engineProduct(raw, context)).toBe(expected);
+  });
+
+  it("says nothing when nothing says", () => {
+    expect(engineProduct(server({ Platform: null, Components: null }), undefined)).toBeUndefined();
+    expect(engineProduct(server({ Platform: { Name: " " } }), undefined)).toBeUndefined();
+  });
+
+  it("takes a context only named like Colima for what its platform says", () => {
+    const engine = server({ Platform: { Name: "Docker Engine - Community" } });
+    expect(engineProduct(engine, "colimabuild")).toBe("Docker Engine - Community");
   });
 });

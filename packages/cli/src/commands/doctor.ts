@@ -8,7 +8,7 @@ import { JSON_OPTION, printJson } from "../json.js";
 export function registerDoctor(program: Command, ctx: CliContext): void {
   program
     .command("doctor")
-    .description("check that this machine and project are ready: Node, Docker, config, keys")
+    .description("check that this machine and project are ready: Node, Docker, config, keys, hosts")
     .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here)")
     .option(...JSON_OPTION)
     .action(async (options: { config?: string }) => {
@@ -46,7 +46,7 @@ export function formatDoctorReport(checks: readonly DoctorCheck[], color: boolea
     failed === 0
       ? warned === 0
         ? "Ready: all checks passed."
-        : `Ready, with ${warned === 1 ? "1 warning" : `${warned} warnings`} above: nothing to fix first.`
+        : `Ready, with ${warned === 1 ? "1 warning" : `${warned} warnings`} above.`
       : `${failed} ${failed === 1 ? "problem" : "problems"} found. Fix ${failed === 1 ? "it" : "them"} and run \`shakedown doctor\` again.`,
   );
   return `${lines.join("\n")}\n`;

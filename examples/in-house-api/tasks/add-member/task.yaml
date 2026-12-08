@@ -1,0 +1,25 @@
+id: add-member
+title: Add a new hire to the team directory
+version: 1
+target:
+  docsUrl: http://localhost:4010/docs
+  llmsTxtUrl: http://localhost:4010/llms.txt
+difficulty: easy
+timeoutSec: 300
+maxSteps: 40
+tags: [in-house, write]
+hosts: [localhost]
+checks:
+  - id: prints-member-id
+    description: It prints only the new member's id.
+    type: commandOutputMatches
+    command: node add-member.js
+    pattern: '^m_\d+$'
+    timeoutSec: 60
+  - id: added-member
+    description: It added a member through the API.
+    type: httpRequestMade
+    host: localhost
+    method: POST
+    pathPattern: '^/v1/members$'
+    status: 201

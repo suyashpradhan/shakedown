@@ -18,9 +18,9 @@ import {
   MAX_CONCURRENCY,
   MAX_MAX_PAGES,
   MAX_TASK_COUNT,
-  MODEL_PROVIDERS,
-  type Model,
+  modelsFromIds,
   narrowRead,
+  resolveHelper,
   ShakedownError,
 } from "@shakedownhq/core";
 import type { Command } from "commander";
@@ -80,7 +80,7 @@ export function registerCheck(program: Command, ctx: CliContext): void {
     )
     .option(
       "--models <ids>",
-      `the agent's OpenRouter models, comma-separated (default: the config's, or ${DEFAULT_AGENT_MODEL})`,
+      `the agents' model ids, comma-separated: ids the config lists, or OpenRouter ids (default: the config's, or ${DEFAULT_AGENT_MODEL})`,
     )
     .option(
       "--budget <usd>",
@@ -94,15 +94,16 @@ export function registerCheck(program: Command, ctx: CliContext): void {
     .option("--no-verify", "don't measure the fixes by re-running their tasks")
     .option(
       "--generator-model <id>",
-      "OpenRouter model that writes the tasks",
-      DEFAULT_GENERATOR_MODEL,
+      `model id that writes the tasks (default: the helper model's, or ${DEFAULT_GENERATOR_MODEL})`,
     )
     .option(
       "--classifier-model <id>",
-      "OpenRouter model that classifies failures",
-      DEFAULT_CLASSIFIER_MODEL,
+      `model id that classifies failures (default: the helper model's, or ${DEFAULT_CLASSIFIER_MODEL})`,
     )
-    .option("--fixer-model <id>", "OpenRouter model that writes fixes", DEFAULT_FIXER_MODEL)
+    .option(
+      "--fixer-model <id>",
+      `model id that writes fixes (default: the helper model's, or ${DEFAULT_FIXER_MODEL})`,
+    )
     .option(
       "--max-pages <n>",
       `docs pages to read, 1 to ${MAX_MAX_PAGES}`,
@@ -124,7 +125,7 @@ export function registerCheck(program: Command, ctx: CliContext): void {
       const concurrency = integer("--concurrency", options.concurrency, 1, MAX_CONCURRENCY);
       const budgetUsd = dollars("--budget", options.budget ?? String(DEFAULT_CHECK_BUDGET_USD));
       const minPassRate = rate("--min-pass-rate", options.minPassRate ?? "0");
-      const flagModels = options.models === undefined ? undefined : parseModels(options.models);
+      const flagModels = options.models === undefined ? undefined : parseModelIds(options.models);
       const flagRepeats =
         options.repeats === undefined ? undefined : integer("--repeats", options.repeats, 1, 20);
 
@@ -132,7 +133,10 @@ export function registerCheck(program: Command, ctx: CliContext): void {
         ...(options.config === undefined ? {} : { configPath: options.config }),
         defaultModel: { provider: "openrouter", id: DEFAULT_AGENT_MODEL },
       });
-      const models = flagModels ?? loaded.config.models;
+      const models =
+        flagModels === undefined
+          ? loaded.config.models
+          : modelsFromIds(flagModels, loaded.config.models);
       // A config's repeats was chosen by someone; the schema's default of 1 wasn't.
       const repeats =
         flagRepeats ?? (loaded.fromFile ? loaded.config.repeats : DEFAULT_CHECK_REPEATS);
@@ -143,13 +147,7 @@ export function registerCheck(program: Command, ctx: CliContext): void {
         process.env,
         deps.readEnvFile(dirname(loaded.path)),
       );
-      const keyName = MODEL_PROVIDERS.openrouter.keyEnv;
-      const modelKey = secrets.find((s) => s.secret.name === keyName);
-      if (modelKey === undefined) {
-        throw new ShakedownError("MISSING_SECRET", `not set: ${keyName}`, {
-          hint: "check calls models through OpenRouter: to write tasks, for the agents, and for the judge. Add the key to .env or your shell.",
-        });
-      }
+      const helper = resolveHelper(loaded.config, secrets);
       // Proving tasks and running agents need Docker. Find out before paying for any model calls.
       await deps.dockerVersion();
 
@@ -163,7 +161,7 @@ export function registerCheck(program: Command, ctx: CliContext): void {
           return await deps.runCheckSession({
             startUrl: url,
             loaded,
-            modelKey: modelKey.secret,
+            helper,
             secrets,
             budgetUsd,
             models,
@@ -172,9 +170,13 @@ export function registerCheck(program: Command, ctx: CliContext): void {
             analyze: options.analyze !== false,
             fix: options.fix !== false,
             verify: options.verify !== false,
-            generatorModel: options.generatorModel ?? DEFAULT_GENERATOR_MODEL,
-            classifierModel: options.classifierModel ?? DEFAULT_CLASSIFIER_MODEL,
-            fixerModel: options.fixerModel ?? DEFAULT_FIXER_MODEL,
+            ...(options.generatorModel === undefined
+              ? {}
+              : { generatorModel: options.generatorModel }),
+            ...(options.classifierModel === undefined
+              ? {}
+              : { classifierModel: options.classifierModel }),
+            ...(options.fixerModel === undefined ? {} : { fixerModel: options.fixerModel }),
             count,
             maxPages,
             concurrency,
@@ -209,8 +211,8 @@ export function registerCheck(program: Command, ctx: CliContext): void {
     });
 }
 
-/** `a,b` → OpenRouter models. */
-export function parseModels(value: string): Model[] {
+/** `a,b` → model ids, matched to the config's models by `modelsFromIds`. */
+export function parseModelIds(value: string): string[] {
   const ids = value
     .split(",")
     .map((id) => id.trim())
@@ -218,10 +220,10 @@ export function parseModels(value: string): Model[] {
   if (ids.length === 0 || ids.length > MAX_MODELS || new Set(ids).size !== ids.length) {
     throw new ShakedownError(
       "INVALID_ARGUMENT",
-      `--models must list 1 to ${MAX_MODELS} different OpenRouter model ids, comma-separated, not "${value}"`,
+      `--models must list 1 to ${MAX_MODELS} different model ids, comma-separated, not "${value}"`,
     );
   }
-  return ids.map((id) => ({ provider: "openrouter", id }));
+  return ids;
 }
 
 /** Prints one check event as a line on stderr; the live view draws runs itself. */

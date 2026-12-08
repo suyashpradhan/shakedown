@@ -6209,3 +6209,190 @@ ADR 0070 was revised before acceptance: instead of one `openai-compatible` provi
 - **Use what users already have.** The tool needs Docker anyway, so shipping it as a container image needs nothing more on their side, and a GitHub Action needs nothing at all.
 - **Meet them where the work happens.** Docs change in pull requests, so results belong in the pull request.
 - **Keep safety in one place.** Per-language images share one base with the proxy settings and certificate, and custom images must start from it.
+
+## Step 7.1: keys are read-only by default (ADR 0069)
+
+A key now limits *what* its hosts may receive, not only *where* it goes. `secrets[].methods` is `"any"` or a list. Left out, it's `GET`, `HEAD`, `OPTIONS`. The proxy answers anything else with a 403 that tells the agent why, records it as `blocked: { rule: "method" }`, and never sends it, so no real key is ever put into a refused request.
+
+### What I learned building it
+
+- **Put the rule where the traffic is.** The proxy already decides hosts and ports, so the method check is ten lines next to them. A prompt alone ("don't write") would be a hope. The prompt line still matters: it keeps the task writer from wasting money on tasks the proxy will refuse.
+- **Guard the host, not the key.** The check doesn't look for the placeholder. A break check that applied it only when the key was present was caught by the "write without the key" test.
+- **Check every name a request carries.** A request to an open host with the read-only host in its `Host` header would slip past a check of the connection host alone. The allowlist already checked both. The method check does too, and a test proves it.
+- **A required field finds every caller.** `ResolvedSecret.methods` is required, not optional with a default. The type checker listed every place a secret is built: all tests, no production code missed. An optional field defaulting to "any" would have quietly switched the guard off wherever someone forgot it.
+- **A break check must compile to prove anything.** Two of the first breaks left unreachable code, so the type checker failed the build, not a test. They were redone as breaks that compile, and the tests caught them.
+- **Name collisions:** `@shakedownhq/schemas` already had an `HttpMethodSchema` (any upper-case token, for recordings). The new one is `AllowedMethodSchema`, a closed list.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A config whose key writes, after upgrading | Agents get "Blocked by Shakedown: POST is not allowed…" | Add `methods: "any"` (sandbox or test key) or list the methods |
+| A GraphQL API with a read-only key | Every query is refused, since GraphQL reads use `POST` | `methods: ["GET", "POST"]`, knowing mutations are allowed too |
+| An API that changes data on `GET` | Not stopped | Use a sandbox key; the guard is by method |
+
+### Interview question
+
+**Q: Why is the default read-only, when it breaks existing configs?**
+
+**Model answer:**
+- **Failing closed beats failing open when the cost is someone's production data.** A forgotten setting should cost a confusing 403, not a deleted user.
+- **The break is loud and cheap to fix.** The refusal names the method, the host and what's allowed. The changeset and docs name the one-line fix.
+- **We're at 0.x.** This is the time to choose a safe default, before many configs exist.
+
+## Step 7.2: models from any provider (ADR 0070)
+
+A model is now a provider, an id and a price. `openrouter`, `openai`, `anthropic` and `ollama` are presets; `custom` takes any address that speaks OpenAI's or Anthropic's format. The same setting covers the agents in the sandbox and Shakedown's own calls (`helperModel`), all inside `@shakedownhq/core`.
+
+### What I learned building it
+
+- **Two wire formats cover almost everything.** OpenAI's chat completions is spoken by OpenAI, Ollama, vLLM, LiteLLM and most company gateways; Anthropic's Messages by Anthropic. So a provider is a table row (address, key name, format), not code. The official AI SDK add-ons do the protocol work, including structured output, which our gateway already relies on.
+- **Spend limits need a cost, and only OpenRouter reports one.** Everyone else reports tokens. So `price` is required, and cost is tokens × price, for our own calls and for the agents. "Free" is allowed, and `doctor` says plainly that no spend limit applies then.
+- **Verify the tool, don't trust the docs.** Before writing the agent side, I ran OpenCode in the sandbox against a fake model server: does it load the provider offline, and does it charge from a declared price? It does: 1M in and 0.5M out at $0.40/$1.60 came back as exactly $1.20. That experiment became a permanent sandbox test, which also shows the run's spend limit stopping on it.
+- **Defaults decide who can use it.** The proposal kept OpenRouter as the default for Shakedown's own calls. That would have made an Anthropic-only team find an OpenRouter key anyway. Now, without `helperModel`, Shakedown's own calls use the first agent model unless that's on OpenRouter.
+- **Files that can be shared must not carry addresses.** A company gateway's hostname is internal information. Runs and checks record provider, id and price only; `verify` looks the full model up in the config again. A break check (record the whole model) was caught by a test.
+- **One variable, one role.** A key that is both a model's key and a product key would need two sets of hosts and methods. Refusing it at config load is simpler and safer than merging them.
+- **Watch for breaks that don't compile.** Two of the first break checks failed the type checker, which proves nothing about the tests. I rewrote them to compile, and the tests caught them.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Wrong price in the config | Budgets stop too early or too late | Fix `price`; the run's meta records the price used |
+| A gateway that doesn't support `json_schema` structured output | Shakedown's own calls fail with "didn't match the expected shape" | Use a model or gateway that supports structured outputs |
+| Ollama for the agents | Refused before Docker starts: the sandbox can't reach this machine | Use it as `helperModel`; agents on local models wait for ADR 0071 |
+| A model key also listed in `secrets` | `INVALID_CONFIG` at load | Put the product's copy of the key in a second variable |
+| A custom gateway over plain `http://` | The proxy won't swap the key (keys only over HTTPS, ADR 0027), so the gateway gets the placeholder | Use HTTPS, or a keyless server |
+
+### Interview question
+
+**Q: Why not ship a built-in price table, like many tools do?**
+
+**Model answer:**
+- **It goes stale the day a vendor changes prices**, and a stale price is a wrong spend limit, which is the one thing a budget must not be.
+- **Gateways and self-hosted models have no public price at all.** The user knows what they pay; we don't.
+- **The price is recorded with every run**, so a wrong one is visible and the cost can be recomputed.
+- **OpenRouter is the exception because it reports real cost per call**, so there we use the provider's number, not ours.
+
+## Step 7.3: servers on your machine (ADR 0071)
+
+`allowHosts` takes `host:port`, and `localhost:<port>` means the user's machine, that port only. An in-house API on a laptop, or an Ollama model, can be checked without putting it on the internet, and the proxy is still the sandbox's only way out.
+
+### What I learned building it
+
+- **Spike before you promise.** The ADR planned to remove `NO_PROXY=localhost` from the sandbox so local requests would go to the proxy. The spike showed a better shape: keep it, and put a tiny forwarder on the sandbox's loopback for each allowed port. Then every client works, not just the ones that read proxy variables, and an agent's own test server talking to itself is untouched.
+- **`localhost` means three different machines.** In the config it's the user's computer, in the sandbox it's the sandbox, in the proxy it's the proxy. The fix is one translation in one place: the proxy checks and records the name the agent used, then sends the request to `host.docker.internal`, keeping the `Host` header the local server expects.
+- **Close the side doors.** Allowing `localhost:3000` mustn't also allow `host.docker.internal:3000`, any other port, or `127.0.0.1` in a `Host` header to sneak past the allowlist elsewhere. Each has a test.
+- **A test can pass for the wrong reason on your machine.** Docker Desktop names `host.docker.internal` itself, so removing the `--add-host` flag broke nothing on a Mac, and that break check wasn't caught. A Linux engine needs the flag. The fix was a test that inspects the containers for it, which fails on any engine.
+- **Random ports come in order.** My "some other port" was `appPort + 1`, which was the model server the OS had just handed out. Use a port above every one in use.
+- **Non-root has a price.** The forwarder runs as the sandbox user, so it can't listen below 1024. The schema refuses those ports with a message that says why, rather than failing at run time.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| On Linux, the local server listens on `127.0.0.1` only | Requests from the sandbox fail to connect | Listen on `0.0.0.0` |
+| `localhost` without a port, or below 1024 | `INVALID_CONFIG` at load | Run the server on a port of 1024 or above and name it |
+| A local server on `http://` that needs a key | It gets the placeholder; the run records the key as withheld | A key the local server doesn't check, or HTTPS |
+| `localhost` in a task's `hosts` | Not reachable: hosts can't name ports | Put `localhost:<port>` in `allowHosts` |
+
+### Interview question
+
+**Q: Why not just run the sandbox on the host network, so it can reach local servers?**
+
+**Model answer:**
+- **The sandbox runs untrusted code.** On the host network it could reach every port on the machine and every network the machine can, which removes the one boundary that makes the recording and the key handling trustworthy.
+- **The proxy stays the only way out.** Each local port is listed, checked and recorded like any other host, so the report still shows every request.
+- **The cost is small:** an 80-line forwarder and one rewrite in the proxy, both covered by tests and break checks.
+
+## Step 7.4: reachability in `doctor` (ADR 0071)
+
+`doctor` now tries every host a run needs from Docker, and says why each one that fails, fails: the name doesn't resolve, the port refuses, or nothing answers.
+
+### What I learned building it
+
+- **Ask from where the traffic leaves.** Checking from Node on the laptop would pass for a VPN host and miss the real problem: containers may not use the VPN or its DNS. The probe runs in a container of the proxy image, with the same host mapping a run uses.
+- **Connect, don't request.** Opening a TCP connection answers "can I get there?" without sending anything a server could act on, and without keys. That's safe to do against production hosts by default.
+- **Silence is its own answer.** The plan had three outcomes. A firewall or a VPN route that drops packets gives no refusal, just a timeout, and the fix is different, so there are four.
+- **Test outcomes without the internet.** Each outcome comes from something guaranteed: a local server, a port just closed, a name under `.invalid` (never resolves, RFC 6761), and `192.0.2.1` (a documentation address, never routed, RFC 5737).
+- **Wording is behaviour.** "Ready, with 2 warnings above: nothing to fix first" was true when warnings were only unbuilt images. With "this host is unreachable" among them it would mislead, so the line changed.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Proxy image not built yet | "Hosts: checked once the proxy image is built" | Run once, or run `doctor` again after the first run |
+| A VPN host on a Linux engine | "doesn't resolve from Docker" | Connect the VPN; add its DNS server under `dns` in `/etc/docker/daemon.json` |
+| A local server on 127.0.0.1 on Linux | "nothing listens on port N on this machine" | Listen on `0.0.0.0` |
+| A slow network | A host shows "no answer within 5s" once | Run `doctor` again; it's a warning, not a failure |
+
+### Interview question
+
+**Q: Why are unreachable hosts warnings and not failures?**
+
+**Model answer:**
+- **Failures mean "no run can work".** A missing key or no Docker stops every run. An unreachable host may matter to one task, or come back in a minute.
+- **The run still tells the truth.** Blocked or failed requests are recorded and shown, so nothing is hidden by not failing here.
+- **Doctor runs in CI too.** A flaky network shouldn't fail a pipeline before any work starts. The warning and its hint are what save the money.
+
+
+## Step 7.5: Podman (ADR 0072)
+
+Shakedown now runs on Podman, tested on macOS. `doctor` names the engine, and getting started lists which engines are tested and why there's no mode without one.
+
+### What I learned building it
+
+- **"Compatible" holds at run time and breaks at build time.** Every sandbox test passed on Podman unchanged: networks, `--add-host host-gateway`, `docker cp`, the forwarder. Both problems were in `docker build`, the one command where the CLI does more than forward a request.
+- **The CLI picks the builder, not the engine.** Through Podman's socket, `docker build` went through buildx, which started its own BuildKit container. It keeps a second copy of every layer, and on a nearly full disk it failed with "input/output error", which looks like a broken disk, not a full one. `DOCKER_BUILDKIT=0` sends the build to Podman's own builder.
+- **Credentials travel with the build.** The CLI sends its saved registry logins along with a build. Docker Desktop's Docker Hub login doesn't work from Podman, so a machine with both fails to pull a public image. Fixing that in code would mean hiding the user's Docker config, which also holds their contexts, so the error names the `podman pull` that gets past it instead.
+- **Ask the engine what it is.** `docker version` already says: Podman lists itself in the server components, OrbStack in the kernel version, Docker Desktop in the platform name. Colima and Rancher Desktop only show in the context name.
+- **Test the failure you expect from a stand-in.** A five-line shell script playing `docker` (missing image, Podman version, failing build) covers the Podman branches in CI, where there's no Podman. The real engine confirmed the same paths by hand.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Docker Desktop signed in, building on Podman | "incorrect username or password" | Run the `podman pull` in the hint, then retry |
+| Default 2 GB Podman machine under load | `docker cp` or `image inspect` "did not finish within 30s" | `podman machine set --memory 4096` |
+| A new Podman release changes its component name | `doctor` shows no "(Podman …)" | Only the label is lost; builds fall back to BuildKit, so update the match in `engineProduct` |
+| Disk full during a build | "input/output error" from BuildKit | Free space; check `df -h` first |
+
+### Interview question
+
+**Q: Why not offer a mode that runs the agent without a container, for people who can't install Docker?**
+
+**Model answer:**
+- **The agent is untrusted code.** It follows instructions from docs we don't control. Without a container it can read `~/.ssh` and every file the user can.
+- **The proxy needs the container.** Swapping fake keys for real ones and recording every request only works if the proxy is the agent's only way out, and only a separate network makes that true.
+- **Lowering the bar the other way works.** Free engines (Podman, Colima) remove the Docker Desktop licence problem while keeping the sandbox. A hosted runner is the later answer for machines with no engine at all.
+
+## Step 7.6: walkthrough with an in-house API (ADR 0071)
+
+The plan was to check two vendors' APIs. They were only examples of the use case, so the walkthrough uses an API of our own instead: `examples/in-house-api`, a team directory on `localhost:4010` with its own docs and key. A real `check` against it wrote 3 tasks and all 3 runs passed ($0.12). A read-only `run` refused both of the agent's `POST`s, and the server's log shows only `GET`s.
+
+### What I learned building it
+
+- **A walkthrough is a test of the seams.** Each part of Phase 7 had its own tests and passed them. Using them together for the first time found three bugs, each where two parts meet: keys and local hosts, tasks and local docs, `doctor` and local keys.
+- **A security rule needs its reason written next to it.** "Swap keys only over HTTPS" exists so a key never crosses the internet in clear text. A request to `localhost` never crosses the internet, so the rule protected nothing and broke the main local case. The exception is as narrow as the reason: only the tunnel decides "this machine", never a Host header.
+- **One schema per idea.** The docs reader, `check` and fixes all used the shared URL schema; tasks used a stricter one from the library. Same idea, two rules, and the stricter one rejected `localhost`.
+- **Prove the safety part for free.** The read-only refusal is proven in the default suite with reference solutions in a real sandbox: no model, nothing leaves the machine. The paid runs then only have to show that agents behave as expected.
+- **Watch what the user does, not what the README says.** Copying `.env.example` over `.env` again, from shell history, wiped the key three times. The README now uses `cp -n`.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Server not running when `check` starts | `DOCS_UNREADABLE … ECONNREFUSED` | Start the server first; `doctor` warns |
+| Server and `.env` hold different keys | Every API call `401` | Restart the server after changing `.env` |
+| Server on 127.0.0.1 on Linux | "nothing listens on port 4010" | `HOST=0.0.0.0` |
+| An agent meets a read-only 403 | It may say "the docs don't mention 403" | Expected: the 403's text says why; read-only tasks shouldn't write |
+| Single-page docs | `check` suggests starting from `/`, which may not exist | Ignore the hint, or serve docs under a folder |
+
+### Interview question
+
+**Q: Your proxy only sends real API keys over HTTPS. Why make an exception for localhost, and why is it safe?**
+
+**Model answer:**
+- **The rule's reason doesn't apply.** HTTPS-only stops a key crossing the internet in clear text. A localhost request goes from the proxy's container to the developer's machine and no further.
+- **Without it the feature doesn't work.** Local and in-house dev servers are plain `http`; agents would only ever send the placeholder and get `401`.
+- **The exception is narrow.** It applies only inside a tunnel the sandbox opened to a listed localhost port. A plain-`http` request to another host claiming to be `localhost` in its Host header is refused, and its key withheld; tests and break checks cover both.

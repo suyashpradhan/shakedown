@@ -17,7 +17,7 @@ import {
   checkExitCode,
   duration,
   formatCheckSummary,
-  parseModels,
+  parseModelIds,
   printCheckEvent,
 } from "./check.js";
 
@@ -206,14 +206,11 @@ describe("checkExitCode", () => {
   });
 });
 
-describe("parseModels", () => {
-  it("reads comma-separated OpenRouter ids, and refuses none, duplicates or too many", () => {
-    expect(parseModels("a/one, b/two")).toEqual([
-      { provider: "openrouter", id: "a/one" },
-      { provider: "openrouter", id: "b/two" },
-    ]);
+describe("parseModelIds", () => {
+  it("reads comma-separated model ids, and refuses none, duplicates or too many", () => {
+    expect(parseModelIds("a/one, b/two")).toEqual(["a/one", "b/two"]);
     for (const bad of [",", "a/one,a/one", "a,b,c,d,e,f"]) {
-      expect(() => parseModels(bad)).toThrow(ShakedownError);
+      expect(() => parseModelIds(bad)).toThrow(ShakedownError);
     }
   });
 });
@@ -222,6 +219,7 @@ describe("shakedown check", () => {
   const modelKey = {
     secret: new Secret("OPENROUTER_API_KEY", "sk-or-v1-test_0001"),
     hosts: ["openrouter.ai"],
+    methods: "any" as const,
   };
 
   function harness(
@@ -287,16 +285,13 @@ describe("shakedown check", () => {
     expect(h.calls.config).toEqual([{ defaultModel: HAIKU }]);
     expect(h.calls.session[0]).toMatchObject({
       startUrl: "https://open-meteo.test/en/docs",
-      modelKey: modelKey.secret,
+      helper: { explicit: false, apiKey: modelKey.secret },
       budgetUsd: 5,
       models: [HAIKU],
       repeats: 3,
       judge: false,
       analyze: true,
       fix: true,
-      generatorModel: "anthropic/claude-sonnet-5.5",
-      classifierModel: "anthropic/claude-sonnet-5.5",
-      fixerModel: "anthropic/claude-sonnet-5.5",
       count: 6,
       maxPages: 50,
       concurrency: 2,
@@ -665,7 +660,7 @@ describe("shakedown check", () => {
         code: "MISSING_SECRET",
         category: "environment",
         message: "not set: OPENROUTER_API_KEY",
-        hint: expect.stringContaining("Add the key"),
+        hint: expect.stringContaining("Add it to .env"),
       },
     });
     const bad = harness();

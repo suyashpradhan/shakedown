@@ -1,0 +1,25 @@
+id: list-design
+title: List the design team's email addresses
+version: 1
+target:
+  docsUrl: http://localhost:4010/docs
+  llmsTxtUrl: http://localhost:4010/llms.txt
+difficulty: easy
+timeoutSec: 300
+maxSteps: 40
+tags: [in-house, read]
+hosts: [localhost]
+checks:
+  - id: prints-design-emails
+    description: It prints the design team's email addresses, one per line, sorted.
+    type: commandOutputMatches
+    command: node list-design.js
+    pattern: '^mary@example\.com\ntom@example\.com\n?$'
+    timeoutSec: 60
+  - id: listed-members
+    description: It asked the directory for its members.
+    type: httpRequestMade
+    host: localhost
+    method: GET
+    pathPattern: '^/v1/members'
+    status: 200

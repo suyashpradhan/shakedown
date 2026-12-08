@@ -98,6 +98,7 @@ function fakeProver(calls: ProveTasksOptions[], infra: string[] = []) {
 const key = {
   secret: new Secret("WEATHER_API_KEY", "weather_test_0001"),
   hosts: ["api.open-meteo.test"],
+  methods: "any" as const,
 };
 
 async function generate(loaded: LoadedConfig, prove: ReturnType<typeof fakeProver>, extra = {}) {

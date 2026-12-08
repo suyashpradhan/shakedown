@@ -13,6 +13,7 @@ import { writeAtomic } from "../atomic-write.js";
 import { loadConfig } from "../config.js";
 import { referenceAgent } from "../generate/prove.js";
 import { sha256Hex } from "../hash.js";
+import { productKeys } from "../helper-model.js";
 import { mapLimit } from "../map-limit.js";
 import { type RunAllOptions, runAll } from "../orchestrator.js";
 import { readEnvFile, resolveSecrets } from "../secrets.js";
@@ -115,7 +116,7 @@ export async function buildCalibrationSet(options: BuildOptions): Promise<Calibr
     allTasks.push(...tasks);
     const secrets = resolveSecrets(loaded.config, process.env, readEnvFile(repo));
     // Scripted runs call no model: they get only the product's keys.
-    const productSecrets = secrets.filter((s) => s.secret.name !== "OPENROUTER_API_KEY");
+    const productSecrets = productKeys(loaded.config, secrets);
     const keep = (
       outcome: Awaited<ReturnType<typeof runAll>>,
       origin: CalibrationOrigin,
