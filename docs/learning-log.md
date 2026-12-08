@@ -6273,3 +6273,35 @@ A model is now a provider, an id and a price. `openrouter`, `openai`, `anthropic
 - **Gateways and self-hosted models have no public price at all.** The user knows what they pay; we don't.
 - **The price is recorded with every run**, so a wrong one is visible and the cost can be recomputed.
 - **OpenRouter is the exception because it reports real cost per call**, so there we use the provider's number, not ours.
+
+## Step 7.3: servers on your machine (ADR 0071)
+
+`allowHosts` takes `host:port`, and `localhost:<port>` means the user's machine, that port only. An in-house API on a laptop, or an Ollama model, can be checked without putting it on the internet, and the proxy is still the sandbox's only way out.
+
+### What I learned building it
+
+- **Spike before you promise.** The ADR planned to remove `NO_PROXY=localhost` from the sandbox so local requests would go to the proxy. The spike showed a better shape: keep it, and put a tiny forwarder on the sandbox's loopback for each allowed port. Then every client works, not just the ones that read proxy variables, and an agent's own test server talking to itself is untouched.
+- **`localhost` means three different machines.** In the config it's the user's computer, in the sandbox it's the sandbox, in the proxy it's the proxy. The fix is one translation in one place: the proxy checks and records the name the agent used, then sends the request to `host.docker.internal`, keeping the `Host` header the local server expects.
+- **Close the side doors.** Allowing `localhost:3000` mustn't also allow `host.docker.internal:3000`, any other port, or `127.0.0.1` in a `Host` header to sneak past the allowlist elsewhere. Each has a test.
+- **A test can pass for the wrong reason on your machine.** Docker Desktop names `host.docker.internal` itself, so removing the `--add-host` flag broke nothing on a Mac, and that break check wasn't caught. A Linux engine needs the flag. The fix was a test that inspects the containers for it, which fails on any engine.
+- **Random ports come in order.** My "some other port" was `appPort + 1`, which was the model server the OS had just handed out. Use a port above every one in use.
+- **Non-root has a price.** The forwarder runs as the sandbox user, so it can't listen below 1024. The schema refuses those ports with a message that says why, rather than failing at run time.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| On Linux, the local server listens on `127.0.0.1` only | Requests from the sandbox fail to connect | Listen on `0.0.0.0` |
+| `localhost` without a port, or below 1024 | `INVALID_CONFIG` at load | Run the server on a port of 1024 or above and name it |
+| A local server on `http://` that needs a key | It gets the placeholder; the run records the key as withheld | A key the local server doesn't check, or HTTPS |
+| `localhost` in a task's `hosts` | Not reachable: hosts can't name ports | Put `localhost:<port>` in `allowHosts` |
+
+### Interview question
+
+**Q: Why not just run the sandbox on the host network, so it can reach local servers?**
+
+**Model answer:**
+- **The sandbox runs untrusted code.** On the host network it could reach every port on the machine and every network the machine can, which removes the one boundary that makes the recording and the key handling trustworthy.
+- **The proxy stays the only way out.** Each local port is listed, checked and recorded like any other host, so the report still shows every request.
+- **The cost is small:** an 80-line forwarder and one rewrite in the proxy, both covered by tests and break checks.
+

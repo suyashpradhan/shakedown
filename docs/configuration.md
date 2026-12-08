@@ -26,7 +26,7 @@ export default defineConfig({
 | `outDir` | `".shakedown"` | Where run artifacts go, relative to the config file. Add it to `.gitignore` |
 | `budget.maxUsdPerRun` | `2` | Stops a run when its model cost reaches this (US dollars). The run ends `aborted` and counts as incomplete. `check` and `verify` use the smaller of this and their own budget ([ADR 0046](decisions/0046-step-and-spend-limits-per-run.md)) |
 | `budget.maxUsdTotal` | `10` | No new runs start once total cost reaches this. Runs already going finish, so with `--concurrency` above 1 the total can go a little over |
-| `allowHosts` | `[]` | Extra hosts the sandbox may reach. The model's host and each task's target are allowed already |
+| `allowHosts` | `[]` | Extra hosts the sandbox may reach: `api.example.com` for ports 80 and 443, or `host:port`. `localhost:<port>` is your machine. The model's host and each task's target are allowed already. See [Hosts](#hosts) |
 | `judge` | off | Turns on the judge for runs that pass their checks: `{ model, maxUsd }`. See [Judge](#judge) |
 | `secrets` | `[]` | Keys the product under test needs: `{ env, hosts, methods }`. See below |
 
@@ -76,11 +76,30 @@ helperModel: { provider: "ollama", id: "qwen3-coder", price: "free" },   // http
 What to know:
 
 - **Each key goes only to its model's host**, like any other key: the agent sees a placeholder, and the proxy swaps in the real value over HTTPS. A gateway on another port, such as `:8443`, is allowed on that port.
-- **Agents can't reach a model on this machine yet.** They run in a sandbox, so `localhost` there isn't your computer. Shakedown refuses to start such a run, and `doctor` warns. A local model can still do Shakedown's own work as `helperModel`. Reaching local and private hosts is [ADR 0071](decisions/0071-local-and-private-hosts.md).
+- **A model on this machine works for agents too**, such as Ollama at `localhost:11434`: the sandbox reaches it on that port only ([Hosts](#hosts)). Its port must be 1024 or above, and on Linux the server must listen on all addresses.
 - **A free model has no spend limit**: only each task's `maxSteps` bounds a run, and `doctor` says so.
 - **Local and small models are weak agents.** A low score may say more about the model than about the docs.
 - **Runs and checks record the provider, id and price**, never the address or key name, because their files can be shared.
 - **One variable is one key.** A model's key can't also be listed in `secrets`. To check a model vendor's own docs, put the same value in a second variable for the tasks.
+
+## Hosts
+
+A run's sandbox has no route out. Everything goes through Shakedown's proxy, which lets through only the hosts a run needs: the model's, each task's docs and `hosts`, and `allowHosts`. A bare hostname means ports 80 and 443. Any other port is named:
+
+```ts
+allowHosts: [
+  "files.example.com",            // ports 80 and 443
+  "api.staging.example.com:8080", // 80, 443 and 8080
+  "localhost:3000",               // a server on your machine, port 3000 only
+],
+```
+
+**`localhost:<port>` means your machine** ([ADR 0071](decisions/0071-local-and-private-hosts.md)). Inside a container `localhost` is the container itself, so Shakedown carries the sandbox's `localhost:3000` (and `127.0.0.1:3000`, `[::1]:3000`) through the proxy to port 3000 on your machine. The agent uses the URL from your docs unchanged, and the request is recorded as `localhost:3000` like any other. Only the ports listed are reachable: every other port on your machine stays out of reach. A task's docs URL or model address on `localhost` is allowed on its own port the same way, with no `allowHosts` entry.
+
+- **The port must be 1024 or above.** The sandbox listens on it for you, and it runs without root.
+- **On Linux, the server must listen on all addresses** (`0.0.0.0`), not only `127.0.0.1`: there, containers reach your machine through Docker's bridge. Docker Desktop and OrbStack reach `127.0.0.1` too.
+- **Keys are never sent over plain HTTP**, so a local server on `http://` gets the placeholder, and the run records the key as withheld. Use a key the local server doesn't check, or serve it over HTTPS.
+- **A task's `hosts` can't name a port.** For a server on your machine, put `localhost:<port>` in `allowHosts`.
 
 ## Judge
 

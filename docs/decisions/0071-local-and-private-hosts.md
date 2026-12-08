@@ -1,6 +1,6 @@
 # 0071. Reaching APIs on the user's machine and private networks
 
-- Status: proposed
+- Status: accepted (step 7.3 built; the reachability check is step 7.4)
 - Date: 2026-12-07
 - Builds on: [ADR 0018](0018-recording-proxy.md) (the recording proxy), [ADR 0025](0025-proxying-library-agents.md) (proxying library agents)
 
@@ -39,3 +39,18 @@ allowHosts: ["api.staging.internal:8080", "localhost:3000"]
 - **`localhost` in the config means "my machine".** That's what the user means, but it differs from what `localhost` means inside a container. The docs say this in one sentence.
 - Keys for local APIs over plain HTTP: ADR 0027 refuses to send a key over `http://`. A local API without TLS gets the placeholder. That's intended. The fix is a key that isn't needed for local testing, or TLS on the local server. The error says which.
 - VPN behaviour stays engine-dependent. The reachability check makes it visible; it can't fix it.
+
+## As built (step 7.3)
+
+The spike changed one part of the plan: **`NO_PROXY=localhost` stays.** Removing it would only help clients that honour proxy variables, and it would send the sandbox's own loopback traffic (an agent's test server talking to itself) through the proxy. Instead:
+
+- **A forwarder in the sandbox.** For each allowed local port, a small Node script (`/opt/shakedown/local-forward.cjs`, in the sandbox image) listens on `127.0.0.1:<port>` and `[::1]:<port>` and tunnels each connection to the proxy with `CONNECT localhost:<port>`. Any client reaches it, proxy-aware or not: `curl`, Node's `fetch`, a Python script, a database driver. Ports on the host the run doesn't list have nothing listening in the sandbox, so they're refused there, and the proxy refuses them too.
+- **The proxy checks, records, then forwards.** It checks `localhost:<port>` against the allowlist, records the request under the name the agent used, then sends it to `host.docker.internal:<port>` with the agent's `Host` header kept, as a local server expects. Inside a localhost tunnel, `127.0.0.1` and `::1` in the `Host` header count as `localhost`; elsewhere they mean nothing. `host.docker.internal` itself isn't allowed, so there's no second way to the host.
+- **`--add-host host.docker.internal:host-gateway` goes on the proxy container only**, and only when the run allows a local port. A test inspects both containers for it, because Docker Desktop names the host machine itself and wouldn't notice it missing.
+- **Ports 1024 and above only:** the forwarder runs without root. The config schema and the allowlist both refuse `localhost` without a port, or below 1024.
+- **One allowlist for the whole run** (`Allowlist` in `core/src/allowlist.ts`): the model's address, the task's docs, `llms.txt` and OpenAPI URLs, its `hosts`, `allowHosts`, and served pages, each with its port. A model or docs URL on `localhost` is allowed on its own port with no `allowHosts` entry, so an Ollama model just works. A task's `hosts` can't name a port, so `localhost` there is left to `allowHosts`. Everything is checked before Docker starts.
+- **ADR 0070's refusal is gone.** An agent model on this machine runs; `doctor` warns only when its port is below 1024.
+- **Keys over plain HTTP** are withheld as before (ADR 0027), and the recording says so. There's no separate error.
+- **Tested:** a real sandbox reaches a server on the host with `curl` and Node's `fetch` (by `localhost` and `127.0.0.1`), the other port is refused directly and through the proxy, and `host.docker.internal` is refused. A full `runAll` reaches an app on `allowHosts` and a model on its own port. The real OpenCode completes a run against an Ollama-style server on the host. Nine break checks were all caught.
+- **Not yet tested:** a real Linux engine, until CI (Ubuntu) runs these tests on the branch; the flag it needs is checked on every engine. Also untested: Python's `requests` (the sandbox has no Python until Phase 8), and a real Ollama model, which is a manual check.
+
