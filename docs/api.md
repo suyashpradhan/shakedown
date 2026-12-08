@@ -1,9 +1,9 @@
 # Programmatic API
 
-`@shakedownhq/core` runs a check from your own code. It does what `shakedown check <url>` does, and reports progress as typed events. You can stop it with an `AbortSignal`. ([ADR 0063](decisions/0063-programmatic-api.md))
+`@shakedownhq/shakedown` runs a check from your own code. It does what `shakedown check <url>` does, and reports progress as typed events. You can stop it with an `AbortSignal`. ([ADR 0063](decisions/0063-programmatic-api.md))
 
 ```bash
-npm install @shakedownhq/core
+npm install @shakedownhq/shakedown
 ```
 
 It needs what the CLI needs:
@@ -16,7 +16,7 @@ It needs what the CLI needs:
 <!-- api-docs.test.ts type-checks this block against the built package. Keep it the first `ts` block. -->
 
 ```ts
-import { createShakedown, ShakedownError } from "@shakedownhq/core";
+import { createShakedown, ShakedownError } from "@shakedownhq/shakedown";
 
 const shakedown = createShakedown({ configPath: "./shakedown.config.ts" });
 
@@ -140,4 +140,4 @@ Errors are `ShakedownError`s with a stable `code`, a `category` and often a `hin
 
 `createShakedown`, its options, events and report, and `ShakedownError` with its codes, follow semver from v0.1.0.
 
-`@shakedownhq/core` exports much more: the pieces the CLI is built from, and every schema. Those exports may change in any minor version until they're documented here.
+`@shakedownhq/shakedown` exports much more: the pieces the CLI is built from, and every schema. Those exports may change in any minor version until they're documented here.

@@ -30,7 +30,7 @@ body:
     id: version
     attributes:
       label: Shakedown version
-      description: The output of `shakedown --version` (or `npx @shakedownhq/cli --version`).
+      description: The output of `shakedown --version` (or `npx @shakedownhq/shakedown --version`).
       placeholder: 0.1.0
     validations:
       required: true

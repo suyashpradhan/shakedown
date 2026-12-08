@@ -1,6 +1,6 @@
 # 0073. One public package: `@shakedownhq/shakedown`
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-07
 - Builds on: [ADR 0062](0062-npm-scope.md) (the `@shakedownhq` scope), [ADR 0063](0063-programmatic-api.md) (`createShakedown`), [ADR 0064](0064-packaging-and-pack-test.md) (packaging)
 
@@ -43,3 +43,12 @@ Option 3.
 - **Five packages to publish.** The new one needs its own trusted publisher on npm before its first automated release, and its first version is published by hand, like 0.1.0 was.
 - **One package doesn't remove the requirements.** You still need Node 22.18 or later and a container engine. Those are delivery questions ([ADR 0076](0076-delivery-channels.md), [ADR 0072](0072-docker-compatible-engines-only.md)), not packaging ones.
 - The pack test (ADR 0064) installs `@shakedownhq/shakedown` from the packed tarballs and runs it, so the facade can't ship broken.
+
+## As built (step 8.1)
+
+- **`packages/shakedown`** has two files of code: `index.ts` is `export * from "@shakedownhq/core"`, and `bin.ts` imports `@shakedownhq/cli/bin`, which runs the command. The CLI's package now has an `exports` map so that import is allowed. A test checks the export lists of `shakedown` and `core` are identical, and that the command prints the shared version.
+- **The CLI keeps its own `shakedown` command,** so `npx @shakedownhq/cli` still works. npm links one `shakedown` per project; both run the same program at the same version, so it doesn't matter which wins.
+- **The pack test installs only `@shakedownhq/shakedown`.** Its parts come from their tarballs through npm `overrides`, and the test checks the lockfile to prove none came from the registry. Then it runs `--version`, `init`, `doctor`, `view`, a TypeScript config, `createShakedown()` and the library example, all through the new name, plus the old `cli` command.
+- **Docs, examples, `init` and the READMEs use only the new name.** A test fails if a page users copy from names an internal package. The four internal READMEs now start with "Internal part of Shakedown". The API docs' example and the library example are type-checked against the new package's built types.
+- **First publish.** 0.1.1 never reached npm (its release failed: no trusted publishers yet), so npm has the four at 0.1.0 and nothing at 0.1.1. The next version (0.2.0, from Phase 7's changesets) is the first with the new package. Because the five ship together, all five are published by hand at that version with `pnpm release:first`, which now refuses only if this *version* is on npm, and lists which packages are new. Then each of the five gets its trusted publisher ([releasing.md](../releasing.md)).
+- **The examples are pinned to 0.2.0** (`examples/github-actions`, `examples/library`), the first version with the new name.

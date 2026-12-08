@@ -2,7 +2,7 @@
 
 How a change reaches npm. Why it works this way: [ADR 0065](decisions/0065-release-workflow.md). Version numbers and changelogs: [ADR 0009](decisions/0009-versioning-with-changesets.md).
 
-The four published packages (`@shakedownhq/schemas`, `runner`, `core` and `cli`) always share one version.
+The five published packages always share one version. Users install `@shakedownhq/shakedown`; `schemas`, `runner`, `core` and `cli` are its internal parts, on npm because npm needs them to install it ([ADR 0073](decisions/0073-one-public-package.md)).
 
 ## Every release
 
@@ -28,7 +28,7 @@ The four published packages (`@shakedownhq/schemas`, `runner`, `core` and `cli`)
 5. **The publish job then:**
    - checks that the downloaded files are the ones that were tested;
    - publishes them with npm trusted publishing, with provenance and no stored token;
-   - pushes a git tag per package, such as `@shakedownhq/cli@0.2.0`, and makes the GitHub releases.
+   - pushes a git tag per package, such as `@shakedownhq/shakedown@0.2.0`, and makes the GitHub releases.
 
 To see what the version pull request would do, run `pnpm exec changeset status --verbose` locally.
 
@@ -58,11 +58,11 @@ These need the maintainer's own accounts. Nothing in the repo can do them.
 
 - Create the free `@shakedownhq` organization on npmjs.com ([ADR 0062](decisions/0062-npm-scope.md)), and turn on 2FA for your account.
 
-### 3. The first version, by hand
+### 3. A new package's first version, by hand
 
-npm can only trust a workflow for a package that already exists, so the first version is published from your machine.
+npm can only trust a workflow for a package that already exists, so a new package's first version is published from your machine. The packages always ship together, so that version of all of them is published by hand. This happened for 0.1.0, and happens again for the first version with `@shakedownhq/shakedown`.
 
-1. On a branch, add a changeset for the first release and apply it:
+1. Get the packages to the version to publish. For the very first release, on a branch, add a changeset and apply it:
 
    ```bash
    pnpm changeset
@@ -72,26 +72,28 @@ npm can only trust a workflow for a package that already exists, so the first ve
    pnpm version-packages
    ```
 
-2. Run:
+   When a package is added later, merge its "chore: version packages" pull request as usual, but **don't approve** the release run's `npm` environment: reject it, or let it wait.
+
+2. On that commit, run:
 
    ```bash
    pnpm release:first
    ```
 
-   It refuses if the packages are at 0.0.0 or any of them is already on npm. Otherwise it:
+   It refuses if the packages are at 0.0.0, if any of them is already on npm at this version, or if none of them is new to npm (then the workflow can publish). Otherwise it:
    - builds from clean;
    - packs, checks and tests the files exactly as the workflow does;
-   - prints four `npm publish <file> --access public` commands.
+   - prints one `npm publish <file> --access public` command per package, in dependency order.
 
-3. Sign in with `npm login`, and run the four commands in the order printed. npm asks for your 2FA code. This first version has no provenance; every later one does.
+3. Sign in with `npm login`, and run the commands in the order printed. npm asks for your 2FA code. A version published by hand has no provenance; every later one does.
 
-4. Commit the version change and merge it to main through a pull request. The release workflow finds that version on npm and publishes nothing.
+4. If the version change isn't on main yet, merge it through a pull request. The release workflow finds that version on npm and publishes nothing.
 
 ### 4. Trusted publishing
 
 Do this just before merging the next version pull request. A trusted publisher that hasn't published within 2 days of being added expires.
 
-For each of the four packages, on npmjs.com, go to **Settings → Trusted publishing → GitHub Actions** and enter:
+For each package that has none yet (`release:first` lists the new ones), on npmjs.com, go to **Settings → Trusted publishing → GitHub Actions** and enter:
 
 | Field | Value |
 |---|---|
