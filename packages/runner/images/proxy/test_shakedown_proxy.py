@@ -125,6 +125,63 @@ class Allowlist(unittest.TestCase):
         self.assertEqual(records()[-1]["blocked"]["rule"], "non-http")
 
 
+class LocalHost(unittest.TestCase):
+    """localhost in the allowlist is the user's machine, on its listed ports only (ADR 0071)."""
+
+    def local_flow(self, port=8000, host_header=None, path="/health"):
+        req = http.Request.make("GET", f"http://localhost:{port}{path}")
+        # Set after construction: Request.make writes no Host header, a real client does.
+        req.headers["Host"] = host_header or f"localhost:{port}"
+        return tflow.tflow(req=req)
+
+    def test_sends_a_listed_port_to_the_host_machine_and_keeps_the_host_header(self):
+        flow = self.local_flow()
+        proxy.request(flow)
+        self.assertIsNone(flow.response)
+        self.assertEqual(flow.request.host, "host.docker.internal")
+        self.assertEqual(flow.request.port, 8000)
+        self.assertEqual(flow.request.headers["Host"], "localhost:8000")
+
+    def test_records_it_as_localhost(self):
+        record = complete(self.local_flow(path="/recorded"))
+        self.assertEqual(record["request"]["url"], "http://localhost:8000/recorded")
+
+    def test_refuses_any_other_port(self):
+        for port in (80, 443, 8001):
+            with self.subTest(port=port):
+                flow = self.local_flow(port=port)
+                proxy.request(flow)
+                self.assertEqual(flow.response.status_code, 403)
+                self.assertIn(f"port {port} is not allowed for localhost", records()[-1]["blocked"]["reason"])
+                self.assertEqual(flow.request.host, "localhost")
+
+    def test_reads_loopback_addresses_in_the_host_header_as_localhost(self):
+        for name in ("127.0.0.1:8000", "[::1]:8000"):
+            with self.subTest(name=name):
+                flow = self.local_flow(host_header=name)
+                proxy.request(flow)
+                self.assertIsNone(flow.response)
+                self.assertEqual(flow.request.headers["Host"], name)
+
+    def test_still_refuses_a_host_header_naming_another_host(self):
+        flow = self.local_flow(host_header="api.stripe.com")
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
+
+    def test_loopback_names_mean_nothing_outside_a_localhost_tunnel(self):
+        flow = request_flow("api.stripe.com", method="GET")
+        flow.request.headers["Host"] = "127.0.0.1"
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
+
+    def test_the_host_machine_by_name_is_not_in_the_allowlist(self):
+        req = http.Request.make("GET", "http://host.docker.internal:8000/")
+        flow = tflow.tflow(req=req)
+        proxy.request(flow)
+        self.assertEqual(flow.response.status_code, 403)
+        self.assertIn("host.docker.internal is not in the allowlist", records()[-1]["blocked"]["reason"])
+
+
 class Methods(unittest.TestCase):
     """A read-only key's hosts accept only the methods listed (ADR 0069)."""
 

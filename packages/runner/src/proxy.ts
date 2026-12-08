@@ -26,17 +26,24 @@ export const ProxyConfigSchema = z
   .strictObject({
     allow: z
       .array(
-        z.strictObject({
-          host: HostnameSchema,
-          /** Default: 80 and 443. */
-          ports: z.array(PortSchema).min(1).optional(),
-          /**
-           * The only methods this host may receive; anything else is answered
-           * with 403 by the proxy and never sent (ADR 0069). Default: any.
-           */
-          methods: z.array(AllowedMethodSchema).min(1).optional(),
-          category: z.enum(["llm", "target", "other"]),
-        }),
+        z
+          .strictObject({
+            host: HostnameSchema,
+            /** Default: 80 and 443. */
+            ports: z.array(PortSchema).min(1).optional(),
+            /**
+             * The only methods this host may receive; anything else is answered
+             * with 403 by the proxy and never sent (ADR 0069). Default: any.
+             */
+            methods: z.array(AllowedMethodSchema).min(1).optional(),
+            category: z.enum(["llm", "target", "other"]),
+          })
+          // localhost is the user's machine (ADR 0071): only the ports named, and
+          // none below 1024, which the sandbox's unprivileged tunnel can't listen on.
+          .refine(
+            (entry) => entry.host !== "localhost" || entry.ports?.every((port) => port >= 1024),
+            { message: "localhost needs its ports listed, each 1024 or above", path: ["ports"] },
+          ),
       )
       .min(1),
     secrets: z.array(

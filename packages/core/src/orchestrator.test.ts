@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DOCKER_LABEL_PREFIX, type OpenCodeModel } from "@shakedownhq/runner";
@@ -681,13 +683,90 @@ describe("runAll", () => {
     expect(leftovers()).toBe("");
   }, 300_000);
 
-  it("refuses an agent model on this machine before touching Docker: the sandbox can't reach it", async () => {
-    const { loaded, tasks } = project(["greet"], {
-      models: [{ provider: "ollama", id: "qwen3-coder", price: "free" }],
-    });
-    await expect(runAll({ loaded, tasks, secrets: [] })).rejects.toThrow(
-      /on this machine: agents run in a sandbox, which can't reach it yet/,
+  it("reaches servers on this machine on the ports named, and no other (ADR 0071)", async () => {
+    // Two servers on this machine: an app the task calls and a model. On Linux
+    // the host machine is the bridge's gateway, so they listen on all addresses.
+    const listenOn = process.platform === "linux" ? "0.0.0.0" : "127.0.0.1";
+    const seen: string[] = [];
+    const servers = [0, 1].map(() =>
+      createServer((req, res) => {
+        seen.push(`${req.headers.host} ${req.method} ${req.url}`);
+        res.end("from the host\n");
+      }),
     );
+    const ports = await Promise.all(
+      servers.map(
+        (server) =>
+          new Promise<number>((resolve) =>
+            server.listen(0, listenOn, () => resolve((server.address() as AddressInfo).port)),
+          ),
+      ),
+    );
+    const [appPort, modelPort] = ports as [number, number];
+    try {
+      const local = {
+        provider: "custom",
+        protocol: "openai",
+        baseURL: `http://localhost:${modelPort}/v1`,
+        id: "local-model",
+        price: "free",
+      } as const;
+      const { loaded, tasks } = project(["greet"], {
+        models: [local],
+        allowHosts: [`localhost:${appPort}`],
+      });
+      let model: OpenCodeModel | undefined;
+      let answers = "";
+      const caller: AgentRunner = async (sandbox, agentSpec) => {
+        model = agentSpec.model;
+        const result = await sandbox.exec(
+          [
+            "sh",
+            "-c",
+            `curl -s http://localhost:${appPort}/app; ` +
+              `curl -s -X POST http://127.0.0.1:${modelPort}/v1/chat/completions; ` +
+              `curl -s -o /dev/null -w '%{http_code}\\n' --max-time 5 http://localhost:${Math.max(appPort, modelPort) + 1}/other`,
+          ],
+          { timeoutMs: 30_000 },
+        );
+        answers = result.stdout;
+        return goodAgent(sandbox, agentSpec);
+      };
+      const outcome = await runAll({ loaded, tasks, secrets: [], labels, agent: caller });
+
+      expect(model?.providerConfig?.options).toMatchObject({
+        baseURL: `http://localhost:${modelPort}/v1`,
+      });
+      expect(answers).toBe("from the host\nfrom the host\n000\n");
+      expect(seen).toEqual([
+        `localhost:${appPort} GET /app`,
+        `127.0.0.1:${modelPort} POST /v1/chat/completions`,
+      ]);
+      const http = new RunStore(loaded.paths.outDir).readHttp(outcome.runs[0]?.runId ?? "");
+      const urls = http.filter((r) => r.blocked === undefined).map((r) => r.request.url);
+      expect(urls).toContain(`http://localhost:${appPort}/app`);
+      expect(urls).toContain(`http://127.0.0.1:${modelPort}/v1/chat/completions`);
+      expect(leftovers()).toBe("");
+    } finally {
+      for (const server of servers) server.close();
+    }
+  }, 300_000);
+
+  it("refuses an agent model on this machine below port 1024 before touching Docker", async () => {
+    const { loaded, tasks } = project(["greet"], {
+      models: [
+        {
+          provider: "custom",
+          protocol: "openai",
+          baseURL: "http://localhost/v1",
+          id: "local-x",
+          price: "free",
+        },
+      ],
+    });
+    await expect(
+      runAll({ loaded, tasks, secrets: [], docker: { binary: "/nonexistent/docker" } }),
+    ).rejects.toThrow(/on this machine at port 80: the sandbox reaches it only on a port of 1024/);
   });
 
   it("keeps a run's verdict when its cleanup fails, and warns instead of stopping", async () => {

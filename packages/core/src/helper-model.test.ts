@@ -102,18 +102,36 @@ describe("doctor's model checks", () => {
     ).toEqual([]);
   });
 
-  it("warn that a free model has no spend limit, and that the sandbox can't reach this machine", () => {
+  it("warn that a free model has no spend limit, and nothing more for a local model on its own port", () => {
     const checks = checkModels(
       loaded({ models: [{ provider: "ollama", id: "qwen3-coder", price: "free" }] }),
     );
     expect(checks.map((c) => [c.status, c.summary])).toEqual([
       [
         "warn",
-        "Model qwen3-coder is at http://localhost:11434/v1, on this machine: agents run in a sandbox, which can't reach it yet",
+        "Model qwen3-coder is free, so no spend limit applies to it: only each task's maxSteps bounds a run",
       ],
+    ]);
+  });
+
+  it("warn about an agent model on this machine below port 1024: the sandbox can't tunnel to it", () => {
+    const checks = checkModels(
+      loaded({
+        models: [
+          {
+            provider: "custom",
+            protocol: "openai",
+            baseURL: "http://localhost/v1",
+            id: "local-x",
+            price,
+          },
+        ],
+      }),
+    );
+    expect(checks.map((c) => [c.status, c.summary])).toEqual([
       [
         "warn",
-        "Model qwen3-coder is free, so no spend limit applies to it: only each task's maxSteps bounds a run",
+        "Model local-x is at http://localhost/v1, on this machine at port 80: the sandbox reaches this machine only on a port of 1024 or above",
       ],
     ]);
   });

@@ -151,8 +151,8 @@ async function checkImage(
 
 /**
  * Warnings about the models, none when all is well (ADR 0070): a free model
- * has no spend limit, and an agent model on this machine is out of the
- * sandbox's reach.
+ * has no spend limit, and an agent model on this machine needs a port the
+ * sandbox can tunnel (ADR 0071).
  */
 export function checkModels(loaded: LoadedConfig): DoctorCheck[] {
   const checks: DoctorCheck[] = [];
@@ -164,11 +164,11 @@ export function checkModels(loaded: LoadedConfig): DoctorCheck[] {
   const seen = new Set<string>();
   for (const { m, agent } of all) {
     const resolved = resolveModel(m);
-    if (agent && isLoopback(resolved.host)) {
+    if (agent && isLoopback(resolved.host) && resolved.port < 1024) {
       checks.push({
         status: "warn",
-        summary: `Model ${m.id} is at ${resolved.baseURL}, on this machine: agents run in a sandbox, which can't reach it yet`,
-        hint: "Use it as helperModel for Shakedown's own calls, and a hosted model for the agents.",
+        summary: `Model ${m.id} is at ${resolved.baseURL}, on this machine at port ${resolved.port}: the sandbox reaches this machine only on a port of 1024 or above`,
+        hint: "Point baseURL at the server's own port, e.g. http://localhost:11434/v1 for Ollama.",
       });
     }
     if (resolved.price === "free" && !seen.has(m.id)) {

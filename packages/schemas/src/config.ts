@@ -6,6 +6,34 @@ export const EnvVarNameSchema = z
   .string()
   .regex(/^[A-Z_][A-Z0-9_]*$/, "use an UPPER_SNAKE_CASE environment variable name");
 
+/** Names that mean this machine: inside the sandbox they're the user's machine, for listed ports (ADR 0071). */
+export function isLoopbackName(host: string): boolean {
+  return host === "localhost" || host.endsWith(".localhost") || /^127(?:\.\d{1,3}){3}$/.test(host);
+}
+
+/**
+ * An `allowHosts` entry: a hostname, for ports 80 and 443, or `host:port`.
+ * This machine needs its port, 1024 or above: the sandbox listens there for it.
+ */
+export const AllowHostSchema = z
+  .string()
+  .regex(
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::\d{1,5})?$/,
+    "expected a lowercase hostname, optionally with :port, e.g. api.example.com or localhost:3000",
+  )
+  .superRefine((value, ctx) => {
+    const [host = "", port] = value.split(":");
+    const number = port === undefined ? undefined : Number(port);
+    if (number !== undefined && (number < 1 || number > 65535)) {
+      ctx.addIssue({ code: "custom", message: `${value}: a port is 1 to 65535` });
+    } else if (isLoopbackName(host) && (number === undefined || number < 1024)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${value}: this machine needs its port, 1024 or above, e.g. localhost:3000`,
+      });
+    }
+  });
+
 /**
  * Where a model is called (ADR 0070). `openai`, `anthropic`, `ollama` and
  * `openrouter` are presets that fill in the address and key name; `custom`
@@ -201,8 +229,12 @@ export const ShakedownConfigSchema = z.strictObject({
   /** How many times each task × agent × model runs. Agents are nondeterministic. */
   repeats: z.int().min(1).max(20).default(1),
   budget: BudgetSchema.prefault({}),
-  /** Extra hosts the sandbox may reach, beyond the model provider and the task targets. */
-  allowHosts: z.array(HostnameSchema).default([]),
+  /**
+   * Extra hosts the sandbox may reach, beyond the model and the task targets:
+   * `api.example.com` (ports 80 and 443) or `host:port`. `localhost:<port>`
+   * is the user's machine, that port only (ADR 0071).
+   */
+  allowHosts: z.array(AllowHostSchema).default([]),
   judge: JudgeConfigSchema.optional(),
   secrets: z
     .array(SecretSpecSchema)

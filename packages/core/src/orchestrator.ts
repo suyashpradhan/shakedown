@@ -27,15 +27,17 @@ import {
   type Model,
   type RunMeta,
   SCHEMA_VERSION,
+  type ShakedownConfig,
   ShakedownError,
   type Verdict,
 } from "@shakedownhq/schemas";
 import { throwIfAborted } from "./abort.js";
+import { Allowlist, canonicalHost, parseAllowHost } from "./allowlist.js";
 import { decideVerdict, parseHttpRecords, runChecks } from "./checks.js";
 import type { LoadedConfig } from "./config.js";
 import { aboutDuration, HostPauseWatch } from "./host-pause.js";
 import { applyJudge, type JudgeInput, type RunJudge } from "./judge/judge.js";
-import { isLoopback, openCodeModel, resolveModel } from "./model-providers.js";
+import { openCodeModel, resolveModel } from "./model-providers.js";
 import { newRunId, RunStore } from "./run-store.js";
 import type { ResolvedSecret } from "./secrets.js";
 import type { Task } from "./tasks.js";
@@ -211,17 +213,9 @@ export async function runAll(options: RunAllOptions): Promise<RunAllResult> {
     throw new ShakedownError("INVALID_ARGUMENT", `concurrency must be 1 to ${MAX_CONCURRENCY}`);
   }
 
-  for (const model of options.loaded.config.models) {
-    const { host, baseURL } = resolveModel(model);
-    if (isLoopback(host)) {
-      throw new ShakedownError(
-        "INVALID_CONFIG",
-        `model ${model.id} is at ${baseURL}, on this machine: agents run in a sandbox, which can't reach it yet`,
-        {
-          hint: "Use a model server the sandbox can reach. A local model can still do Shakedown's own work: set it as helperModel.",
-        },
-      );
-    }
+  // Before Docker: a target on this machine without a usable port fails here, not in every run.
+  for (const task of options.tasks) {
+    for (const model of options.loaded.config.models) allowFor(task, model, options.loaded.config);
   }
 
   throwIfAborted(options.signal);
@@ -504,30 +498,17 @@ async function closeEnvironment(
 
 /**
  * What the run may reach, and with which keys:
- * - the model's host (`llm`), with its key, and its port if it isn't 80 or 443;
+ * - the model's host and port (`llm`), with its key;
  * - the task's docs site and API hosts (`target`);
  * - the config's `allowHosts` (`other`).
  * Each key's real value is sent only to its own hosts. The sandbox gets placeholders.
  * An experiment's served pages are answered by the proxy, labelled with the arm.
+ * `localhost` is the user's machine, for the ports named (ADR 0071).
  */
 function networkPolicy(task: Task, model: Model, ctx: RunOneContext, arm?: RunArm) {
-  const allow = new Map<string, "llm" | "target" | "other">();
-  const add = (host: string, category: "llm" | "target" | "other") => {
-    if (!allow.has(host)) allow.set(host, category);
-  };
-  const llm = resolveModel(model);
-  add(llm.host, "llm");
-  // A gateway on its own port, e.g. https://llm.internal.example.com:8443.
-  const llmPorts = llm.port === 80 || llm.port === 443 ? undefined : [80, 443, llm.port];
-  const { target } = task.manifest;
-  for (const url of [target.docsUrl, target.llmsTxtUrl, target.openApiUrl]) {
-    if (url !== undefined) add(new URL(url).hostname, "target");
-  }
-  for (const host of task.manifest.hosts) add(host, "target");
-  for (const host of ctx.loaded.config.allowHosts) add(host, "other");
+  const allow = allowFor(task, model, ctx.loaded.config, arm);
   const serve = (arm?.serve ?? []).map((page) => {
     const { host, path } = servedRoute(page.url);
-    add(host, "target");
     return {
       host,
       path,
@@ -545,19 +526,45 @@ function networkPolicy(task: Task, model: Model, ctx: RunOneContext, arm?: RunAr
   });
   const methods = hostMethods(ctx.secrets);
   const proxy: ProxyConfigInput = {
-    allow: [...allow].map(([host, category]) => {
-      const allowed = methods.get(host);
-      return {
-        host,
-        category,
-        ...(allowed === undefined ? {} : { methods: allowed }),
-        ...(host === llm.host && llmPorts !== undefined ? { ports: llmPorts } : {}),
-      };
+    allow: allow.entries().map((entry) => {
+      const allowed = methods.get(entry.host);
+      return allowed === undefined ? entry : { ...entry, methods: allowed };
     }),
     secrets,
     serve,
   };
   return { proxy, sandboxEnv };
+}
+
+/**
+ * The hosts and ports one run may reach (see `networkPolicy`).
+ *
+ * @throws ShakedownError `INVALID_CONFIG` for a target on this machine without a port of 1024 or above
+ */
+export function allowFor(
+  task: Task,
+  model: Model,
+  config: Pick<ShakedownConfig, "allowHosts">,
+  arm?: RunArm,
+): Allowlist {
+  const allow = new Allowlist();
+  const llm = resolveModel(model);
+  allow.addUrl(llm.baseURL, "llm", `model ${model.id} (${llm.baseURL})`);
+  const { target } = task.manifest;
+  for (const url of [target.docsUrl, target.llmsTxtUrl, target.openApiUrl]) {
+    if (url !== undefined) allow.addUrl(url, "target", `task ${task.manifest.id}'s ${url}`);
+  }
+  for (const host of task.manifest.hosts) {
+    // A task's hosts carry no port; for this machine, allowHosts names them.
+    if (canonicalHost(host) === "localhost") continue;
+    allow.add(host, "target", undefined, `task ${task.manifest.id}'s host ${host}`);
+  }
+  for (const entry of config.allowHosts) {
+    const { host, port } = parseAllowHost(entry);
+    allow.add(host, "other", port, `allowHosts entry ${entry}`);
+  }
+  for (const page of arm?.serve ?? []) allow.addUrl(page.url, "target", `served page ${page.url}`);
+  return allow;
 }
 
 /**

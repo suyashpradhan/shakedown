@@ -223,6 +223,9 @@ export class RunEnvironment {
       }).flatMap(([key, value]) => ["--label", `${key}=${value}`]);
     const hardened = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges"];
 
+    // Ports on the user's machine the sandbox reaches as localhost (ADR 0071).
+    const hostPorts = localPorts(proxyConfig);
+
     await this.#must(["network", "create", "--internal", ...labels("network"), internal]);
     await this.#must(["network", "create", ...labels("network"), egress]);
 
@@ -237,6 +240,10 @@ export class RunEnvironment {
       internal,
       "--network-alias",
       PROXY_HOSTNAME,
+      // Names the user's machine on any engine; Docker Desktop and OrbStack
+      // name it already. The proxy only, never the sandbox, and only when the
+      // run allows a port there.
+      ...(hostPorts.length > 0 ? ["--add-host", `${HOST_MACHINE}:host-gateway`] : []),
       "--memory",
       "1g",
       "--pids-limit",
@@ -299,6 +306,33 @@ export class RunEnvironment {
       });
     }
     await this.#must(["start", sandbox]);
+    if (hostPorts.length > 0) await this.#startLocalForward(hostPorts);
+  }
+
+  /** The sandbox's tunnels for localhost:<port>, as the agent's user, ready before the agent starts. */
+  async #startLocalForward(ports: readonly number[]): Promise<void> {
+    const { sandbox } = this.names;
+    await this.#must([
+      "exec",
+      "--detach",
+      sandbox,
+      "sh",
+      "-c",
+      `NODE_OPTIONS= exec node ${LOCAL_FORWARD_SCRIPT} ${ports.join(" ")} >${LOCAL_FORWARD_LOG} 2>&1`,
+    ]);
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      const log = await this.#run(["exec", sandbox, "cat", LOCAL_FORWARD_LOG]);
+      if (log.stdout.includes("ready")) return;
+      if (log.stdout.includes("local-forward:") || Date.now() > deadline) {
+        throw new ShakedownError(
+          "SANDBOX_FAILED",
+          `the sandbox couldn't listen on localhost for ${ports.join(", ")}: ${log.stdout.trim() || "no answer"}`,
+          { hint: "Ports below 1024 can't be used; pick the local server's own port." },
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
   }
 
   async #waitForProxy(config: ProxyConfig, timeoutMs: number): Promise<void> {
@@ -527,4 +561,15 @@ function unremoved(result: DockerResult, names: readonly string[], gone: RegExp)
 function firstLine(text: string): string | undefined {
   const line = text.trim().split("\n")[0]?.trim();
   return line === "" ? undefined : line;
+}
+
+/** What `localhost` in a run's allowlist reaches: the user's machine (ADR 0071). */
+export const HOST_MACHINE = "host.docker.internal";
+const LOCAL_FORWARD_SCRIPT = "/opt/shakedown/local-forward.cjs";
+const LOCAL_FORWARD_LOG = "/tmp/shakedown-local-forward.log";
+
+/** The ports a proxy config allows on `localhost`, which the sandbox tunnels to the proxy. */
+export function localPorts(config: Pick<ProxyConfig, "allow">): number[] {
+  const entry = config.allow.find((a) => a.host === "localhost");
+  return entry === undefined ? [] : [...(entry.ports ?? [])];
 }

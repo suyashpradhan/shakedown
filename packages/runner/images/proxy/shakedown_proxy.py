@@ -37,6 +37,12 @@ CONFIG_PATH = os.environ.get("SHAKEDOWN_PROXY_CONFIG", "/config/proxy.json")
 READY_LINE = "shakedown-proxy: ready"
 DEFAULT_PORTS = (80, 443)
 
+# What `localhost` in the config means: the user's machine (ADR 0071). Docker
+# Desktop and OrbStack name it; elsewhere the runner maps it on this container
+# only (--add-host host.docker.internal:host-gateway), never on the sandbox.
+LOCAL_HOST = "localhost"
+HOST_MACHINE = "host.docker.internal"
+
 
 def _complete_pem(path: str) -> bool:
     """True once the certificate file exists and has been written in full."""
@@ -119,24 +125,32 @@ class ShakedownProxy:
         if flow.response is not None:
             return
         req = flow.request
+        named = _local_alias(req.host, req.pretty_host)
         # Check the connection target and the Host header: a request inside an
         # allowed tunnel must not reach a different virtual host.
-        reason = self._refusal(req.host, req.port) or self._refusal(req.pretty_host, req.port)
+        reason = self._refusal(req.host, req.port) or self._refusal(named, req.port)
         if reason is not None:
             self._block(flow, reason)
             return
         reason = self._method_refusal(req.host, req.method) or self._method_refusal(
-            req.pretty_host, req.method
+            named, req.method
         )
         if reason is not None:
             self._block(flow, reason, rule="method")
             return
-        page = self.serve.get((req.pretty_host.lower(), _route(req.path)))
+        page = self.serve.get((named.lower(), _route(req.path)))
         if page is not None and req.method == "GET":
             self._serve(flow, page)
             return
         flow.metadata["shakedown.request"] = self._snapshot(req)
         flow.metadata["shakedown.secrets"] = self._swap_in(req)
+        if req.host.lower() == LOCAL_HOST:
+            # Checked and recorded as localhost:<port>; sent to the host machine,
+            # with the Host header the agent wrote, as a local server expects.
+            host_header = req.headers.get("host")
+            req.host = HOST_MACHINE
+            if host_header is not None:
+                req.headers["host"] = host_header
 
     def response(self, flow: http.HTTPFlow) -> None:
         if flow.metadata.get("shakedown.recorded") or flow.response is None:
@@ -355,6 +369,13 @@ def _is_text(content: bytes) -> bool:
 
 def _headers(headers: http.Headers) -> dict[str, str]:
     return {name: ", ".join(headers.get_all(name)) for name in headers.keys()}
+
+
+def _local_alias(host: str, named: str) -> str:
+    """The Host header's name, with 127.0.0.1 and ::1 read as localhost inside a localhost tunnel."""
+    if host.lower() == LOCAL_HOST and named.strip("[]") in ("127.0.0.1", "::1"):
+        return LOCAL_HOST
+    return named
 
 
 def _iso(timestamp: float) -> str:
