@@ -2,12 +2,14 @@ import {
   type CheckSpecInput,
   CheckSpecSchema,
   type PageMap,
+  type SandboxProfile,
   SlugSchema,
   type TaskManifest,
   TaskManifestSchema,
   WorkspacePathSchema,
 } from "@shakedownhq/schemas";
 import { z } from "zod";
+import { PROFILE_REGISTRIES } from "../sandbox-profiles.js";
 import { type KeyInfo, pageNumber } from "./prompts.js";
 import type { WireCheck, WireTask } from "./wire.js";
 
@@ -49,7 +51,14 @@ export interface ValidTask {
 export type Validated = { ok: true; task: ValidTask } | { ok: false; problems: string[] };
 
 /** Ids are made unique across a batch afterwards, by `uniqueIds`. */
-export function validateTask(wire: WireTask, map: PageMap, keys: readonly KeyInfo[]): Validated {
+export function validateTask(
+  wire: WireTask,
+  map: PageMap,
+  keys: readonly KeyInfo[],
+  profile: SandboxProfile = "node",
+): Validated {
+  // The profile's registries are always reachable, read-only (ADR 0075).
+  const registries = new Set(PROFILE_REGISTRIES[profile]);
   const problems: string[] = [];
   const docsHost = new URL(map.startUrl).hostname;
 
@@ -80,7 +89,12 @@ export function validateTask(wire: WireTask, map: PageMap, keys: readonly KeyInf
   const usesNpm = wire.solution.commands.some((cmd) => /\bnpm\b/.test(cmd));
   if (usesNpm && !hosts.includes(NPM_REGISTRY)) hosts.push(NPM_REGISTRY);
   for (const host of hosts) {
-    if (host !== NPM_REGISTRY && host !== docsHost && !citedText.includes(host)) {
+    if (
+      host !== NPM_REGISTRY &&
+      !registries.has(host) &&
+      host !== docsHost &&
+      !citedText.includes(host)
+    ) {
       problems.push(`hosts: ${host} isn't mentioned in the pages the task cites`);
     }
   }
@@ -121,7 +135,9 @@ export function validateTask(wire: WireTask, map: PageMap, keys: readonly KeyInf
   if (!wire.checks.some((c) => c.type === "commandSucceeds" || c.type === "commandOutputMatches")) {
     problems.push("checks: add a command check that runs the agent's program");
   }
-  if (!wire.checks.some((c) => c.type === "httpRequestMade")) {
+  // A task that calls an API must prove it did; a local library has no API host.
+  const apiHosts = hosts.filter((host) => host !== NPM_REGISTRY && !registries.has(host));
+  if (apiHosts.length > 0 && !checks.some((c) => c.type === "httpRequestMade")) {
     problems.push("checks: add an httpRequestMade check on the API host");
   }
 
@@ -159,6 +175,8 @@ export function validateTask(wire: WireTask, map: PageMap, keys: readonly KeyInf
     hosts,
     docsPages: pageUrls,
     checks,
+    // Recorded, so the task runs in the same image whatever the config says later.
+    ...(profile === "node" ? {} : { toolchain: profile }),
   });
   if (!manifest.success) {
     for (const issue of manifest.error.issues) {

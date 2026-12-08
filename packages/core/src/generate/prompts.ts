@@ -1,4 +1,4 @@
-import type { DocsPage, PageMap, SecretMethods } from "@shakedownhq/schemas";
+import type { DocsPage, PageMap, SandboxProfile, SecretMethods } from "@shakedownhq/schemas";
 
 // What the generator tells the model. The rules here are the same ones
 // docs/tasks.md gives human task authors, plus what the sandbox can do.
@@ -22,7 +22,17 @@ export function keyLine(key: KeyInfo): string {
   return `${line}. These hosts accept only ${key.methods.join(", ")}: anything else is refused before it reaches the API, so a task using this key must only read, never create, change or delete`;
 }
 
-export function systemPrompt(keys: readonly KeyInfo[]): string {
+/** What each toolchain profile's sandbox holds, for the task writer (ADR 0075). */
+export const SANDBOX_DESCRIPTIONS: Readonly<Record<SandboxProfile, string>> = {
+  node: "Linux with Node.js 22, npm, curl and git. No Python or Go. The npm registry is reachable, read-only, so `npm install` works.",
+  python:
+    "Linux with Python 3.11 (`python3`), pip and uv, plus Node.js 22, curl and git. No Go. PyPI is reachable, read-only, so `pip install <package>` works (it installs for the user).",
+  go: "Linux with Go 1.27, plus Node.js 22, curl and git. No Python. Modules download through proxy.golang.org, read-only, so `go mod init` then `go get` or `go mod tidy` work.",
+  custom:
+    "A custom image the project built on Shakedown's: Linux with Node.js 22, curl and git, plus the tools the project added. Use only tools the docs say the project needs.",
+};
+
+export function systemPrompt(keys: readonly KeyInfo[], profile: SandboxProfile = "node"): string {
   const keyLines =
     keys.length === 0
       ? "No API keys are available. Choose only tasks that work without signing in or a key."
@@ -40,9 +50,10 @@ What makes a good task:
 - The prompt reads like a developer's message. It names the file to write and the exact output format, so checks can match it. It does not name endpoints or parameters unless a developer would already know them: finding them in the docs is what is being tested.
 
 The sandbox the agent works in:
-- Linux with Node.js 22, npm, curl and git. No Python. The working folder starts empty.
-- Network access only to the docs site and the task's hosts. Everything else is blocked.
-- Prefer Node's built-in fetch. Use an npm package only when the docs present an official SDK as the way to do the task; then add registry.npmjs.org to hosts and tell the agent to install what it needs with npm.
+- ${SANDBOX_DESCRIPTIONS[profile]} The working folder starts empty.
+- Network access only to the docs site, the package registry, and the task's hosts. Everything else is blocked.
+- Write the solution in the language the docs are for, with the tools above. For HTTP, prefer the language's standard library. Use a package when the docs present an SDK or library as the way to do the task; the solution's commands install it.
+- Frontend code (React and the like) runs headless: there is no browser. Check it by building or type-checking it, or by rendering it in a test (jsdom).
 ${keyLines}
 
 Checks (all are data; they run after the agent stops):
@@ -54,7 +65,8 @@ Checks (all are data; they run after the agent stops):
 Leave fields a check type doesn't use as null.
 
 Rules for checks:
-- Every task has at least one command check that runs the agent's program, and at least one httpRequestMade check on the API host. Output alone can be hard-coded; a recorded request can't.
+- Every task has at least one command check that runs the agent's program or its tests.
+- A task that calls an API also has at least one httpRequestMade check on the API host: output alone can be hard-coded; a recorded request can't. A library that runs locally (a UI component, a parser) has no API host; its command checks must exercise the real code, e.g. build it and run a test that renders or calls it.
 - Check the outcome, not the method: don't require a particular library or code style.
 - Agents explore. A wrong guess on the way, such as a 404 while looking for the right URL, is not a failure: check the finished work and the requests that produced it, never that no request failed.
 - Live APIs return changing values. Match the shape or a plausible range, not an exact number, unless the value is fixed.
