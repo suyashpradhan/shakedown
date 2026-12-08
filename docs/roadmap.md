@@ -6,10 +6,10 @@ Phases 0–6 are built and released as 0.1.x ([architecture](architecture.md) ha
 
 **Goal:** a team can check the docs of its own API (one that needs a key, has no sandbox, runs on a private network or the user's machine) with any model it's allowed to use, without Docker Desktop, and without risking its data.
 
-**Why:** the first users with their own APIs will hit these walls before anything else. Two real examples:
+**Why:** the first users with their own APIs will hit these walls before anything else. Two common shapes:
 
-- **AiPrise** has a separate sandbox (`api-sandbox.aiprise.com`, its own keys, no billing). It works today once the key is scoped to the sandbox host.
-- **Zluri** has only production (`api-ext.zluri.com`), with `DELETE` on users and workflows. Today nothing stops an agent from writing to a real tenant.
+- **An API with a separate sandbox** (its own host, its own keys, no billing). It works today once the key is scoped to the sandbox host.
+- **An API that only exists in production,** with `DELETE` on real records. Today nothing stops an agent from writing to a real account.
 
 ### Steps
 
@@ -20,7 +20,7 @@ Phases 0–6 are built and released as 0.1.x ([architecture](architecture.md) ha
 | 7.3 ✓ | **Local and private hosts.** Spike first: what relies on `NO_PROXY=localhost` in the sandbox, and whether `curl`, Node `fetch` and Python `requests` reach the host through the proxy. Then `host:port` in `allowHosts`, and `localhost:<port>` forwarded to the host machine. | [0071](decisions/0071-local-and-private-hosts.md) | A task against a server on the host passes, on Docker Desktop and on a Linux engine. Any other port on the host is refused. A check runs with a local Ollama model. |
 | 7.4 ✓ | **Reachability in `doctor`.** One request per API host from a proxy container, with "reachable", "DNS failed" or "connection refused" and a hint each. | [0071](decisions/0071-local-and-private-hosts.md) | Each outcome has a test, and a wrong VPN hostname gets a hint that points at the VPN. |
 | 7.5 ✓ | **Other container engines.** Run `doctor` and one real check on Podman (macOS and Linux). Fix or document the differences. `doctor` names the engine. | [0072](decisions/0072-docker-compatible-engines-only.md) | Getting started lists the tested engines, and says why there's no Docker-free mode. |
-| 7.6 | **Walkthrough with real in-house docs.** An AiPrise sandbox key with writes allowed, and a Zluri-style production API kept read-only, both run by the user. Docs: "Checking your own API" in getting started. | — | Both checks finish, the read-only one refuses every write, and the guide matches what the user saw. |
+| 7.6 ✓ | **Walkthrough with an in-house API.** An example API of our own (`examples/in-house-api`), served on this machine with its own docs and key, checked with writes allowed and read-only. The user runs the paid checks. Docs: "Checking your own API" in getting started. | [0071](decisions/0071-local-and-private-hosts.md) | Both configs proven by reference solutions in a real sandbox (free, in the suite). The user's `check` and read-only `run` finish, the read-only one refuses every write, and the guide matches what the user saw. |
 
 **Order:** 7.1 first, because it makes production-only APIs safe to try at all. 7.2 before 7.3, so a hosted model works first. 7.3 then adds local models, because a local model server is itself a local host.
 

@@ -1,6 +1,6 @@
 # 0071. Reaching APIs on the user's machine and private networks
 
-- Status: accepted (built in steps 7.3 and 7.4)
+- Status: accepted (built in steps 7.3 and 7.4, completed in 7.6)
 - Date: 2026-12-07
 - Builds on: [ADR 0018](0018-recording-proxy.md) (the recording proxy), [ADR 0025](0025-proxying-library-agents.md) (proxying library agents)
 
@@ -63,4 +63,14 @@ The spike changed one part of the plan: **`NO_PROXY=localhost` stays.** Removing
 - **Skipped** until Docker is reachable and the proxy image is built: `doctor` never builds an image. If the probe itself can't run, that's one warning.
 - **Hints:** a name that doesn't resolve points at the spelling and the VPN, and at Docker's `dns` setting on a Linux engine. A refused port on this machine names the Linux `0.0.0.0` rule.
 - **Tested** against the real engine, offline: a server on this machine (reachable), a closed port (refused), a name under `.invalid` (dns-failed) and an RFC 5737 documentation address (no answer). Eight break checks were all caught.
+
+## As built (step 7.6)
+
+Building an in-house API example (`examples/in-house-api`: a server on this machine with its own docs and key) showed that 7.3 made a local server reachable but not usable with a key. Three fixes:
+
+- **Keys reach a local server over plain `http`.** The proxy swapped a real key in only over HTTPS, so it never crosses the internet unencrypted. A local server is almost always `http://localhost:…`, so the agent only ever sent the placeholder and got `401`. Inside a localhost tunnel the request goes from the proxy's container to the user's machine and no further, so the proxy now treats it like HTTPS for swapping. Only the tunnel decides "this machine": a plain-`http` request to another host whose Host header says `localhost` is still refused, and its key withheld.
+- **Tasks may point at docs on this machine.** The task schema used Zod's `httpUrl()`, which requires a public-looking hostname, so `docsUrl: http://localhost:4010/docs` was rejected, though the docs reader and `check`'s start URL already accepted it. Tasks now use the shared `HttpUrlSchema` (http or https, any host).
+- **`doctor` doesn't try a localhost key on port 443.** Keys' hosts were probed on 443; for `localhost` that's a false "nothing listens" warning. As for tasks' hosts, this machine's ports come from `allowHosts`.
+
+Proven without a model: both example configs run their tasks' reference solutions through the real orchestrator and sandbox, in the default suite (on Docker Desktop and on Podman). With writes allowed both pass and the server receives the real key; read-only, the write task fails and the server never receives the `POST`.
 

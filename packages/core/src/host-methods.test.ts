@@ -12,11 +12,11 @@ describe("hostMethods (ADR 0069)", () => {
   it("limits each read-only key's hosts, and leaves hosts no key names alone", () => {
     const methods = hostMethods([
       key("OPENROUTER_API_KEY", ["openrouter.ai"], "any"),
-      key("ZLURI_API_KEY", ["api-ext.zluri.com"], ["GET", "HEAD"]),
+      key("PROD_API_KEY", ["api.example.com"], ["GET", "HEAD"]),
     ]);
-    expect(methods.get("api-ext.zluri.com")).toEqual(["GET", "HEAD"]);
+    expect(methods.get("api.example.com")).toEqual(["GET", "HEAD"]);
     expect(methods.has("openrouter.ai")).toBe(false);
-    expect(methods.has("docs.zluri.com")).toBe(false);
+    expect(methods.has("docs.example.com")).toBe(false);
   });
 
   it("gives a host two keys name what either allows", () => {

@@ -49,10 +49,10 @@ describe("prompts", () => {
 
   it("says when a key's hosts only accept reads, so tasks don't try to write", () => {
     const readOnly = systemPrompt([
-      { env: "ZLURI_API_KEY", hosts: ["api-ext.zluri.com"], methods: ["GET", "HEAD", "OPTIONS"] },
+      { env: "PROD_API_KEY", hosts: ["api.example.com"], methods: ["GET", "HEAD", "OPTIONS"] },
     ]);
     expect(readOnly).toContain(
-      "- ZLURI_API_KEY, valid for api-ext.zluri.com. These hosts accept only GET, HEAD, OPTIONS",
+      "- PROD_API_KEY, valid for api.example.com. These hosts accept only GET, HEAD, OPTIONS",
     );
     expect(readOnly).toContain("never create, change or delete");
     const open = systemPrompt([

@@ -156,8 +156,8 @@ Agents under test make real API calls, so a key's hosts accept only reads unless
 
 ```ts
 secrets: [
-  { env: "ZLURI_API_KEY", hosts: ["api-ext.zluri.com"] },                    // GET, HEAD, OPTIONS only
-  { env: "AIPRISE_SANDBOX_KEY", hosts: ["api-sandbox.aiprise.com"], methods: "any" }, // a sandbox: writes are fine
+  { env: "PROD_API_KEY", hosts: ["api.example.com"] },                              // GET, HEAD, OPTIONS only
+  { env: "SANDBOX_API_KEY", hosts: ["api.sandbox.example.com"], methods: "any" }, // a sandbox: writes are fine
   { env: "ENTUR_KEY", hosts: ["api.entur.io"], methods: ["GET", "POST"] },   // GraphQL reads use POST
 ]
 ```
@@ -171,5 +171,5 @@ secrets: [
 - **The proxy enforces it, for every request to those hosts,** with the key or without. Anything else gets `403` from the proxy and never reaches the API. The answer tells the agent why, and the recording marks it `blocked` with rule `method`.
 - **The task writer is told** which hosts are read-only, so it writes tasks that only read. A task whose own solution tries to write fails when it's proven, and is dropped.
 - **Two keys on one host:** the host accepts what either allows.
-- **`doctor` shows it:** `ZLURI_API_KEY is set (from .env), scoped to api-ext.zluri.com, read-only (GET, HEAD, OPTIONS)`.
+- **`doctor` shows it:** `PROD_API_KEY is set (from .env), scoped to api.example.com, read-only (GET, HEAD, OPTIONS)`.
 - **What it can't do:** it goes by method. Allowing `POST` for a GraphQL API allows mutations too, and a `GET` that changes data isn't stopped. For those, use a sandbox key.

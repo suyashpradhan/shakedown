@@ -101,6 +101,7 @@ The architecture choices that shape the product, newest first. Each links to its
 
 | Date | Decision | Why it matters |
 |---|---|---|
+| 2026-12-08 | **An API on your machine, with its key** ([0071](decisions/0071-local-and-private-hosts.md), completed) | A server on `localhost` gets its real key over plain `http`, since the request never leaves the machine, and tasks may point at docs served there. `examples/in-house-api` shows the whole path, writes allowed and read-only |
 | 2026-12-08 | **Podman, tested; no sandbox-free mode** ([0072](decisions/0072-docker-compatible-engines-only.md), accepted, built) | Podman runs Shakedown unchanged. Images build with Podman's own builder, `doctor` names the engine, and getting started says which engines are tested and why there's no mode without one |
 | 2026-12-08 | **Servers on your machine, through the proxy** ([0071](decisions/0071-local-and-private-hosts.md), accepted, built) | `localhost:3000` in the config is your machine, that port only. A local API or an Ollama model can be checked without exposing it, and the proxy stays the sandbox's only way out. `doctor` tries each host from Docker first, so a VPN problem shows before a run is paid for |
 | 2026-12-08 | **Models from any provider, inside core** ([0070](decisions/0070-models-from-any-provider.md), accepted, built) | OpenAI, Anthropic, Ollama, OpenRouter or any gateway, with no extra package. Two wire formats cover them all, and spend limits work from the price in the config |

@@ -6365,3 +6365,34 @@ Shakedown now runs on Podman, tested on macOS. `doctor` names the engine, and ge
 - **The agent is untrusted code.** It follows instructions from docs we don't control. Without a container it can read `~/.ssh` and every file the user can.
 - **The proxy needs the container.** Swapping fake keys for real ones and recording every request only works if the proxy is the agent's only way out, and only a separate network makes that true.
 - **Lowering the bar the other way works.** Free engines (Podman, Colima) remove the Docker Desktop licence problem while keeping the sandbox. A hosted runner is the later answer for machines with no engine at all.
+
+## Step 7.6: walkthrough with an in-house API (ADR 0071)
+
+The plan was to check two vendors' APIs. They were only examples of the use case, so the walkthrough uses an API of our own instead: `examples/in-house-api`, a team directory on `localhost:4010` with its own docs and key. A real `check` against it wrote 3 tasks and all 3 runs passed ($0.12). A read-only `run` refused both of the agent's `POST`s, and the server's log shows only `GET`s.
+
+### What I learned building it
+
+- **A walkthrough is a test of the seams.** Each part of Phase 7 had its own tests and passed them. Using them together for the first time found three bugs, each where two parts meet: keys and local hosts, tasks and local docs, `doctor` and local keys.
+- **A security rule needs its reason written next to it.** "Swap keys only over HTTPS" exists so a key never crosses the internet in clear text. A request to `localhost` never crosses the internet, so the rule protected nothing and broke the main local case. The exception is as narrow as the reason: only the tunnel decides "this machine", never a Host header.
+- **One schema per idea.** The docs reader, `check` and fixes all used the shared URL schema; tasks used a stricter one from the library. Same idea, two rules, and the stricter one rejected `localhost`.
+- **Prove the safety part for free.** The read-only refusal is proven in the default suite with reference solutions in a real sandbox: no model, nothing leaves the machine. The paid runs then only have to show that agents behave as expected.
+- **Watch what the user does, not what the README says.** Copying `.env.example` over `.env` again, from shell history, wiped the key three times. The README now uses `cp -n`.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Server not running when `check` starts | `DOCS_UNREADABLE … ECONNREFUSED` | Start the server first; `doctor` warns |
+| Server and `.env` hold different keys | Every API call `401` | Restart the server after changing `.env` |
+| Server on 127.0.0.1 on Linux | "nothing listens on port 4010" | `HOST=0.0.0.0` |
+| An agent meets a read-only 403 | It may say "the docs don't mention 403" | Expected: the 403's text says why; read-only tasks shouldn't write |
+| Single-page docs | `check` suggests starting from `/`, which may not exist | Ignore the hint, or serve docs under a folder |
+
+### Interview question
+
+**Q: Your proxy only sends real API keys over HTTPS. Why make an exception for localhost, and why is it safe?**
+
+**Model answer:**
+- **The rule's reason doesn't apply.** HTTPS-only stops a key crossing the internet in clear text. A localhost request goes from the proxy's container to the developer's machine and no further.
+- **Without it the feature doesn't work.** Local and in-house dev servers are plain `http`; agents would only ever send the placeholder and get `401`.
+- **The exception is narrow.** It applies only inside a tunnel the sandbox opened to a listed localhost port. A plain-`http` request to another host claiming to be `localhost` in its Host header is refused, and its key withheld; tests and break checks cover both.

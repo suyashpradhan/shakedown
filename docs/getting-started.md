@@ -73,9 +73,58 @@ Everything is read from `.shakedown/` in this folder. Nothing is uploaded.
 
 - **Share a report.** `shakedown share --dry-run` writes a redacted copy and says what's in it ([cli.md](cli.md#shakedown-share-checkid)).
 - **Write your own tasks.** Generated tasks are a start; hand-written ones test exactly what matters to you ([tasks.md](tasks.md)), and `shakedown run` runs them.
-- **Choose models and repeats** in the config ([configuration.md](configuration.md)). If your API needs a key, add it under `secrets`: its value stays out of the sandbox the same way.
+- **Choose models and repeats** in the config ([configuration.md](configuration.md)).
+- **Check your own API**, with its key, even one that only runs on your machine: [below](#checking-your-own-api).
 - **Run it every week** in GitHub Actions ([example](../examples/github-actions/)).
 - **Call it from code** with `createShakedown().check()` ([api.md](api.md), [example](../examples/library/)).
+
+## Checking your own API
+
+Your API may need a key, may only exist in production, or may run only on your machine. Shakedown handles all three. [`examples/in-house-api`](../examples/in-house-api/) is a complete example to try first.
+
+**1. Add the key to the config, scoped to the API's host.** Put the value in `.env` next to the config (git ignores it):
+
+```ts
+secrets: [{ env: "TEAM_API_KEY", hosts: ["api.example.com"] }],
+```
+
+The agent gets a placeholder in `TEAM_API_KEY`. The proxy swaps the real value in only on requests to the hosts you list, and the recording keeps the placeholder.
+
+**2. Decide whether agents may write.** A key is read-only by default: the proxy answers any `POST`, `PUT`, `PATCH` or `DELETE` to its hosts with a 403 that says why, and the request never reaches your API. That's the right setting for an API that only exists in production. For a sandbox or a local copy, allow writes:
+
+```ts
+secrets: [{ env: "TEAM_API_KEY", hosts: ["api.sandbox.example.com"], methods: "any" }],
+```
+
+When the key is read-only, the task writer is told, and it writes reading tasks.
+
+**3. If the API runs on your machine,** name its port, and scope the key to `localhost`:
+
+```ts
+allowHosts: ["localhost:4010"],
+secrets: [{ env: "TEAM_API_KEY", hosts: ["localhost"], methods: "any" }],
+```
+
+The sandbox reaches that port on your machine and no other. Plain `http` is fine: a key is swapped in over `http` only for `localhost`, because those requests never leave your machine. On Linux, the server must listen on `0.0.0.0`, not only `127.0.0.1`.
+
+**4. Run `doctor`.** It shows each key's hosts and whether it's read-only, and tries every host from Docker, so a server that isn't running or a VPN that containers don't use shows up before you spend anything:
+
+```
+✓ TEAM_API_KEY is set (from .env), scoped to localhost
+✓ Reachable from Docker: openrouter.ai, localhost:4010
+```
+
+**5. Check the docs,** wherever they're served, including your machine:
+
+```bash
+npx @shakedownhq/cli check http://localhost:4010/docs -n 3 -r 1 --budget 1
+```
+
+On the example API this wrote 3 tasks, ran an agent on each, and all 3 passed, for $0.12 in about a minute. Your API's server log shows every call the agents made.
+
+**What read-only looks like.** In the example, an agent asked to add a member tried `POST /v1/members` twice. The proxy answered both with `403 POST is not allowed for localhost, which only accepts GET, HEAD, OPTIONS`, the run failed, and the server's log shows only `GET`s.
+
+**Limits.** The method rule can't tell a GraphQL query from a mutation, or stop a `GET` that changes data. For an API like that, use a sandbox or a test account.
 
 ## Container engines
 
