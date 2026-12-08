@@ -1,4 +1,4 @@
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { styleText } from "node:util";
 import {
   CHECK_FILE,
@@ -57,6 +57,7 @@ interface CheckOptions {
   maxPages?: string;
   concurrency?: string;
   minPassRate?: string;
+  tasksDir?: string | true;
 }
 
 const MAX_MODELS = 5;
@@ -76,6 +77,10 @@ export function registerCheck(program: Command, ctx: CliContext): void {
       "-n, --tasks <n>",
       `tasks to aim for, 1 to ${MAX_TASK_COUNT}`,
       String(DEFAULT_TASK_COUNT),
+    )
+    .option(
+      "--tasks-dir [path]",
+      "run the tasks in this folder against <url> instead of writing new ones: committed tasks, run like tests (default with no path: the config's tasksDir)",
     )
     .option(
       "-r, --repeats <n>",
@@ -144,6 +149,13 @@ export function registerCheck(program: Command, ctx: CliContext): void {
       const repeats =
         flagRepeats ?? (loaded.fromFile ? loaded.config.repeats : DEFAULT_CHECK_REPEATS);
       const judge = options.judge ?? loaded.config.judge !== undefined;
+      // Committed tasks (ADR 0076), pointed at <url> by the check.
+      const committed =
+        options.tasksDir === undefined
+          ? undefined
+          : deps.loadTasks(
+              options.tasksDir === true ? loaded.paths.tasksDir : resolve(options.tasksDir),
+            );
 
       const secrets = deps.resolveSecrets(
         loaded.config,
@@ -181,6 +193,7 @@ export function registerCheck(program: Command, ctx: CliContext): void {
               : { classifierModel: options.classifierModel }),
             ...(options.fixerModel === undefined ? {} : { fixerModel: options.fixerModel }),
             count,
+            ...(committed === undefined ? {} : { tasks: committed }),
             maxPages,
             concurrency,
             onEvent: (event) => {

@@ -278,6 +278,22 @@ describe("shakedown check", () => {
   const check = (h: ReturnType<typeof harness>, ...args: string[]) =>
     run(["node", "shakedown", "check", "https://open-meteo.test/en/docs", ...args], h.io, h.deps);
 
+  it("runs committed tasks with --tasks-dir: a folder given, or the config's tasksDir (ADR 0076)", async () => {
+    const loads: string[] = [];
+    const task = { dir: "/t/a", manifest: { id: "a" }, prompt: "", hash: "h" } as never;
+    const h = harness({}, false, {
+      loadTasks: (dir: string) => {
+        loads.push(dir);
+        return [task];
+      },
+    });
+    expect(await check(h, "--tasks-dir", "docs-tasks")).toBe(ExitCode.Success);
+    expect(await check(h, "--tasks-dir")).toBe(ExitCode.Success);
+    expect(await check(h)).toBe(ExitCode.Success);
+    expect(loads).toEqual([join(process.cwd(), "docs-tasks"), join(cwd, "tasks")]);
+    expect(h.calls.session.map((s) => s.tasks)).toEqual([[task], [task], undefined]);
+  });
+
   it("without a config: Haiku, 3 repeats, $5, no judge; Docker checked before any model call", async () => {
     const h = harness();
     expect(await check(h)).toBe(ExitCode.Success);

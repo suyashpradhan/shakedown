@@ -76,6 +76,11 @@ export {
   readCalibrationSet,
   readLabels,
 } from "./calibration/set.js";
+export {
+  COMMITTED_TASKS_MODEL,
+  rebaseTask,
+  recordCommittedTasks,
+} from "./check-session/committed.js";
 export { docsPageOf, docsPagesRead } from "./check-session/docs-reads.js";
 export {
   ANALYSIS_BUDGET_SHARE,
