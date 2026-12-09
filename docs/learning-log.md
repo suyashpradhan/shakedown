@@ -6559,7 +6559,7 @@ A real demo repository, [shakedown-demo-docs](https://github.com/suyashpradhan/s
 
 ### What I learned
 
-- **My first regression wasn't caught, and that's the most useful result.** Renaming the Badge's `tone` prop to `variant` in the docs scored 100. The agent's own test printed the wrong value, so it read the package source, found `tone` and passed. Outcome scoring measures whether agents *succeed*, not whether the docs are *right*. A wrong page that agents can route around passes. I wrote that limit into the walkthrough and the explainer instead of hiding it. The explainer's example had claimed exactly this case ("uses a prop that was removed"), so I changed it to the case we can show.
+- **My first regression wasn't caught, and that's the most useful result.** Renaming the Badge's `tone` prop to `variant` in the docs scored 100. At first I wrote that the agent read the package source and found `tone`. That was a guess presented as fact: the transcript wasn't kept, and both task prompts already say "tone". The likelier cause is the prompt giving away the answer. Corrected in a follow-up, after a scan of 370 local runs found no agent that read package source at all. The lesson is about evidence as much as tasks: a claim about what an agent did needs its transcript. The explainer's example had claimed exactly this case ("uses a prop that was removed"), so I changed it to the case we can show.
 - **Pick regressions only the docs can answer.** Install paths, API endpoints and config keys have no other source of truth inside the sandbox, so agents can't work around them.
 - **Fixes lean on the tasks.** The analysis knew the right file name partly from the task's checks. That's fair, since committed tasks are the team's ground truth. It's also why fixes are tested and shown as diffs, not applied.
 - **Small samples are honest when labelled.** +43 points with a 95% interval of –5 to +75 is shown as "inconclusive". That's right with one run per task, and the comment says so.
@@ -6572,7 +6572,7 @@ A real demo repository, [shakedown-demo-docs](https://github.com/suyashpradhan/s
 **Model answer:**
 - **It defines what the score means.** It measures whether agents succeed with the docs, not whether every sentence is true. Saying so stops users over-trusting a 100.
 - **It tells teams how to write tasks.** Aim them at what only the docs can answer: install, endpoints, config.
-- **It points to the next feature.** Flag passes where the agent read the package's source after a failed check: a "worked around the docs" signal, like the existing discount for passes that needed failed requests first.
+- **It points to task quality.** A prompt that names the API it tests ("tone danger") can't catch a docs regression in that API. `shakedown review` could flag prompts that use identifiers the docs define.
 
 ## Phase 9 plan: tasks that make the agent read the docs (ADR 0077)
 
