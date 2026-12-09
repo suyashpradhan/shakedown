@@ -119,3 +119,13 @@ Demo PR #5 (the `tone` → `variant` docs change), with its workflow pointed at 
 - **The redactor replaced 78,054 "emails" in the runs.** These are almost certainly author addresses in npm registry JSON, not the user's. The redaction is right to remove them, but it makes the bundle bigger than needed. Slimming registry traffic like model traffic is a follow-up.
 
 **Phase 10 spend:** $0.03 (negative control) + $0.13 (this run) = $0.16. OpenRouter left: $4.75.
+
+## Amendment (2026-12-10): the two things to watch, fixed
+
+**The finding's title.** On demo PR #5 the four quotes tied at one run each, so the title went to the alphabetically first one, which named nothing. Two changes:
+- **A quote that names no code is carried into the sentences after it,** one at a time, until one names some, if that fits in 300 characters. Three of the four demo sentences only announced a list ("…differ from the docs:"). All 8 demo quotes, from the local and CI runs, now name the code.
+- **The title is the quote naming the most code,** with ties going to the most common. That's for this category only: other findings keep the most common root cause.
+
+**The 78,054 emails.** I guessed "registry traffic is category `other`; drop those bodies". Checking a real bundle showed it backwards: the npm registry is `target` (the demo's tasks list it among their hosts), while the local docs server is `other`. Slimming `other` would have dropped every docs page body and kept the registry noise. So the share bundle drops response bodies by host, using the known registry list (`REGISTRY_HOSTS`: npm, PyPI, Go's proxy), and records `omitted.registryBodies`. On the 6-run control check the bundle went from 19.2 MB (5.3 MB gzipped) to 1.2 MB (153 KB), the email redactions from 29,304 to 0, and all 33 docs page bodies stayed.
+
+**Breaks:** title by names for every category (1 fails), title not by names (1), no quote extension (2), extending past 300 characters (1, after making the test put a name past the limit; the first version of the test missed it), slimming by category (1), no registry slimming (1).

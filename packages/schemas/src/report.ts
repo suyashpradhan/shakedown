@@ -108,6 +108,12 @@ export const ShareBundleSchema = z.strictObject({
   omitted: z.strictObject({
     /** Bodies and headers of the agent's requests to its model provider. */
     modelTraffic: z.boolean(),
+    /**
+     * Response bodies from package registries (npm, PyPI, Go's proxy). Their
+     * metadata lists package authors' emails by the thousand, and says nothing
+     * about the docs (ADR 0078). Absent from bundles before it.
+     */
+    registryBodies: z.boolean().optional(),
     /** Runs the report names whose files couldn't be read. */
     unreadableRuns: z.array(PathSafeIdSchema),
   }),

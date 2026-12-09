@@ -8,6 +8,7 @@ import {
 } from "@shakedownhq/schemas";
 import { sha256Hex } from "../hash.js";
 import { pageKey } from "./page-key.js";
+import { codeNames } from "./worked-around.js";
 
 // Clustering (ADR 0039): classified runs become findings by where their fix
 // would go, decided in code. One finding is one fix target, so one fix and one
@@ -122,13 +123,30 @@ function toFinding(
     id: `${category.replace(/_/g, "-")}-${sha256Hex(key).slice(0, 8)}`,
     category,
     target: target.kind === "docs_page" ? { kind: "docs_page", url: commonUrl(members) } : target,
-    title: rootCauses[0]?.text ?? "",
+    title: titleOf(category, rootCauses),
     rootCauses,
     runs,
     tasks,
     confidence: { high: count("high"), medium: count("medium"), low: count("low") },
     costUsd: members.reduce((sum, c) => sum + c.costUsd, 0),
   };
+}
+
+/**
+ * The most common root cause. For docs that contradict the code, each root
+ * cause is an agent's own sentence, worded differently every run, so the one
+ * naming the most code (`variant`, `data-tone`) says the most; ties go to the
+ * most common (ADR 0078).
+ */
+function titleOf(
+  category: FindingCategory,
+  rootCauses: ReadonlyArray<{ text: string; runIds: string[] }>,
+): string {
+  if (category !== "docs_contradict_code") return rootCauses[0]?.text ?? "";
+  const [best] = [...rootCauses].sort(
+    (a, b) => codeNames(b.text).length - codeNames(a.text).length,
+  );
+  return best?.text ?? "";
 }
 
 /** The URL most runs named for the page (they may differ by `.md` or a slash). */

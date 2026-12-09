@@ -154,7 +154,9 @@ describe("workedAround", () => {
           "The package source differs from its docs in one important way. The docs say `Badge` takes `variant`, but the code reads `tone`.",
         ),
     ]);
-    expect(found?.quote).toBe("The package source differs from its docs in one important way.");
+    expect(found?.quote).toBe(
+      "The package source differs from its docs in one important way. The docs say `Badge` takes `variant`, but the code reads `tone`.",
+    );
     expect(found?.page).toBe("/badge.html");
   });
 
@@ -192,5 +194,28 @@ describe("workedAround", () => {
     expect(
       run([() => shell(5, "cat node_modules/x/index.js"), () => say(6, QUOTE)])?.sourceExcerpt,
     ).toBeUndefined();
+  });
+
+  it("carries a sentence that only announces the difference into the list that names it", () => {
+    const found = run([
+      () => shell(5, "cat node_modules/shakedown-demo-ui/src/index.js"),
+      () =>
+        say(
+          6,
+          "I found two things in the source that differ from the docs:\n- `Badge` takes a `tone` prop, not `variant`.\n- It renders `data-tone`.",
+        ),
+    ]);
+    expect(found?.quote).toBe(
+      "I found two things in the source that differ from the docs: - `Badge` takes a `tone` prop, not `variant`.",
+    );
+  });
+
+  it("keeps the bare sentence when no names follow within 300 characters", () => {
+    const found = run([
+      () => shell(5, "cat node_modules/shakedown-demo-ui/src/index.js"),
+      () =>
+        say(6, `The source differs from the docs. ${"It is fine. ".repeat(40)}It reads \`tone\`.`),
+    ]);
+    expect(found?.quote).toBe("The source differs from the docs.");
   });
 });

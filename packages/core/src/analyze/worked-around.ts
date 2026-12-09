@@ -155,7 +155,7 @@ function docsReadsBefore(http: readonly HttpExchange[], docsUrl: string, at: str
  * none on any page, the last page read.
  */
 function likelyPage(said: string, reads: readonly PageRead[]): string | undefined {
-  const names = namesIn(said);
+  const names = codeNames(said);
   let best: { page: string; score: number } | undefined;
   for (const read of [...reads].reverse()) {
     const path = read.page.toLowerCase();
@@ -167,7 +167,8 @@ function likelyPage(said: string, reads: readonly PageRead[]): string | undefine
   return best?.page ?? reads.at(-1)?.page;
 }
 
-function namesIn(quote: string): string[] {
+/** The code names in a text: backticked ones, or else code-shaped words (`showZero`, `data-tone`). */
+export function codeNames(quote: string): string[] {
   const ticked = [...quote.matchAll(/`([^`\s]{2,60})`/g)].map((m) => m[1] as string);
   if (ticked.length > 0) return [...new Set(ticked)];
   return [
@@ -175,13 +176,37 @@ function namesIn(quote: string): string[] {
   ];
 }
 
-/** The sentence holding [start, start+length), at most 300 characters. */
+/** How long a quote may be. */
+const QUOTE_CHARS = 300;
+
+/**
+ * The sentence holding [start, start+length), at most 300 characters. A
+ * sentence that names no code often only announces it ("Two things differ
+ * from the docs:"): then the sentences after it are added, one at a time,
+ * until one names some, if that fits in 300 characters.
+ */
 function sentenceAround(text: string, start: number, length: number): string {
   const before = text.slice(0, start);
   const from = Math.max(before.lastIndexOf(". "), before.lastIndexOf("\n")) + 1;
-  const rest = text.slice(start + length);
-  const stop = rest.search(/\.(\s|$)|\n/);
-  const to = stop === -1 ? text.length : start + length + stop + 1;
+  let to = sentenceEnd(text, start + length);
   const sentence = text.slice(from, to).trim();
-  return sentence.length <= 300 ? sentence : `${sentence.slice(0, 299)}…`;
+  if (sentence.length > QUOTE_CHARS) return `${sentence.slice(0, QUOTE_CHARS - 1)}…`;
+  let longer = sentence;
+  while (codeNames(longer).length === 0 && to < text.length) {
+    to = sentenceEnd(text, to);
+    longer = text
+      .slice(from, to)
+      .replace(/\s*\n+\s*/g, " ")
+      .trim();
+    if (longer.length > QUOTE_CHARS) return sentence;
+  }
+  return codeNames(longer).length > 0 ? longer : sentence;
+}
+
+/** Just past the end of the sentence (or line) that is under way at `at`. */
+function sentenceEnd(text: string, at: number): number {
+  const rest = text.slice(at);
+  const stop = rest.search(/\.(\s|$)|\n/);
+  // Always at least one character on, so a caller looping over sentences moves.
+  return stop === -1 ? text.length : at + stop + 1;
 }

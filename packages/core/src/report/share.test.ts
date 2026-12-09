@@ -202,6 +202,40 @@ describe("slimModelExchange", () => {
     const product: HttpExchange = { ...modelCall, category: "target" };
     expect(slimModelExchange(product)).toBe(product);
   });
+
+  it("drops only the response body of a package registry, whatever its category", () => {
+    const registry: HttpExchange = {
+      ...modelCall,
+      category: "target",
+      request: {
+        method: "GET",
+        url: "https://registry.npmjs.org/react",
+        host: "registry.npmjs.org",
+        headers: {},
+      },
+      response: {
+        status: 200,
+        headers: { "content-type": "application/json" },
+        body: {
+          text: '{"maintainers":[{"email":"someone@example.test"}]}',
+          totalBytes: 50,
+          truncated: false,
+        },
+      },
+    };
+    const slim = slimModelExchange(registry);
+    expect(slim.response).toEqual({ status: 200, headers: { "content-type": "application/json" } });
+    expect(slim.request).toEqual(registry.request);
+    const noBody: HttpExchange = { ...registry, response: { status: 404, headers: {} } };
+    expect(slimModelExchange(noBody)).toBe(noBody);
+    // A docs page served from an "other" host keeps its body.
+    const docs: HttpExchange = {
+      ...registry,
+      category: "other",
+      request: { ...registry.request, url: "http://localhost:4000/badge.html", host: "localhost" },
+    };
+    expect(slimModelExchange(docs)).toBe(docs);
+  });
 });
 
 describe("buildShareBundle", () => {
@@ -215,7 +249,7 @@ describe("buildShareBundle", () => {
       kind: "shakedown-share",
       createdAt: "2026-12-06T10:00:00.000Z",
       report: { checkId: CHECK },
-      omitted: { modelTraffic: true, unreadableRuns: [FIX] },
+      omitted: { modelTraffic: true, registryBodies: true, unreadableRuns: [FIX] },
     });
     expect(bundle.runs.map((r) => r.runId)).toEqual([RUN, BASE]);
   });
