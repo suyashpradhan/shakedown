@@ -9,6 +9,7 @@ import {
   WorkspacePathSchema,
 } from "@shakedownhq/schemas";
 import { z } from "zod";
+import { findPromptLeaks, namesFromWhyDocsNeeded } from "../prompt-leaks.js";
 import { PROFILE_REGISTRIES } from "../sandbox-profiles.js";
 import { type KeyInfo, pageNumber } from "./prompts.js";
 import type { WireCheck, WireTask } from "./wire.js";
@@ -46,6 +47,18 @@ export interface ValidTask {
   solution: { files: SolutionFile[]; commands: string[] };
   /** What the task tests that the docs must teach. */
   whyDocsNeeded: string;
+  /**
+   * Code-shaped names from whyDocsNeeded that the prompt gives away (ADR 0077),
+   * e.g. `showZero`. Plain words aren't counted: most are ordinary English.
+   */
+  promptLeaks: string[];
+}
+
+/** The identifier leaks in a prompt: names whyDocsNeeded says only the docs teach. */
+export function identifierLeaks(prompt: string, whyDocsNeeded: string): string[] {
+  return findPromptLeaks(prompt, namesFromWhyDocsNeeded(whyDocsNeeded))
+    .filter((leak) => leak.kind === "identifier")
+    .map((leak) => leak.name);
 }
 
 export type Validated = { ok: true; task: ValidTask } | { ok: false; problems: string[] };
@@ -195,6 +208,7 @@ export function validateTask(
         commands: wire.solution.commands.map((c) => c.trim()).filter((c) => c !== ""),
       },
       whyDocsNeeded: wire.whyDocsNeeded.trim(),
+      promptLeaks: identifierLeaks(prompt, wire.whyDocsNeeded),
     },
   };
 }

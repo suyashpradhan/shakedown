@@ -6613,3 +6613,23 @@ Phase 9 was going to detect passes where the agent worked around wrong docs by r
 - **Precision decides whether people trust a warning.** A warning that is wrong 5 times in 6 trains people to ignore it, which would hide the 8 real leaks too.
 - **Plain words aren't dropped, just ranked lower.** They're shown as hints for a person to judge, not used for automatic repairs.
 - **The real fix for `tone` is how prompts are written,** which 9.2's rule and example address. The demo proof rewrites those prompts by hand, so the claim gets tested either way.
+
+## Step 9.2: the task writer avoids leaks (ADR 0077)
+
+The task writer is told not to name what its own `whyDocsNeeded` lists. A prompt that still names a code-shaped one goes back once, and the names that survive are recorded in `generation.json`.
+
+### What I learned
+
+- **A new check must not make things worse.** The leak repair runs on tasks that already passed validation. If it failed and the task were dropped, the check would cost tasks that used to be accepted. So the first version is kept whenever the repair goes wrong, and three tests cover the ways it can.
+- **Examples teach better than rules.** The old rule ("don't name parameters unless a developer would know them") was already there and broken 30% of the time. The new one shows the change: "a red badge", not "tone danger".
+- **Wiring code finds bugs in the code it uses.** The first fake-model test used `temperature_2m`, and the repair never ran: 9.1 didn't treat a digit after `_` as code-shaped. Unit tests of the finder alone hadn't hit it.
+- **Optional fields keep old records readable.** `promptLeaks` is optional rather than defaulted, so every existing `generation.json` and test fixture stays valid, and "absent" reads as "none found".
+
+### Interview question
+
+**Q: Why record leaks that survive the repair instead of rejecting the task?**
+
+**Model answer:**
+- **The task is still valid and proven,** and proving it cost money. A leak makes it weaker at catching regressions, not wrong.
+- **A person decides with the evidence.** `generation.json` and, in 9.3, `shakedown review` show what the prompt gives away, and the reviewer can edit or delete the task.
+- **Rejecting would hide the problem.** The writer would quietly produce fewer tasks, and nobody would learn which docs facts are hard to describe without their names.

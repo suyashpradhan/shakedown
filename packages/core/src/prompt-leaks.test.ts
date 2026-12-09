@@ -170,9 +170,18 @@ describe("findPromptLeaks", () => {
 
 describe("helpers", () => {
   it("knows identifier shapes from plain words", () => {
-    for (const w of ["showZero", "ThemeProvider", "data-tone", "snake_case", "a.b", "--flag"])
+    for (const w of [
+      "showZero",
+      "ThemeProvider",
+      "data-tone",
+      "snake_case",
+      "temperature_2m",
+      "a.b",
+      "--flag",
+    ])
       expect(isIdentifierShaped(w), w).toBe(true);
-    for (const w of ["date", "Badge", "tone", "API"]) expect(isIdentifierShaped(w), w).toBe(false);
+    for (const w of ["date", "Badge", "tone", "API", "3.2", "v-1"])
+      expect(isIdentifierShaped(w), w).toBe(false);
   });
 
   it("finds a later whole-word match after a partial one", () => {

@@ -62,7 +62,13 @@ export interface GeneratedTask extends ValidTask {
 
 export type GenerateEvent =
   | { type: "planned"; ideas: string[] }
-  | { type: "accepted"; title: string; attempts: number }
+  | {
+      type: "accepted";
+      title: string;
+      attempts: number;
+      /** Names the prompt still gives away (ADR 0077); empty when none. */
+      promptLeaks: string[];
+    }
   | { type: "rejected"; title: string; problems: string[] };
 
 export interface RejectedTask {
@@ -126,8 +132,17 @@ export async function generateTasks(options: GenerateTasksOptions): Promise<Gene
       const prompt = taskPrompt(pageMap, idea, pageIds);
       const context = { idea: { title: idea.title, summary: idea.summary }, pageIds };
 
+      const accept = (task: GeneratedTask, attempts: number): Outcome => {
+        emit({ type: "accepted", title: idea.title, attempts, promptLeaks: task.promptLeaks });
+        return { task };
+      };
+
+      // Two tries. A valid task whose prompt gives away what the docs teach
+      // (ADR 0077) uses the second try on that alone, and is kept if the
+      // repair breaks a rule or leaks more: a valid task is never lost to it.
       let request = prompt;
       let problems: string[] = [];
+      let leaky: GeneratedTask | undefined;
       for (let attempt = 1; attempt <= 2; attempt++) {
         const written = await writeTask(
           llm,
@@ -136,13 +151,20 @@ export async function generateTasks(options: GenerateTasksOptions): Promise<Gene
           request,
           `writing task "${idea.title}"`,
         );
-        if (!written.ok) return reject(written.problems);
+        if (!written.ok) return leaky ? accept(leaky, 1) : reject(written.problems);
         costUsd += written.costUsd;
         const validated = validateTask(written.answer, pageMap, keys, profile);
         if (validated.ok) {
-          emit({ type: "accepted", title: idea.title, attempts: attempt });
-          return { task: { ...validated.task, draft: { ...context, answer: written.answer } } };
+          const task = { ...validated.task, draft: { ...context, answer: written.answer } };
+          if (leaky !== undefined && task.promptLeaks.length > leaky.promptLeaks.length) {
+            return accept(leaky, 1);
+          }
+          if (task.promptLeaks.length === 0 || attempt === 2) return accept(task, attempt);
+          leaky = task;
+          request = repairPrompt(prompt, written.answer, [leakProblem(task.promptLeaks)]);
+          continue;
         }
+        if (leaky !== undefined) return accept(leaky, 1);
         problems = validated.problems;
         request = repairPrompt(prompt, written.answer, problems);
       }
@@ -204,6 +226,12 @@ export async function repairTask(options: RepairTaskOptions): Promise<RepairResu
     },
     costUsd: written.costUsd,
   };
+}
+
+/** The repair request for a prompt that names what the docs should teach (ADR 0077). */
+export function leakProblem(names: readonly string[]): string {
+  const list = names.map((n) => `"${n}"`).join(", ");
+  return `prompt: it names ${list}, which whyDocsNeeded says only the docs teach. The agent must find ${names.length === 1 ? "it" : "them"} in the docs, so describe what the developer wants in their own words instead, and use plain labels in output formats. Change any check or reference-solution output that relied on the name, so every check still passes.`;
 }
 
 type Written = { ok: true; answer: WireTask; costUsd: number } | { ok: false; problems: string[] };

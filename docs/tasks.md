@@ -81,7 +81,16 @@ The loader names the file and line. Biome formats task files with single quotes,
 
 ## `prompt.md`
 
-The agent receives this file's contents exactly, as its first and only message. Write it the way a developer would: say what you want, not how the docs are organized. Don't name endpoints or parameters unless a real developer would know them; finding them in the docs is what's being tested.
+The agent receives this file's contents exactly, as its first and only message. Write it the way a developer would: say what you want, not how the docs are organized.
+
+**Don't name what the docs should teach.** Leave out endpoints, parameters, props, fields and functions, unless a real developer would already know them. Finding them in the docs is what's being tested. A prompt that names them passes whatever the docs say, so it can't catch a regression in them ([ADR 0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md)).
+
+| Gives it away | Says what's wanted |
+|---|---|
+| "a Badge with tone danger" | "the unread count as a red badge" |
+| "print `<aimedDepartureTime>`" | "print `<departure time>`" |
+
+Output formats need fixed labels so checks can match them, but the labels can be plain words. The task writer follows the same rule. When a generated prompt still names something its own `whyDocsNeeded` lists, the prompt goes back to the model once. Code-shaped names that are still there afterwards are recorded as `promptLeaks` in `generation.json`.
 
 ## `fixtures/`
 

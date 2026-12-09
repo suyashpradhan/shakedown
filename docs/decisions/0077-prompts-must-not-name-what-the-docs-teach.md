@@ -84,3 +84,27 @@ With those rules, 14 names were flagged in 8 tasks:
 - names inside ids and paths counted;
 - heading names kept;
 - every leak marked `identifier`.
+
+## As built (9.2)
+
+**The rule.** The task writer's rule now says the prompt "never names one that whyDocsNeeded lists". It comes with three before-and-after examples, one of them for output labels (`<departure time>`, not `<aimedDepartureTime>`). [docs/tasks.md](../tasks.md) gives human authors the same rule.
+
+**The repair:**
+- **When it runs:** `validateTask` records `promptLeaks`, the code-shaped leaks only. A valid task with any of them uses the writer's second try for the leak alone. The request names the leaked names and says to change any check that relied on them.
+- **A valid task is never lost.** The first version is kept if the repair call fails, if the repair breaks a rule, or if it leaks more names.
+- **What gets recorded:** whatever leaks remain go into `generation.json` as `promptLeaks`. A later solution repair updates them. The field is optional, so older generations still load.
+- **Cost:** at most one extra task-writing call per leaky task. On the local tasks, 6 of 32 had one, so about 1 in 5.
+
+**Fixed in 9.1's rules:** `temperature_2m` wasn't code-shaped, because a digit after `_` wasn't allowed. Now it is. A rescan of the local tasks gave the same 14 flags, so the precision table above still holds.
+
+**Not measured yet:** whether the writer actually removes the names when asked. That needs paid generations. 9.4 will check it on the demo.
+
+**Break checks (8 of 8 caught):**
+- leaks never sent to a repair;
+- a valid task lost when the repair breaks a rule;
+- a valid task lost when the repair call fails;
+- a repair that leaks more accepted;
+- plain words counted;
+- leaks not recorded;
+- leaks not updated after a solution repair;
+- the writer's rule removed.

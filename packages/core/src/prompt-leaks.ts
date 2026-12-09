@@ -36,7 +36,9 @@ const TOKEN = /--?[A-Za-z][\w-]*|[A-Za-z_$][\w$]*(?:[.-][A-Za-z_$][\w$]*)*/g;
  */
 export function isIdentifierShaped(word: string): boolean {
   return (
-    /^--?[A-Za-z]/.test(word) || /[a-z0-9][A-Z]/.test(word) || /[A-Za-z0-9][_.-][A-Za-z]/.test(word)
+    /^--?[A-Za-z]/.test(word) ||
+    /[a-z0-9][A-Z]/.test(word) ||
+    /[A-Za-z0-9]_[A-Za-z0-9]|[A-Za-z0-9][.-][A-Za-z]/.test(word)
   );
 }
 
