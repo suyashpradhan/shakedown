@@ -199,6 +199,26 @@ describe("formatAnalysis", () => {
     expect(text("0123456789abcdef")).not.toContain("Not verified");
   });
 
+  it("says how many passes worked around wrong docs (ADR 0078)", () => {
+    const score = {
+      value: 75,
+      counted: 2,
+      passed: 2,
+      guessed: 0,
+      workedAround: 1,
+      leftOut: { errors: 0, taskDefect: 0, environment: 0 },
+      unclassified: 0,
+      tasks: [{ taskId: "price-index", value: 75, counted: 2 }],
+      models: [{ model: "test/big", value: 75, counted: 2 }],
+    };
+    expect(scoreLines(score, false)).toEqual([
+      "Shakedown Score 75/100 · 2 runs counted, 2 passed, 1 worked around wrong docs (counted 1/2)",
+    ]);
+    expect(scoreLines({ ...score, workedAround: undefined }, false)[0]).toBe(
+      "Shakedown Score 75/100 · 2 runs counted, 2 passed",
+    );
+  });
+
   it("says when no run could be scored, and shows nothing for analyses older than the score", () => {
     expect(scoreLines(null, false)).toEqual(["Shakedown Score n/a: no run could be counted"]);
     expect(scoreLines(undefined, false)).toEqual([]);

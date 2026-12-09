@@ -22,6 +22,7 @@ import {
   PROMPT,
   page,
   pageMap,
+  RUN,
   summary,
   task,
 } from "./fixtures.test-helpers.js";
@@ -374,6 +375,42 @@ describe("createFixer", () => {
     expect(fake.requests[0]?.system).toContain("Say nothing about the test environment.");
     expect(fake.requests[0]?.prompt).toContain(`<page id="P1" url="${DEV_URL}"`);
     expect(fake.requests[0]?.prompt).toContain("Write the AGENTS.md.");
+  });
+
+  it("patches a page that contradicts the code from the agent's words and the source it read (ADR 0078)", async () => {
+    fake.answer = () => ({ json: docsWire() });
+    const contradicted = finding({
+      id: "docs-contradict-code-5a5a5a5a",
+      category: "docs_contradict_code",
+      rootCauses: [
+        { text: "The docs and the SDK disagree: the docs say `priceIndex()`.", runIds: [RUN] },
+      ],
+    });
+    expect(planFix(contradicted, pageMap())).toMatchObject({ kind: "docs_patch" });
+    const record = await createFixer({ llm: fake.llm(), model: "test/fixer" })(
+      input({
+        finding: contradicted,
+        summaries: [
+          summary({
+            status: "pass",
+            workedAround: {
+              quote: "The docs and the SDK disagree: the docs say `priceIndex()`.",
+              sourceFile: "node_modules/esim-sdk/index.js",
+              page: DEV_URL,
+              step: 4,
+              sourceExcerpt: "export function prices() {}",
+            },
+          }),
+        ],
+      }),
+    );
+    expect(record).toMatchObject({ status: "proposed", change: { kind: "docs_patch" } });
+    const sent = fake.requests[0];
+    expect(sent?.system).toContain("A finding of category docs_contradict_code is different");
+    expect(sent?.prompt).toContain(
+      'It passed by reading node_modules/esim-sdk/index.js. At R1.S4 the agent said: "The docs and the SDK disagree: the docs say `priceIndex()`."',
+    );
+    expect(sent?.prompt).toContain("<source>\nexport function prices() {}\n</source>");
   });
 
   it("calls no model for a finding with no fix", async () => {

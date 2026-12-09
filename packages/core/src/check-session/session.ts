@@ -477,14 +477,17 @@ function summarizeTask(
   const id = task.manifest.id;
   const mine = runs.filter((r) => r.taskId === id);
   const count = (status: CheckRun["status"]) => mine.filter((r) => r.status === status).length;
+  const record = generation.tasks.find((t) => t.taskId === id);
+  const leaks = record?.promptLeaks ?? [];
   return {
     taskId: id,
-    title: generation.tasks.find((t) => t.taskId === id)?.title ?? task.manifest.title,
+    title: record?.title ?? task.manifest.title,
     runs: mine.length,
     pass: count("pass"),
     fail: count("fail"),
     incomplete: count("incomplete"),
     error: count("error"),
     ...summarize(mine),
+    ...(leaks.length === 0 ? {} : { promptLeaks: leaks }),
   };
 }

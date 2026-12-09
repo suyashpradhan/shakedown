@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   findPromptLeaks,
+  foreignImports,
+  identifierLeaksFromDocs,
   isIdentifierShaped,
   namesFromDocsPage,
   namesFromWhyDocsNeeded,
@@ -186,5 +188,80 @@ describe("helpers", () => {
 
   it("finds a later whole-word match after a partial one", () => {
     expect(wholeWordIndex("toner tone", "tone")).toBe(6);
+  });
+});
+
+describe("identifierLeaksFromDocs, for hand-written tasks", () => {
+  const INDEX = {
+    url: "http://localhost:4000/",
+    markdown: `# Shakedown Demo UI
+
+\`\`\`sh
+npm install react react-dom http://localhost:4000/shakedown-demo-ui-1.0.0.tgz
+\`\`\`
+
+Use \`"type": "module"\` in your \`package.json\`.
+
+\`\`\`js
+import { Badge, createTheme } from "shakedown-demo-ui";
+import { renderToStaticMarkup } from "react-dom/server";
+const html = renderToStaticMarkup(createElement(Badge, { count: 1 }));
+\`\`\``,
+  };
+  const BADGE = { url: "http://localhost:4000/badge.html", markdown: BADGE_PAGE };
+  const pages = [INDEX, BADGE];
+  const prompt =
+    "Install react-dom, edit package.json, render with renderToStaticMarkup, use showZero and createTheme.";
+
+  it("finds code-shaped names from the task's own pages only", () => {
+    expect(identifierLeaksFromDocs(prompt, [BADGE.url], pages)).toEqual(["showZero"]);
+  });
+
+  it("skips install commands, file names and other libraries' imports", () => {
+    expect(identifierLeaksFromDocs(prompt, [INDEX.url], pages)).toEqual(["createTheme"]);
+  });
+
+  it("skips the docs site's own name", () => {
+    const page = {
+      url: "https://esimadvice.com/docs",
+      markdown: "The `eSIMAdvice` client has `eSIMAdvice.plans()`.",
+    };
+    const leaks = identifierLeaksFromDocs(
+      "Use eSIMAdvice and eSIMAdvice.plans",
+      [page.url],
+      [page],
+    );
+    expect(leaks).toEqual(["eSIMAdvice.plans"]);
+  });
+
+  it("matches pages by the key it's given", () => {
+    const key = (url: string) => url.replace(/\.html$/, "");
+    const leaks = identifierLeaksFromDocs(prompt, ["http://localhost:4000/badge"], pages, key);
+    expect(leaks).toEqual(["showZero"]);
+  });
+});
+
+describe("foreignImports", () => {
+  const page = (code: string) => ({ url: "u", markdown: `\`\`\`js\n${code}\n\`\`\`` });
+
+  it("treats what the most-imported package doesn't export as foreign", () => {
+    const pages = [
+      page('import { a, b as c } from "@acme/ui";\nimport { d } from "@acme/ui/icons";'),
+      page('import { renderToString } from "react-dom/server";'),
+    ];
+    expect([...foreignImports(pages)]).toEqual(["renderToString"]);
+  });
+
+  it("reads Python imports", () => {
+    const pages = [
+      page("from acme import Client\nfrom acme.x import y"),
+      page("from requests import get"),
+    ];
+    expect([...foreignImports(pages)]).toEqual(["get"]);
+  });
+
+  it("treats nothing as foreign on a tie or with no imports", () => {
+    expect(foreignImports([page('import { a } from "x";\nimport { b } from "y";')]).size).toBe(0);
+    expect(foreignImports([page("const a = 1;")]).size).toBe(0);
   });
 });

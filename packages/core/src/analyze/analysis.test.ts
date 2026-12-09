@@ -13,7 +13,14 @@ import { writeTaskFolder } from "../generate/prove.js";
 import { RunStore } from "../run-store.js";
 import { analyzeCheck, findCheck, inTurn, readCheck } from "./analysis.js";
 import type { ClassifyInput, RunClassifier } from "./classifier.js";
-import { exploringRun, manifest, meta, type Run, verdict } from "./fixtures.test-helpers.js";
+import {
+  exploringRun,
+  manifest,
+  meta,
+  type Run,
+  verdict,
+  workedAroundRun,
+} from "./fixtures.test-helpers.js";
 
 // analyzeCheck on real files: run folders written by the run store, the
 // check's task folders, and the generation's page map and record.
@@ -189,6 +196,32 @@ describe("analyzeCheck", () => {
     });
     expect(path).toBe(join(checkDir, "analysis.json"));
     expect(CheckAnalysisSchema.parse(JSON.parse(readFileSync(path, "utf8")))).toEqual(analysis);
+  });
+
+  it("makes a finding of a pass that worked around wrong docs, without classifying it (ADR 0078)", async () => {
+    saveRun(PASS, workedAroundRun());
+    saveRun(FAIL, failing());
+    writeGeneration(true);
+    const seen: ClassifyInput[] = [];
+    const { analysis } = await analyzeCheck({
+      outDir: out,
+      checkDir,
+      check: check([PASS, FAIL]),
+      classify: recording(seen),
+      classifierModel: "test/classifier",
+    });
+    expect(seen.map((s) => s.summary.runId)).toEqual([FAIL]);
+    expect(analysis.classifications.map((c) => c.runId)).toEqual([FAIL]);
+    const contradicted = analysis.findings.find((f) => f.category === "docs_contradict_code");
+    expect(contradicted).toMatchObject({
+      target: { kind: "docs_page", url: "https://esim.test/developers" },
+      title:
+        "The docs and the installed SDK disagree: the docs say `priceIndex()`, but the SDK exports `prices()`.",
+      runs: [{ runId: PASS, source: "rule", rule: "worked_around", confidence: "high" }],
+      tasks: [{ taskId: "price-index", failedRuns: 1, totalRuns: 2 }],
+      costUsd: 0,
+    });
+    expect(analysis.score).toMatchObject({ passed: 1, workedAround: 1, guessed: 0, value: 25 });
   });
 
   it("says when there was no page map, and classifies without one", async () => {

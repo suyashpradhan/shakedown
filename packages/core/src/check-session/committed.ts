@@ -7,6 +7,7 @@ import {
   ShakedownError,
 } from "@shakedownhq/schemas";
 import { Document } from "yaml";
+import { pageKey } from "../analyze/page-key.js";
 import { writeAtomic } from "../atomic-write.js";
 import type { LoadedConfig } from "../config.js";
 import { readDocs } from "../docs/reader.js";
@@ -17,6 +18,7 @@ import {
   newGenerationId,
   PAGES_FILE,
 } from "../generate/generation.js";
+import { type DocsPageText, identifierLeaksFromDocs } from "../prompt-leaks.js";
 import { loadTask, PROMPT_FILE, TASK_FILE, type Task } from "../tasks.js";
 
 // Committed tasks in a check (ADR 0076): the tasks a team keeps in its
@@ -133,10 +135,21 @@ export async function recordCommittedTasks(
       status: "accepted",
       stage: "prove",
       taskId: task.manifest.id,
+      ...promptLeaksOf(task, pageMap.pages),
       docsPages: task.manifest.docsPages,
       taskDir: task.dir,
     })),
   });
   writeAtomic(join(dir, GENERATION_FILE), `${JSON.stringify(generation, null, 2)}\n`);
   return { generation, dir, tasks };
+}
+
+/**
+ * Code-shaped names the task's prompt gives away that its docs pages define
+ * (ADR 0077). A committed task has no whyDocsNeeded, so its pages say what the
+ * docs teach. Left out when there are none.
+ */
+function promptLeaksOf(task: Task, pages: readonly DocsPageText[]): { promptLeaks?: string[] } {
+  const leaks = identifierLeaksFromDocs(task.prompt, task.manifest.docsPages, pages, pageKey);
+  return leaks.length === 0 ? {} : { promptLeaks: leaks };
 }

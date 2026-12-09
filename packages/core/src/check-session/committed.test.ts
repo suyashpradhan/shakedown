@@ -125,6 +125,37 @@ describe("recordCommittedTasks", () => {
     expect(JSON.parse(readFileSync(join(result.dir, PAGES_FILE), "utf8"))).toEqual(pageMap);
   });
 
+  it("records what each prompt gives away that its own docs pages teach (ADR 0077)", async () => {
+    const loaded = project();
+    const committed = loadTask(
+      writeTaskFolder(loaded.paths.tasksDir, {
+        manifest: manifest({
+          id: "unread-badge",
+          target: { docsUrl: "https://ui.example.test/docs/" },
+          docsPages: ["https://ui.example.test/docs/badge"],
+        }),
+        prompt: "Render a Badge with showZero and maxCount.\n",
+      }),
+    );
+    const page = (path: string, markdown: string) => ({ url: `${PREVIEW}${path}`, markdown });
+    const pages = {
+      ...pageMap,
+      pages: [
+        // The preview serves the cited page with a trailing slash: matched by key.
+        page("badge/", "# Badge\n\n| Prop |\n|---|\n| `showZero` |"),
+        page("other", "Also `maxCount`."),
+      ],
+    } as unknown as PageMap;
+    const result = await recordCommittedTasks({
+      startUrl: PREVIEW,
+      loaded,
+      tasksDir: join(work, "check", "tasks"),
+      tasks: [committed],
+      readDocs: async () => pages,
+    });
+    expect(result.generation.tasks[0]?.promptLeaks).toEqual(["showZero"]);
+  });
+
   it("refuses an empty tasks folder before reading anything", async () => {
     await expect(
       recordCommittedTasks({

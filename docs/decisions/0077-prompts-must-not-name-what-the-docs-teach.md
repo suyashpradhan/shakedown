@@ -108,3 +108,43 @@ With those rules, 14 names were flagged in 8 tasks:
 - leaks not recorded;
 - leaks not updated after a solution repair;
 - the writer's rule removed.
+
+## As built (9.3)
+
+**Where leaks show:**
+- **`shakedown review`** puts a ⚠ line under the prompt for code-shaped leaks, with what to do. A ? line lists plain words the docs define, for the reviewer to judge.
+- **`check.json`** has `promptLeaks` per task, taken from the generation record, so generated and committed tasks work the same way.
+- **`shakedown check`** prints a yellow line naming each such task and its names.
+- **The Action's comment** has a collapsed section, "⚠ N tasks may not catch a docs change".
+
+**Committed tasks.** A committed task has no `whyDocsNeeded`. So `check --tasks-dir` finds names the task's own docs pages define, on the pages it has just read, matched by page key so preview URLs line up. The first scan of the 32 local tasks this way flagged 9 names, and only 3 were giveaways. The 6 false alarms had four causes, and each got a rule:
+
+| False alarm | Rule |
+|---|---|
+| `eSIMAdvice` (3 tasks) | The docs site's own name (esimadvice.com) isn't a leak |
+| `package.json` | File names aren't leaks |
+| `react-dom` | Lines that install or fetch something (`npm install …`) are skipped |
+| `renderToStaticMarkup` | Names imported from a library other than the product are skipped. The product is the package the pages import from most; on a tie, nothing is skipped |
+
+After that, 3 of 3 flags are giveaways: `showZero`, `data-tone` and `createTheme`. Recall is lower than with `whyDocsNeeded`, which found 8. Names that only appear in an API reference the reader didn't capture as code, such as GraphQL fields, aren't found. That's acceptable for a warning that must not cry wolf.
+
+**Not in 9.3:** the dashboard doesn't show leaks yet. `check.json` has them, so it's a small follow-up if wanted.
+
+**Break checks (14 of 14 caught).** One break showed a weak test: the site-name test never had `eSIMAdvice` as a name on its own, so the test got that case. A shell bug in my first break-check script (zsh doesn't split `$FILES`) also left breaks in place, piling up. I reversed them by hand, confirmed the files were clean and the tests passed, and ran every break again with real backups.
+
+## As built (9.4): the proof didn't catch the regression
+
+**What was done:**
+- **Demo PR #4** rewrote both prompts to describe the goal. The leak finder found no code-shaped names in either one (in both modes). Two output labels changed (`0 showZero:` became `0 shown:`, `tone:` became `color:`), and their checks followed. On the correct docs it scored 100 ($0.01). It's merged.
+- **Demo PR #5** made the same `tone` → `variant` docs change as #2, and **scored 100** ($0.01).
+
+**Why, from transcripts.** I reran PR #5's docs locally (4 runs, all passed, $0.02). In all four, the agent read the docs and the installed package's source, said the two disagree, and followed the code. So this ADR's premise was half right:
+- **Leaky prompts did let agents skip the docs.** With the rewrite, agents read 3.5 to 4 docs pages a run.
+- **For a library, skipping the leak isn't enough.** The package's source is a second source of truth inside the sandbox, so a wrong docs page can't fail a task whose answer is in the code.
+
+**What it means for the decision:**
+- **The leak checks stay.** They remove a cause that's real, and they cost nothing.
+- **The score needs another signal.** Agents state the contradiction in plain words ("The docs and the installed package disagree…"). A run that reads the docs, then the package source, and says they differ should be a finding, and should count less, like `guessedFirst` (ADR 0047). This is the "worked around the docs" idea from the end of Phase 8. I dropped it earlier because a scan found no source reads, but that scan ran on tasks whose prompts gave the answer away.
+- **The Action should upload the runs.** Its artifact has `check.json` and the analysis but no transcripts, so a surprising score can't be explained from CI. The runs are already redacted for sharing (ADR 0057), so that path can be reused.
+
+**Spend for 9.4:** $0.05 (OpenRouter $4.97 → $4.92).

@@ -94,6 +94,12 @@ describe("formatting experiments", () => {
       /^Lift \+100 pts \[\+\d+, \+100\] · 0\/5 → 5\/5 pass · holds across repeats$/,
     );
     expect(liftLine(LUCK)).toContain("· 1/5 → 3/5 pass · inconclusive: could be luck");
+    const luckWithout = measured(tally(1, 5), tally(3, 5, 2), {
+      measure: "pass_without_workaround",
+    });
+    expect(liftLine(luckWithout)).toContain(
+      "· 1/5 → 3/5 pass without working around the docs · inconclusive",
+    );
     expect(liftLine(NOT_VERIFIABLE)).toBe(
       "Not verifiable: the fix is in the product's error message, which re-running agents can't change",
     );

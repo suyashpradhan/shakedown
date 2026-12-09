@@ -16,6 +16,7 @@ import {
   request,
   trajectory,
   verdict,
+  workedAroundRun,
 } from "./fixtures.test-helpers.js";
 import {
   checkKind,
@@ -418,5 +419,24 @@ describe("loadRunSummary", () => {
     })();
     expect(error).toBeInstanceOf(ShakedownError);
     expect((error as ShakedownError).code).toBe("RUN_UNREADABLE");
+  });
+});
+
+describe("summarizeRun: worked around wrong docs (ADR 0078)", () => {
+  it("records the agent's words, the source it read and the page, on a pass", () => {
+    const summary = summarizeRun(workedAroundRun());
+    expect(summary.workedAround).toEqual({
+      quote:
+        "The docs and the installed SDK disagree: the docs say `priceIndex()`, but the SDK exports `prices()`.",
+      sourceFile: "node_modules/esim-sdk/index.js",
+      page: "https://esim.test/developers",
+      step: 16,
+    });
+  });
+
+  it("records nothing for a run that didn't, or for a failed run that did", () => {
+    expect(summarizeRun(exploringRun()).workedAround).toBeUndefined();
+    const failed = { ...workedAroundRun(), verdict: verdict(["prints-price"]) };
+    expect(summarizeRun(failed).workedAround).toBeUndefined();
   });
 });

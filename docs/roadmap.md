@@ -55,10 +55,28 @@ Phases 0–6 are built and released as 0.1.x ([architecture](architecture.md) ha
 |---|---|---|---|
 | 9.1 ✓ | **The leak finder.** `findPromptLeaks(prompt, taught)`: names from `whyDocsNeeded` (generated tasks) or from code on the task's `docsPages` (hand-written ones), matched whole-word in the prompt. Plain words count only in backticks. | [0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md) | Both demo tasks are flagged with the names in the table. The 13 local flags are labelled by hand, and at least 2 in 3 are giveaways (or the rules get stricter first). Break checks: case-insensitive match, plain words counted, partial words matched. |
 | 9.2 ✓ | **The writer avoids leaks.** A sharper rule with an example ("a red badge", not "tone danger"). Identifier leaks (not plain words, per 9.1's precision) join the repair prompt's problems once. A leak that survives the repair is recorded in `generation.json`, not dropped. | [0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md) | A fake-model test: a leaky task is repaired, and a still-leaky one is kept with its leak recorded. Break check: leaks never sent to the repair. |
-| 9.3 | **Leaks shown where people decide.** `shakedown review` lists them under the prompt. `check --tasks-dir` prints them for committed tasks, and the Action's comment has a collapsed "Tasks that may not catch a regression" section. | [0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md) | Snapshot tests of the review screen, the CLI warning and the comment. A task with no leaks shows nothing. |
-| 9.4 | **Proof on the demo.** Rewrite the demo's two tasks without the leaks (checked by 9.1), then redo the `tone` → `variant` docs change on a pull request. Needs paid runs, about $0.30. | — | The PR comment shows the score drop and names the Badge page. The walkthrough tells the corrected story. |
+| 9.3 ✓ | **Leaks shown where people decide.** `shakedown review` lists them under the prompt. `check --tasks-dir` prints them for committed tasks, and the Action's comment has a collapsed "Tasks that may not catch a regression" section. | [0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md) | Snapshot tests of the review screen, the CLI warning and the comment. A task with no leaks shows nothing. |
+| 9.4 ✓ (not caught) | **Proof on the demo.** Rewrite the demo's two tasks without the leaks (checked by 9.1), then redo the `tone` → `variant` docs change on a pull request. Needs paid runs, about $0.30. | — | The PR comment shows the score drop and names the Badge page. The walkthrough tells the corrected story. **Result:** the prompts were rewritten without leaks and still scored 100 on the broken docs. Transcripts show every agent read the package source, noticed it contradicted the docs, and followed the code. Written up in [the walkthrough](walkthrough-docs-team.md#what-it-didnt-catch). |
 
 **Order:** 9.1 first: 9.2 and 9.3 only call it. 9.4 needs the OpenRouter credit topped up; 9.1–9.3 cost nothing to build and test.
+
+## Phase 10: passes that worked around wrong docs
+
+**Goal:** when an agent passes only because it read the library's code instead of believing the wrong docs, Shakedown reports the wrong page, scores it lower, and tests a fix.
+
+**Why:** in the 9.4 proof, the docs renamed a prop and every agent still passed. Each one read the installed package's source, said the docs disagree with it, and followed the code ([ADR 0078](decisions/0078-passes-that-worked-around-the-docs.md)). That's the most common docs change, a rename, and right now it scores 100.
+
+### Steps
+
+| Step | What | ADR | Done when |
+|---|---|---|---|
+| 10.1 ✓ | **Runs in the Action's artifact,** redacted like shares (ADR 0057). | [0078](decisions/0078-passes-that-worked-around-the-docs.md) | A demo PR's artifact holds each run's transcript, and a test shows a key in a run is redacted before upload. |
+| 10.2 ✓ | **The detector,** `workedAround(trajectory)`: a docs read, then a package-source read, then the agent saying the docs and code differ. Returns the quote, the file and the likely page. | [0078](decisions/0078-passes-that-worked-around-the-docs.md) | The 4 demo runs are flagged and the 216 others aren't. A negative control on correct docs (the demo's tasks, 3 repeats, about $0.04) flags nothing. Break checks: no source read needed, statement before the read counts, failed runs' guesses count. |
+| 10.3 ✓ | **A finding and the score.** `docs_contradict_code` on passing runs, with the quote and page. A worked-around pass counts 0.5. Shown in the CLI, `check.json`, the Action's comment and the dashboard. | [0078](decisions/0078-passes-that-worked-around-the-docs.md) | Fixture runs give the finding and the lower score. The comment and dashboard show the quote. A changeset names the score change. |
+| 10.4 ✓ | **Fixes for it.** The fixer gets the quote and the source excerpt. Its experiment measures the worked-around rate, not the pass rate. | [0078](decisions/0078-passes-that-worked-around-the-docs.md) | A fake-model test patches the page from the quote, and the experiment reports the rate dropping. |
+| 10.5 ✓ | **Proof on the demo:** demo PR #5 (`tone` → `variant`) checked again with 10.1–10.4. About $0.30. | — | The PR comment shows the finding on the Badge page, a lower score, and a tested fix that brings the worked-around rate down. The walkthrough tells it. |
+
+**Order:** 10.1 first, so every later CI run keeps its evidence. 10.2's negative control decides whether the rule is safe enough for 10.3 to change scores.
 
 ## Not planned yet
 
@@ -67,4 +85,5 @@ Phases 0–6 are built and released as 0.1.x ([architecture](architecture.md) ha
 - **Caching packages between runs,** for faster React and Python tasks. It must not leak one run's state into the next ([ADR 0075](decisions/0075-toolchain-profiles.md)).
 - **Telling GraphQL queries from mutations.** Read-only is method-based in 7.1. A GraphQL API that needs `POST` for reads allows mutations too, and the docs say so.
 - **Catching paraphrased leaks** ("the color option" for `tone`). It needs a model call per task. 9.4 shows whether exact names are enough first ([ADR 0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md)).
+- **Silent workarounds:** an agent that follows the code without saying the docs differ. Catching it needs a model reading passing transcripts. 10.2's precision decides whether that's worth the cost ([ADR 0078](decisions/0078-passes-that-worked-around-the-docs.md)).
 - **Docs behind a login.** Both examples publish their docs openly. Private docs need their own design (cookies or a token for the reader, never the sandbox).
