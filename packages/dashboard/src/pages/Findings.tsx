@@ -143,7 +143,11 @@ function FindingCard(props: {
                 </Link>{" "}
                 <span className="text-dim">
                   ({t.failedRuns}
-                  {t.totalRuns ? ` of ${t.totalRuns}` : ""} runs failed)
+                  {t.totalRuns ? ` of ${t.totalRuns}` : ""} runs{" "}
+                  {finding.category === "docs_contradict_code"
+                    ? "passed by working around the docs"
+                    : "failed"}
+                  )
                 </span>
               </span>
             ))}

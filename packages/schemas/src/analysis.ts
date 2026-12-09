@@ -18,6 +18,11 @@ export const FindingCategorySchema = z.enum([
   "environment",
   "task_defect",
   "unknown",
+  /**
+   * A passing run whose agent read the library's code, said the docs differ,
+   * and followed the code (ADR 0078). Found by rule, never by the classifier.
+   */
+  "docs_contradict_code",
 ]);
 export type FindingCategory = z.infer<typeof FindingCategorySchema>;
 
@@ -263,6 +268,21 @@ export const RunSummarySchema = z.object({
   omittedEvents: Count,
   /** For `fail` and `incomplete` runs. */
   failure: FailureStepSchema.optional(),
+  /**
+   * For `pass` runs that worked around wrong docs (ADR 0078): the agent's
+   * words, the package source it read, and the docs page it most likely means.
+   */
+  workedAround: z
+    .object({
+      quote: z.string().min(1),
+      sourceFile: z.string().min(1),
+      /** The page's full URL. */
+      page: z.string().min(1).optional(),
+      step: Count,
+      /** The start of what the source read printed: what the code really says. */
+      sourceExcerpt: z.string().optional(),
+    })
+    .optional(),
 });
 export type RunSummary = z.infer<typeof RunSummarySchema>;
 
@@ -284,6 +304,11 @@ export const ShakedownScoreSchema = z.strictObject({
   passed: z.int().nonnegative(),
   /** Passes that made a wrong request to the product before succeeding. */
   guessed: z.int().nonnegative(),
+  /**
+   * Passes that worked around wrong docs (ADR 0078), counted half. Absent from
+   * scores saved before it existed.
+   */
+  workedAround: z.int().nonnegative().optional(),
   /** Runs left out: infrastructure errors, and failures blamed on the task or the sandbox. */
   leftOut: z.strictObject({
     errors: z.int().nonnegative(),

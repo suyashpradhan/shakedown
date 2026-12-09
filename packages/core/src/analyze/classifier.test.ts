@@ -13,6 +13,7 @@ import { Secret } from "../secrets.js";
 import {
   CLASSIFIER_LIMITS,
   type ClassifierWire,
+  ClassifierWireSchema,
   type ClassifyInput,
   classifierPrompt,
   createClassifier,
@@ -340,5 +341,22 @@ describe("createClassifier", () => {
     ).rejects.toMatchObject({
       code: "INVALID_ARGUMENT",
     });
+  });
+});
+
+describe("the classifier's categories", () => {
+  it("can't choose docs_contradict_code, which only a rule gives a passing run (ADR 0078)", () => {
+    const wire = {
+      category: "docs_contradict_code",
+      confidence: "high",
+      rootCause: "x",
+      explanation: "x",
+      evidence: [],
+      docsPage: null,
+    };
+    expect(ClassifierWireSchema.safeParse(wire).success).toBe(false);
+    expect(ClassifierWireSchema.safeParse({ ...wire, category: "stale_example" }).success).toBe(
+      true,
+    );
   });
 });
