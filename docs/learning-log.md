@@ -6489,3 +6489,66 @@ Agents can now write and run Python and Go, and React code headless. A profile i
 - **The controls live in the base image,** which children inherit: proxy settings, trust for the run's certificate, the agent. A custom image must build `FROM` it, through a build argument Shakedown fills.
 - **Check, don't trust.** The base sets a label with its own tag. After building, Shakedown reads it and refuses an image built on anything else, with the two lines to fix it.
 - **And the image isn't the last line anyway.** The sandbox's only network is an internal Docker network whose one way out is the proxy, so even a bad image can't reach a host the proxy doesn't allow. The base check stops mistakes that make runs fail or record nothing, not escapes.
+
+## Step 8.4: the GitHub Action (ADR 0076)
+
+A docs team adds one `uses:` line, and every docs pull request gets a comment: the Shakedown Score, its change from the base branch, why agents failed, and the fixes Shakedown wrote and tested. It runs the team's committed tasks against the pull request's preview, so a change in score is a change in the docs, not in the tasks.
+
+### What I learned building it
+
+- **Reuse the pipeline, change one input.** `check` already ran agents, analysed failures, wrote fixes and measured them. The Action needed only `--tasks-dir`: committed tasks in place of newly written ones. The tasks are copied into the check's folder as they ran, pointed at the preview, so the analysis, fixes and report work unchanged. My first version ran them in place, and the analysis couldn't find them; running it from the container image caught that before any user did.
+- **A preview is the same site at another origin.** Tasks were written for the live docs. Moving each URL's origin and keeping its path points them at the preview, prompt included. If a preview serves different paths, that assumption breaks, so the docs say so.
+- **Comments are state.** The comment carries a hidden marker, so a new commit updates it instead of piling up, and a hidden copy of its numbers, so the next commit can show "previous commit" without storing anything else. The base branch's result travels as an artifact saved on each push.
+- **Composite actions don't set `INPUT_*` variables.** Each script gets its inputs through `env:`, and a test checks that every variable a script reads is passed.
+- **Red builds must be earned.** Agents vary run to run, so the Action never fails a job unless asked (`fail-below`, `fail-on-drop`).
+- **Scripts that run in CI need tests too.** A stand-in `shakedown` and a stand-in GitHub API on localhost test the shell step's arguments, the comment's create-then-update, and the exit codes. One bug was a failed check whose JSON said `ok: false` but whose exit code was 0: the step would have passed.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| No `actions: read` permission | "couldn't download main's result" warning, no change shown | Add `actions: read` to the workflow's permissions |
+| No push run on the base branch yet | "No result from the base branch yet" | Run the workflow on pushes to main |
+| Preview serves different paths | Agents read 404s and fail | Point `url` at a preview with the live site's paths |
+| A fork's pull request | The check can't use secrets | Expected. Don't switch to `pull_request_target` |
+| Unreleased version | The Action builds Shakedown from its own checkout (slower) | Expected until the version is on npm |
+
+### Interview question
+
+**Q: Your Action comments on every docs pull request. How do you keep it useful and not noisy?**
+
+**Model answer:**
+- **One comment, updated in place.** A marker finds it again, and a hidden copy of its numbers lets the next commit show what changed.
+- **Compare like with like.** The same committed tasks run on the base branch and the pull request, so the score change is about the docs.
+- **Lead with what to do.** Score and change first, then findings with the page to fix, then fixes with their measured lift and diff.
+- **Don't cry wolf.** Agents are nondeterministic, so it never fails the build unless the team sets a threshold.
+
+## Step 8.5: the container image (ADR 0076)
+
+`docker run … ghcr.io/suyashpradhan/shakedown check <url>` runs Shakedown with only Docker on the host. The container drives the host's engine through the mounted socket, and the release workflow builds, pushes and signs the image with each npm release.
+
+### What I learned building it
+
+- **The socket is the whole design.** Shakedown never needed host bind mounts: files reach sandboxes through `docker cp` and image builds send their context from the client. So the CLI works the same inside a container, and paths inside it don't have to match the host's.
+- **Say what the socket means.** Whoever holds the Docker socket can act as root on the machine. That's true of the `docker` command too, but a user pasting a `docker run` line may not know it, so the docs say it plainly and show how to verify the image's provenance.
+- **Build context hygiene.** The first build failed because `tsconfig.tsbuildinfo` files were copied in while `dist/` wasn't: `tsc -b` saw the build info, thought the packages were built, and skipped them. The ignore file now leaves both out, and a test checks it.
+- **`pnpm deploy`** turns one workspace package into a folder with only its production dependencies, workspace packages included. That's what the image copies.
+- **Localhost moves.** Inside the container, `localhost` is the container. Agents still reach the host's ports through the proxy, but Shakedown's own read of the docs doesn't, so local docs need `--network host` on Linux.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Socket not mounted | "cannot reach the Docker engine", with a hint to mount the socket | Add `-v /var/run/docker.sock:/var/run/docker.sock` |
+| Files owned by root (Linux) | Can't edit `.shakedown/` without sudo | `--user "$(id -u):$(id -g)" --group-add <socket's group>` |
+| Local docs from the container | "couldn't read" the docs | `--network host` on Linux, or run from npm |
+| Package private on ghcr.io | `docker pull` asks to sign in | Make the package public once |
+
+### Interview question
+
+**Q: Why mount the Docker socket instead of running Docker inside the container?**
+
+**Model answer:**
+- **Docker-in-Docker needs a privileged container,** which is broader access than the socket, and a second engine with its own image cache, so every run would rebuild the sandbox images.
+- **With the socket, sandboxes are siblings,** started on the user's engine like any other container. Image caches, networks and cleanup are the user's normal ones.
+- **The risk is the same as the `docker` command's,** which every user already runs. We state it, pin the image by version, and sign its provenance so users can check what they run.
