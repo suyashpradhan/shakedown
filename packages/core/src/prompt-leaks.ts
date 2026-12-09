@@ -65,9 +65,23 @@ const COMMON = new Set([
 /** A hostname such as `example.com`: where the API is, not a name it defines. */
 const HOSTNAME = /\.(com|org|net|io|dev|ai|app|co|no|de|uk|eu|me|sh)$/;
 
+/** A file name such as `package.json`: the developer's file, not the API. */
+const FILE_NAME =
+  /\.(json|jsonc|js|mjs|cjs|ts|tsx|jsx|py|go|md|mdx|html|ya?ml|toml|txt|lock|env|sh|css)$/i;
+
 function isCandidate(name: string): boolean {
-  return name.length >= 3 && !COMMON.has(name) && /[A-Za-z]/.test(name) && !HOSTNAME.test(name);
+  return (
+    name.length >= 3 &&
+    !COMMON.has(name) &&
+    /[A-Za-z]/.test(name) &&
+    !HOSTNAME.test(name) &&
+    !FILE_NAME.test(name)
+  );
 }
+
+/** A line that installs or fetches something: its words are packages and URLs. */
+const SHELL_LINE =
+  /^\s*(\$\s*)?(npm|npx|pnpm|yarn|bun|pip3?|uv|poetry|go|curl|wget|brew|apt|docker|git)\s/;
 
 /** The single name a backtick span holds, e.g. `tone` or `createTheme()`; none for code. */
 function spanName(span: string): string | undefined {
@@ -119,7 +133,12 @@ export function namesFromDocsPage(markdown: string, url: string): TaughtName[] {
   for (const match of prose.matchAll(/`([^`\n]+)`/g)) add(spanName(match[1] ?? ""));
   for (const code of blocks) {
     // Strings and comments are values and remarks, not names the API defines.
-    const bare = code.replace(/(["'])(?:\\.|(?!\1).)*\1/g, '""').replace(/\/\/.*$|#.*$/gm, "");
+    const bare = code
+      .split("\n")
+      .filter((line) => !SHELL_LINE.test(line))
+      .join("\n")
+      .replace(/(["'])(?:\\.|(?!\1).)*\1/g, '""')
+      .replace(/\/\/.*$|#.*$/gm, "");
     for (const m of bare.matchAll(/([A-Za-z_$][\w$-]*)\s*(?::(?!:)|=(?!=)|\()/g)) add(m[1]);
     for (const m of bare.matchAll(TOKEN)) if (isIdentifierShaped(m[0])) add(m[0]);
   }
@@ -179,4 +198,79 @@ function lineAt(text: string, index: number): string {
   const start = text.lastIndexOf("\n", index - 1) + 1;
   const end = text.indexOf("\n", index);
   return text.slice(start, end === -1 ? undefined : end).trim();
+}
+
+/** A docs page as the reader saw it. */
+export interface DocsPageText {
+  url: string;
+  markdown: string;
+}
+
+/**
+ * The code-shaped names a task's prompt gives away that its own docs pages
+ * define: the leaks of a hand-written task, which has no whyDocsNeeded.
+ * Pages are matched by `key` (e.g. host and path), so a preview's URLs match.
+ */
+export function identifierLeaksFromDocs(
+  prompt: string,
+  docsPages: readonly string[],
+  pages: readonly DocsPageText[],
+  key: (url: string) => string = (url) => url,
+): string[] {
+  const wanted = new Set(docsPages.map(key));
+  const foreign = foreignImports(pages);
+  const taught = pages
+    .filter((page) => wanted.has(key(page.url)))
+    .flatMap((page) => namesFromDocsPage(page.markdown, page.url))
+    .filter(({ name, source }) => !foreign.has(name) && !isSiteName(name, source));
+  return findPromptLeaks(prompt, taught)
+    .filter((leak) => leak.kind === "identifier")
+    .map((leak) => leak.name);
+}
+
+/** Whether `name` is the docs site's own name, e.g. `eSIMAdvice` on esimadvice.com. */
+function isSiteName(name: string, url: string): boolean {
+  try {
+    return new URL(url).hostname.split(".").includes(name.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Names the docs import from libraries other than the product, such as
+ * `renderToStaticMarkup` from `react-dom/server`. The product's package is the
+ * one the pages import from most; anything else imported is someone else's.
+ * With no imports, or a tie for most, nothing is treated as foreign.
+ */
+export function foreignImports(pages: readonly DocsPageText[]): Set<string> {
+  const imports: Array<{ names: string[]; from: string }> = [];
+  for (const page of pages) {
+    for (const block of page.markdown.matchAll(/```[^\n]*\n([\s\S]*?)```/g)) {
+      const code = block[1] ?? "";
+      for (const m of code.matchAll(
+        /import\s+(?:\w+\s*,\s*)?\{([^}]*)\}\s*from\s*["']([^"']+)["']/g,
+      )) {
+        imports.push({ names: importedNames(m[1] ?? ""), from: m[2] ?? "" });
+      }
+      for (const m of code.matchAll(/^\s*from\s+([\w.]+)\s+import\s+([\w\s,]+)$/gm)) {
+        imports.push({ names: importedNames(m[2] ?? ""), from: m[1] ?? "" });
+      }
+    }
+  }
+  const root = (from: string) =>
+    from.startsWith("@") ? from.split("/").slice(0, 2).join("/") : (from.split(/[/.]/)[0] ?? from);
+  const counts = new Map<string, number>();
+  for (const { from } of imports) counts.set(root(from), (counts.get(root(from)) ?? 0) + 1);
+  const ranked = [...counts].sort((a, b) => b[1] - a[1]);
+  const [top, second] = ranked;
+  if (top === undefined || (second !== undefined && second[1] === top[1])) return new Set();
+  return new Set(imports.filter((i) => root(i.from) !== top[0]).flatMap((i) => i.names));
+}
+
+function importedNames(list: string): string[] {
+  return list
+    .split(",")
+    .map((part) => (part.split(/\s+as\s+/).pop() ?? "").trim())
+    .filter((name) => name !== "");
 }

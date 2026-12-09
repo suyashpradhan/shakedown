@@ -4,7 +4,8 @@ Shakedown's GitHub Action runs your committed tasks against a pull request's doc
 
 - **the Shakedown Score**, and its change from the base branch;
 - **why agents failed**, grouped into findings with the page to fix;
-- **fixes it wrote and tested**: each with its diff and how much it raised the pass rate.
+- **fixes it wrote and tested**: each with its diff and how much it raised the pass rate;
+- **tasks that may not catch a docs change**, collapsed: committed tasks whose prompts name what their docs pages teach ([ADR 0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md)).
 
 The comment updates in place on every new commit, and shows the previous commit's score next to the new one. The job only fails if you ask it to.
 

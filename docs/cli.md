@@ -210,6 +210,8 @@ Walks through the tasks a generation wrote, one at a time, so you can keep or de
 
 For each task it shows the prompt, every check with what it really tests, the rubric, why the task needs the docs, the pages it relies on, the hosts the agent may call, and the reference solution that passed every check (with the run that proved it). Ask: would a developer really ask this? Do the checks test what the prompt asks, not more and not less? Does it need the docs?
 
+Under the prompt, a ⚠ line lists code-shaped names the prompt gives away that `whyDocsNeeded` says only the docs teach, such as `showZero`. A docs change there can't fail the task, so describe the goal in `prompt.md` instead. A ? line lists plain words the docs define, such as `tone`. Those may be ordinary English, so it's for you to judge ([ADR 0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md)).
+
 Type `k` (keep), `d` (delete: removes the task's folder), `s` (skip) or `q` (stop), then an optional note. To fix a task rather than delete it, edit the files in the folder it shows. Decisions are saved to `review.json` beside `generation.json` after every task, so stopping (`q`, Ctrl+D or Ctrl+C) loses nothing; run it again to carry on.
 
 ```

@@ -108,3 +108,26 @@ With those rules, 14 names were flagged in 8 tasks:
 - leaks not recorded;
 - leaks not updated after a solution repair;
 - the writer's rule removed.
+
+## As built (9.3)
+
+**Where leaks show:**
+- **`shakedown review`** puts a ⚠ line under the prompt for code-shaped leaks, with what to do. A ? line lists plain words the docs define, for the reviewer to judge.
+- **`check.json`** has `promptLeaks` per task, taken from the generation record, so generated and committed tasks work the same way.
+- **`shakedown check`** prints a yellow line naming each such task and its names.
+- **The Action's comment** has a collapsed section, "⚠ N tasks may not catch a docs change".
+
+**Committed tasks.** A committed task has no `whyDocsNeeded`. So `check --tasks-dir` finds names the task's own docs pages define, on the pages it has just read, matched by page key so preview URLs line up. The first scan of the 32 local tasks this way flagged 9 names, and only 3 were giveaways. The 6 false alarms had four causes, and each got a rule:
+
+| False alarm | Rule |
+|---|---|
+| `eSIMAdvice` (3 tasks) | The docs site's own name (esimadvice.com) isn't a leak |
+| `package.json` | File names aren't leaks |
+| `react-dom` | Lines that install or fetch something (`npm install …`) are skipped |
+| `renderToStaticMarkup` | Names imported from a library other than the product are skipped. The product is the package the pages import from most; on a tie, nothing is skipped |
+
+After that, 3 of 3 flags are giveaways: `showZero`, `data-tone` and `createTheme`. Recall is lower than with `whyDocsNeeded`, which found 8. Names that only appear in an API reference the reader didn't capture as code, such as GraphQL fields, aren't found. That's acceptable for a warning that must not cry wolf.
+
+**Not in 9.3:** the dashboard doesn't show leaks yet. `check.json` has them, so it's a small follow-up if wanted.
+
+**Break checks (14 of 14 caught).** One break showed a weak test: the site-name test never had `eSIMAdvice` as a name on its own, so the test got that case. A shell bug in my first break-check script (zsh doesn't split `$FILES`) also left breaks in place, piling up. I reversed them by hand, confirmed the files were clean and the tests passed, and ran every break again with real backups.

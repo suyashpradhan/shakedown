@@ -220,6 +220,25 @@ export function renderComment({ result, sha, baseline, previous, runUrl, failure
     parts.push("", "</details>", "");
   }
 
+  const leaky = tasks.filter((/** @type {any} */ t) => (t.promptLeaks?.length ?? 0) > 0);
+  if (leaky.length > 0) {
+    parts.push(
+      `<details><summary>⚠ ${leaky.length} ${leaky.length === 1 ? "task" : "tasks"} may not catch a docs change</summary>`,
+      "",
+      `${leaky.length === 1 ? "Its prompt names" : "Their prompts name"} what the docs should teach, so the agent doesn't need the docs for it, and a change there can't fail ${leaky.length === 1 ? "the task" : "them"}:`,
+      "",
+      ...leaky.map(
+        (/** @type {any} */ t) =>
+          `- **${escapeMarkdown(t.title)}** (\`${t.taskId}\`): ${t.promptLeaks.map((/** @type {string} */ n) => `\`${n.replace(/`/g, "")}\``).join(", ")}`,
+      ),
+      "",
+      "Describe the goal in the task's `prompt.md` instead, unless a developer would already know the name.",
+      "",
+      "</details>",
+      "",
+    );
+  }
+
   if (findings.length > 0) {
     parts.push("### Why agents failed", "");
     parts.push(...findings.slice(0, MAX_FINDINGS).map(findingLine));

@@ -6633,3 +6633,23 @@ The task writer is told not to name what its own `whyDocsNeeded` lists. A prompt
 - **The task is still valid and proven,** and proving it cost money. A leak makes it weaker at catching regressions, not wrong.
 - **A person decides with the evidence.** `generation.json` and, in 9.3, `shakedown review` show what the prompt gives away, and the reviewer can edit or delete the task.
 - **Rejecting would hide the problem.** The writer would quietly produce fewer tasks, and nobody would learn which docs facts are hard to describe without their names.
+
+## Step 9.3: leaks shown where people decide (ADR 0077)
+
+`shakedown review`, `shakedown check` and the Action's comment now show tasks whose prompts give away what the docs should teach. Committed tasks, which have no `whyDocsNeeded`, are checked against names their own docs pages define.
+
+### What I learned
+
+- **A second source of truth needs its own precision check.** Names from docs pages flagged 9, and only 3 were giveaways. The 9.1 numbers didn't carry over, because the data was different: install commands, file names, other libraries' imports, the site's own name.
+- **Find the "product" from the docs themselves.** The package the pages import from most is the product's. Anything imported from elsewhere, like `react-dom/server`, is someone else's. A tie means "don't know", so nothing is skipped.
+- **Check that the break-check script undoes its breaks.** In zsh, `for f in $FILES` loops once over the whole string, so no backup was made and nothing was restored. The breaks piled up, and the failure counts grew instead of resetting. Now the script uses an array, refuses to run without a backup, and compares every file with its backup at the end.
+- **Show the same thing the same way everywhere.** One field, `promptLeaks`, goes from the generation record into `check.json`. So the CLI, the comment and later the dashboard all read one place.
+
+### Interview question
+
+**Q: How do you test a heuristic like "names the docs define" without hand-labelling forever?**
+
+**Model answer:**
+- **Label once, on real data, and keep the numbers.** 32 local tasks, with every flag labelled by hand: 3 of 9 before the rules, 3 of 3 after.
+- **Turn each false-alarm cause into a unit test and a break check,** so a later change can't bring it back quietly.
+- **Favour precision for warnings.** A warning that is right every time gets read; recall can grow later as new causes are found.

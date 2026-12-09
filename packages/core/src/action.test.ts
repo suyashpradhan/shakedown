@@ -142,6 +142,35 @@ describe("the pull request comment", () => {
     expect(mod.readSaved(`${mod.MARKER}\n<!-- shakedown-action:data {broken -->`)).toBeUndefined();
   });
 
+  it("lists tasks whose prompts give away what the docs teach, collapsed (ADR 0077)", () => {
+    const r = result(100, 1);
+    r.check.tasks = [
+      {
+        title: "Unread <badge>",
+        taskId: "unread-badge",
+        runs: 1,
+        pass: 1,
+        promptLeaks: ["showZero", "data-tone"],
+      },
+      { title: "Theme a button", runs: 1, pass: 1 },
+    ] as never;
+    const body = mod.renderComment({ result: r });
+    expect(body).toContain(
+      [
+        "<details><summary>⚠ 1 task may not catch a docs change</summary>",
+        "",
+        "Its prompt names what the docs should teach, so the agent doesn't need the docs for it, and a change there can't fail the task:",
+        "",
+        "- **Unread &lt;badge&gt;** (`unread-badge`): `showZero`, `data-tone`",
+        "",
+        "Describe the goal in the task's `prompt.md` instead, unless a developer would already know the name.",
+        "",
+        "</details>",
+      ].join("\n"),
+    );
+    expect(mod.renderComment({ result: result(100, 1) })).not.toContain("may not catch");
+  });
+
   it("says why there's no score, and fences a diff that has backticks in it", () => {
     const r = result(null);
     r.fixes[0] = {
