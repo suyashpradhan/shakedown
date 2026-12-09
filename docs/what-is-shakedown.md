@@ -61,7 +61,7 @@ A team like Material UI ships new components every month, and docs come with the
 - On every docs pull request, CI runs those tasks against the preview deploy. A comment says: "score fell from 100 to 0: the install command points at a file the site doesn't serve. Suggested fix attached, 57% → 100% of runs passed when tested."
 - They catch the regression before any developer's agent does.
 
-That comment is real: the [walkthrough](walkthrough-docs-team.md) shows it on a demo component library. The same walkthrough shows the limit. A renamed prop scored 100, because the agent read the library's code and worked around the wrong docs. Shakedown scores whether agents succeed, so it catches what agents can't route around.
+That comment is real: the [walkthrough](walkthrough-docs-team.md) shows it on a demo component library. The same walkthrough shows the limit. A renamed prop scored 100, most likely because the task's prompt already named the prop. A task can only catch regressions in what its prompt leaves to the docs.
 
 ## How it's different
 
