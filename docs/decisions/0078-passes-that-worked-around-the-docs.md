@@ -84,3 +84,12 @@ It returns the agent's sentence, the package file it read, and the docs page it 
 The control showed something the plan had only guessed: **5 of its 6 agents read the package source anyway,** on docs that were right, and none of them said the docs differ. A source read alone would have flagged 5 good runs. The statement is what makes the signal precise.
 
 **Tests:** 11, including the break checks: no source read needed (2 fail), a statement before the read counts (1), no docs read needed (1), and `node_modules/.bin` counting as source (1).
+
+## As built (10.3): a finding and the score
+
+- **On the run summary:** `workedAround` (quote, source file, page as a full URL, step), for passes only. A failed run is already classified, and a failure that read the source is the classifier's to explain.
+- **A finding by rule:** each worked-around pass becomes a rule classification (`docs_contradict_code`, rule `worked_around`, high confidence, the quote as root cause, the page as `docsPage`) and is grouped with the failed runs' classifications. So it gets a stable id, a page target and everything findings already have: the fixer, experiments, the CLI, the comment and the dashboard. It stays out of `analysis.classifications`, which every consumer reads as "failed runs".
+- **The classifier can't choose it:** its wire schema excludes the category, so a model can't label a failure with it.
+- **The score:** a worked-around pass counts 0.5 and is counted in `score.workedAround`. It takes precedence over a guess (0.75): a run that did both counts 0.5, once.
+- **Where it shows:** the CLI's score line ("1 worked around wrong docs (counted 1/2)") and a note under the findings; the comment's own section, "Docs that contradict the code", above "Why agents failed"; the dashboard's Overview and Findings ("runs passed by working around the docs").
+- **Tests and breaks:** full credit (2 tests fail), no finding (1), the classifier allowed to choose it (1), failed runs recorded too (1), no section of its own in the comment (1).

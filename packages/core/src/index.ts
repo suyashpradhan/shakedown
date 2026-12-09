@@ -41,8 +41,12 @@ export {
 } from "./analyze/findings.js";
 export { pageKey } from "./analyze/page-key.js";
 export { classifyByRules, type RuleId, type RuleInput, type RuleMatch } from "./analyze/rules.js";
-export { GUESSED_PASS_CREDIT, guessedFirst, shakedownScore } from "./analyze/score.js";
-export { type WorkedAround, type WorkedAroundInput, workedAround } from "./analyze/worked-around.js";
+export {
+  GUESSED_PASS_CREDIT,
+  guessedFirst,
+  shakedownScore,
+  WORKED_AROUND_PASS_CREDIT,
+} from "./analyze/score.js";
 export {
   checkKind,
   loadRunSummary,
@@ -51,6 +55,11 @@ export {
   type SummarizeInput,
   summarizeRun,
 } from "./analyze/summary.js";
+export {
+  type WorkedAround,
+  type WorkedAroundInput,
+  workedAround,
+} from "./analyze/worked-around.js";
 export {
   type CheckOptions,
   type CheckPhase,

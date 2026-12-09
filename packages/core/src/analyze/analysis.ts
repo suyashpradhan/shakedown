@@ -140,7 +140,11 @@ export async function analyzeCheck(options: AnalyzeCheckOptions): Promise<CheckA
 
   const runsPerTask: Record<string, number> = {};
   for (const s of summaries) runsPerTask[s.taskId] = (runsPerTask[s.taskId] ?? 0) + 1;
-  const { findings } = clusterFindings(classifications, { runsPerTask });
+  // Worked-around passes become findings by rule (ADR 0078). They stay out of
+  // `classifications`, which is the failed runs'.
+  const { findings } = clusterFindings([...classifications, ...summaries.flatMap(workaround)], {
+    runsPerTask,
+  });
 
   const analysis = CheckAnalysisSchema.parse({
     schemaVersion: SCHEMA_VERSION,
@@ -161,6 +165,31 @@ export async function analyzeCheck(options: AnalyzeCheckOptions): Promise<CheckA
   const path = join(checkDir, ANALYSIS_FILE);
   writeAtomic(path, `${JSON.stringify(analysis, null, 2)}\n`);
   return { analysis, path };
+}
+
+/** A worked-around pass as a rule classification, so it groups by its page like any finding. */
+function workaround(summary: RunSummary): RunClassification[] {
+  const found = summary.workedAround;
+  if (summary.status !== "pass" || found === undefined) return [];
+  return [
+    {
+      status: "classified",
+      runId: summary.runId,
+      taskId: summary.taskId,
+      category: "docs_contradict_code",
+      confidence: "high",
+      source: "rule",
+      rule: "worked_around",
+      rootCause: found.quote,
+      explanation: `The agent read ${found.sourceFile}, said the docs and the code differ, and passed by following the code.`,
+      evidence: [`S${found.step}`],
+      ...(found.page === undefined ? {} : { docsPage: found.page }),
+      failureStep: found.step,
+      unknownCitations: [],
+      costUsd: 0,
+      cached: false,
+    },
+  ];
 }
 
 function readPageMap(path: string): PageMap | undefined {

@@ -13,7 +13,7 @@ function step<K extends TrajectoryStep["kind"]>(
   second: number,
   s: Omit<Extract<TrajectoryStep, { kind: K }>, "index" | "at">,
 ): TrajectoryStep {
-  return { index: index++, at: at(second), ...s } as TrajectoryStep;
+  return { index: index++, at: at(second), ...s } as unknown as TrajectoryStep;
 }
 const say = (second: number, text: string) =>
   step<"message">(second, { kind: "message", role: "assistant", text });

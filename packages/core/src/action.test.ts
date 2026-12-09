@@ -125,6 +125,27 @@ describe("the pull request comment", () => {
     expect(body.match(/^- \*\*/gm)).toHaveLength(1);
   });
 
+  it("puts passes that worked around wrong docs in their own section, first (ADR 0078)", () => {
+    const r = result(75, 1);
+    r.analysis.findings.unshift({
+      title: "The docs and the installed package disagree: the docs say `variant`.",
+      category: "docs_contradict_code",
+      target: { kind: "docs_page", url: "https://pr-3.preview.example.test/badge.html" },
+      runs: [{}, {}, {}],
+    });
+    const body = mod.renderComment({ result: r });
+    const contradicted = body.indexOf("### Docs that contradict the code");
+    const failed = body.indexOf("### Why agents failed");
+    expect(contradicted).toBeGreaterThan(-1);
+    expect(failed).toBeGreaterThan(contradicted);
+    expect(body).toContain("Agents passed by reading the library's code");
+    expect(body).toContain(
+      "1. **The docs and the installed package disagree: the docs say `variant`.** · docs contradict code on [/badge.html](https://pr-3.preview.example.test/badge.html) · 3 runs",
+    );
+    // Numbered on its own: the failures list starts at 1 again.
+    expect(body).toContain("1. **The theming example imports a removed export**");
+  });
+
   it("says when there's no base branch result yet, and shows the previous commit when there is one", () => {
     const body = mod.renderComment({
       result: result(70),
