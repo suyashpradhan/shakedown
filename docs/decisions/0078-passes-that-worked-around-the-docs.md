@@ -1,6 +1,6 @@
 # 0078. Passes that worked around wrong docs
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-09
 - Builds on: [ADR 0047](0047-shakedown-score.md) (the Shakedown Score), [ADR 0057](0057-redactor.md) (the redactor), [ADR 0076](0076-delivery-channels.md) (the GitHub Action), [ADR 0077](0077-prompts-must-not-name-what-the-docs-teach.md) (prompt leaks)
 
@@ -100,3 +100,22 @@ The control showed something the plan had only guessed: **5 of its 6 agents read
 - **What the fixer is told:** its system prompt says such a finding's runs passed by reading the code, and asks it to make the page agree with the code. Each run shows "It passed by reading `<file>`. At R1.S12 the agent said: "…"", and, when the read printed anything, the first 1,500 characters of the source in `<source>` (new: `workedAround.sourceExcerpt`). So the fixer sees the real names, not only the agent's account of them.
 - **What the experiment measures:** for this category, a run counts as a success only if it passes **and** doesn't work around the docs (it reruns `workedAround` on each experiment run). The record says so in `measure: "pass_without_workaround"`, and the CLI, the comment and the dashboard's Experiments page say "pass without working around the docs". Other findings keep `measure: "pass"`.
 - **Tests and breaks:** the experiment counting workarounds as successes (1 fails), the success test ignoring workarounds (1), the fixer not told the quote (1), no source excerpt (1).
+
+## As built (10.5): proof on the demo
+
+Demo PR #5 (the `tone` → `variant` docs change), with its workflow pointed at `action@feat/phase-10` and 2 repeats (workflow run 48372716272, $0.13):
+
+| | Before (Phase 9) | Phase 10 |
+|---|---|---|
+| Pass rate | 100% | 100% |
+| Score | 100 | **50** (4 of 4 passes worked around) |
+| Finding | none | `docs_contradict_code` on `/badge.html`, 4 runs |
+| Fix | none | Badge page back to `tone` / `data-tone` |
+| Experiment | — | 14% → 86% of runs passed without working around the docs (+71, interval +19 to +88), improved |
+| Runs in the artifact | no | 18 (4 check + 14 experiment), redacted, no key |
+
+**Two things to watch:**
+- **The finding's title is whichever quote is most common,** and agents phrase it differently each run. This time it was "I found two things in the source that differ from the docs:". That's true, but it names nothing. Choosing the quote with the most code names would read better.
+- **The redactor replaced 78,054 "emails" in the runs.** These are almost certainly author addresses in npm registry JSON, not the user's. The redaction is right to remove them, but it makes the bundle bigger than needed. Slimming registry traffic like model traffic is a follow-up.
+
+**Phase 10 spend:** $0.03 (negative control) + $0.13 (this run) = $0.16. OpenRouter left: $4.75.

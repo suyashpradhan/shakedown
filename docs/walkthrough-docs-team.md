@@ -57,6 +57,18 @@ Lessons:
 - **Tasks that only the docs can answer catch the most:** an install path, an endpoint, a config key. Nothing in the sandbox can stand in for them, so #3 was caught.
 - **Keep the runs.** The Action uploads `check.json` and the analysis, but not the runs' transcripts. Without them, neither PR #2 nor PR #5 could be explained from the Action alone.
 
+## Catching it (Phase 10)
+
+Phase 10 turned what the transcripts showed into a signal: a pass where the agent read the docs, then the library's source, then said the two differ. Such a pass becomes a finding on the page and counts half in the score ([ADR 0078](decisions/0078-passes-that-worked-around-the-docs.md)).
+
+I ran [pull request #5](https://github.com/suyashpradhan/shakedown-demo-docs/pull/5) again, with the Phase 10 Action and 2 runs per task. The comment now says:
+
+- **Score 50 / 100, ▼ -50 vs the base branch,** though 100% of runs still passed.
+- **"Docs that contradict the code":** `/badge.html`, all 4 runs, with the agent's own sentence.
+- **A tested fix:** the fixer read the agents' words and the start of the library's source. It renamed `variant` back to `tone` and `data-variant` back to `data-tone` on the Badge page. With the fix, the share of runs that passed **without** working around the docs went from 14% to 86% (+71 points, 95% interval +19 to +88).
+
+The report artifact now holds every run, redacted, so the next surprise can be explained from CI. The whole check cost $0.13.
+
 ## Try it
 
 - [Set up the Action](github-action.md) on your docs repository.
