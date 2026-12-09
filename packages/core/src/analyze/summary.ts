@@ -19,6 +19,7 @@ import { matchesHttpCheck } from "../checks.js";
 import { looksLikeSpec } from "../docs/discover.js";
 import { stepLine } from "../judge/evidence.js";
 import type { RunStore } from "../run-store.js";
+import { workedAround } from "./worked-around.js";
 
 // A run, summarized for analysis (ADR 0037). Computed in code from the run's
 // files, so it costs nothing, is the same every time, and can be tested. The
@@ -127,6 +128,19 @@ export function summarizeRun(input: SummarizeInput): RunSummary {
   };
   if (verdict.status === "fail" || verdict.status === "incomplete") {
     summary.failure = locateFailure(input, failed, target, stepOf, events);
+  }
+  if (verdict.status === "pass") {
+    const docsUrl = manifest.target.docsUrl;
+    const found = workedAround({ trajectory: steps, http: input.http, docsUrl });
+    if (found !== undefined) {
+      summary.workedAround = {
+        quote: found.quote,
+        sourceFile: found.sourceFile,
+        ...(found.page === undefined ? {} : { page: new URL(found.page, docsUrl).href }),
+        step: found.stepIndex,
+        ...(found.sourceExcerpt === undefined ? {} : { sourceExcerpt: found.sourceExcerpt }),
+      };
+    }
   }
   return summary;
 }

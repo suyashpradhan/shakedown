@@ -145,6 +145,7 @@ export async function runGeneration(options: RunGenerationOptions): Promise<Gene
       stage: "prove",
       taskId: task.manifest.id,
       whyDocsNeeded: task.whyDocsNeeded,
+      ...leaksField(task.promptLeaks),
       docsPages: task.manifest.docsPages,
       repaired: false,
       runIds: [],
@@ -229,6 +230,8 @@ export async function runGeneration(options: RunGenerationOptions): Promise<Gene
       }
       record.title = result.task.manifest.title;
       record.whyDocsNeeded = result.task.whyDocsNeeded;
+      record.promptLeaks = result.task.promptLeaks;
+      if (record.promptLeaks.length === 0) delete record.promptLeaks;
       record.docsPages = result.task.manifest.docsPages;
       return result.task;
     } catch (error) {
@@ -317,4 +320,9 @@ function writeSolution(dir: string, task: GeneratedTask): void {
     commands: task.solution.commands,
   };
   writeAtomic(join(dir, `${task.manifest.id}.json`), `${JSON.stringify(solution, null, 2)}\n`);
+}
+
+/** The record's promptLeaks field: left out when the prompt gives nothing away. */
+function leaksField(leaks: readonly string[]): { promptLeaks?: string[] } {
+  return leaks.length === 0 ? {} : { promptLeaks: [...leaks] };
 }

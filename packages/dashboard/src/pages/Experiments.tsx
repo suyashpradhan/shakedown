@@ -123,8 +123,8 @@ function MeasuredBody({ bundle, record }: { bundle: ReportBundle; record: Measur
   return (
     <>
       <div className="grid gap-3 sm:grid-cols-3">
-        <Arm label="Without the fix" tally={record.baseline} />
-        <Arm label="With the fix" tally={record.fix} />
+        <Arm label="Without the fix" tally={record.baseline} measure={record.measure} />
+        <Arm label="With the fix" tally={record.fix} measure={record.measure} />
         <div>
           <p className="font-mono text-xs text-dim">Lift</p>
           <p className="font-mono text-lg">{record.lift ? liftText(record.lift) : "—"}</p>
@@ -204,13 +204,26 @@ function tallyText(t: ArmTally): string {
   }`;
 }
 
-function Arm({ label, tally }: { label: string; tally: ArmTally }) {
+function Arm({
+  label,
+  tally,
+  measure,
+}: {
+  label: string;
+  tally: ArmTally;
+  measure?: "pass" | "pass_without_workaround" | undefined;
+}) {
   const rate = tally.counted > 0 ? tally.passed / tally.counted : null;
   return (
     <div>
       <p className="font-mono text-xs text-dim">{label}</p>
       <p className="font-mono text-lg">
-        {tally.passed} / {tally.counted} <span className="text-sm text-dim">passed</span>
+        {tally.passed} / {tally.counted}{" "}
+        <span className="text-sm text-dim">
+          {measure === "pass_without_workaround"
+            ? "passed without working around the docs"
+            : "passed"}
+        </span>
       </p>
       <RateBar rate={rate} />
       {tally.errors > 0 ? (

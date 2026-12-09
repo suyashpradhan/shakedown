@@ -247,6 +247,35 @@ describe("runCheckSession with committed tasks (ADR 0076)", () => {
   });
 });
 
+describe("runCheckSession and prompt leaks (ADR 0077)", () => {
+  it("puts what a committed task's prompt gives away in its summary", async () => {
+    const loaded = project();
+    const committed = loadTask(
+      writeTaskFolder(join(work, "committed"), {
+        manifest: manifest({ id: "alpha", docsPages: ["https://open-meteo.test/en/docs"] }),
+        prompt: "Print temperature_2m and the current temperature.\n",
+      }),
+    );
+    const result = await runCheckSession(
+      options(loaded, {
+        startUrl: "https://preview.open-meteo.test/en/docs",
+        tasks: [committed],
+        readDocs: async (url) =>
+          ({
+            startUrl: url,
+            discovery: "links",
+            truncated: false,
+            pages: [{ url, markdown: "Ask for `temperature_2m` in `current`." }],
+            skipped: [],
+          }) as never,
+        runAll: fakeRunAll(() => ({ status: "pass", pages: [] })),
+      }),
+    );
+    expect(result.check.tasks[0]?.promptLeaks).toEqual(["temperature_2m"]);
+    expect(CheckSessionSchema.parse(result.check)).toEqual(result.check);
+  });
+});
+
 /** A fixer stand-in: an AGENTS.md for any finding, at $0.03. */
 const agentsFixer: RunCheckSessionOptions["createFixer"] = () => async (input) => ({
   status: "proposed",

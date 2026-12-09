@@ -32,7 +32,8 @@ const MAX_OUTPUT_TOKENS = 1500;
 export const CLASSIFIER_LIMITS = { docsChars: 30_000, pages: 6 } as const;
 
 export const ClassifierWireSchema = z.object({
-  category: FindingCategorySchema,
+  /** Only failed runs come here: `docs_contradict_code` is for passes, by rule (ADR 0078). */
+  category: FindingCategorySchema.exclude(["docs_contradict_code"]),
   confidence: z.enum(["high", "medium", "low"]),
   rootCause: z.string().describe("The root cause in one sentence"),
   explanation: z

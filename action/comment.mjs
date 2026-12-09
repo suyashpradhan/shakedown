@@ -118,7 +118,11 @@ function liftText(/** @type {any} */ experiment) {
       : experiment.outcome === "worse"
         ? "❌ worse"
         : "inconclusive";
-  return `${percent(baselineRate)} → ${percent(fixRate)} of runs passed (${points(lift)} points, 95% interval ${points(low)} to ${points(high)}): ${verdict}`;
+  const what =
+    experiment.measure === "pass_without_workaround"
+      ? "passed without working around the docs"
+      : "passed";
+  return `${percent(baselineRate)} → ${percent(fixRate)} of runs ${what} (${points(lift)} points, 95% interval ${points(low)} to ${points(high)}): ${verdict}`;
 }
 
 function fixBlock(/** @type {any} */ fix, /** @type {any[]} */ experiments) {
@@ -220,11 +224,48 @@ export function renderComment({ result, sha, baseline, previous, runUrl, failure
     parts.push("", "</details>", "");
   }
 
-  if (findings.length > 0) {
+  const leaky = tasks.filter((/** @type {any} */ t) => (t.promptLeaks?.length ?? 0) > 0);
+  if (leaky.length > 0) {
+    parts.push(
+      `<details><summary>⚠ ${leaky.length} ${leaky.length === 1 ? "task" : "tasks"} may not catch a docs change</summary>`,
+      "",
+      `${leaky.length === 1 ? "Its prompt names" : "Their prompts name"} what the docs should teach, so the agent doesn't need the docs for it, and a change there can't fail ${leaky.length === 1 ? "the task" : "them"}:`,
+      "",
+      ...leaky.map(
+        (/** @type {any} */ t) =>
+          `- **${escapeMarkdown(t.title)}** (\`${t.taskId}\`): ${t.promptLeaks.map((/** @type {string} */ n) => `\`${n.replace(/`/g, "")}\``).join(", ")}`,
+      ),
+      "",
+      "Describe the goal in the task's `prompt.md` instead, unless a developer would already know the name.",
+      "",
+      "</details>",
+      "",
+    );
+  }
+
+  // Passes that had to ignore the docs (ADR 0078) first: the pass rate hides them.
+  const contradicted = findings.filter(
+    (/** @type {any} */ f) => f.category === "docs_contradict_code",
+  );
+  const failed = findings.filter((/** @type {any} */ f) => f.category !== "docs_contradict_code");
+  if (contradicted.length > 0) {
+    parts.push(
+      "### Docs that contradict the code",
+      "",
+      "Agents passed by reading the library's code, because these pages disagree with it. In their words:",
+      "",
+    );
+    parts.push(...contradicted.slice(0, MAX_FINDINGS).map(findingLine));
+    if (contradicted.length > MAX_FINDINGS) {
+      parts.push(`\n…and ${contradicted.length - MAX_FINDINGS} more in the full report.`);
+    }
+    parts.push("");
+  }
+  if (failed.length > 0) {
     parts.push("### Why agents failed", "");
-    parts.push(...findings.slice(0, MAX_FINDINGS).map(findingLine));
-    if (findings.length > MAX_FINDINGS) {
-      parts.push(`\n…and ${findings.length - MAX_FINDINGS} more in the full report.`);
+    parts.push(...failed.slice(0, MAX_FINDINGS).map(findingLine));
+    if (failed.length > MAX_FINDINGS) {
+      parts.push(`\n…and ${failed.length - MAX_FINDINGS} more in the full report.`);
     }
     parts.push("");
   }

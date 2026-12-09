@@ -16,6 +16,7 @@ import {
 } from "@shakedownhq/schemas";
 import { writeAtomic } from "../atomic-write.js";
 import { readJsonFile } from "../json-file.js";
+import { findPromptLeaks, namesFromWhyDocsNeeded, type PromptLeak } from "../prompt-leaks.js";
 import { loadTask, TASK_FILE, type Task } from "../tasks.js";
 import { GENERATED_DIR, GENERATION_FILE } from "./generation.js";
 
@@ -200,6 +201,7 @@ export function describeTask(
     "Prompt (what the agent is asked):",
     indent(task.prompt.trimEnd()),
     "",
+    ...leakLines(task.prompt, record.whyDocsNeeded),
     "Checks:",
     ...manifest.checks.map(
       (check) => `  - ${check.id}: ${check.description}\n    ${checkDetail(check)}`,
@@ -235,6 +237,33 @@ export function describeTask(
     lines.push("  Commands:", ...solution.commands.map((c) => `    $ ${c}`));
   }
   return `${lines.join("\n")}\n\n`;
+}
+
+/**
+ * What the prompt gives away that whyDocsNeeded says only the docs teach
+ * (ADR 0077): code-shaped names first, then plain words, which may just be
+ * English. Nothing when it gives nothing away.
+ */
+export function leakLines(prompt: string, whyDocsNeeded: string | undefined): string[] {
+  if (whyDocsNeeded === undefined) return [];
+  const leaks = findPromptLeaks(prompt, namesFromWhyDocsNeeded(whyDocsNeeded));
+  const names = (kind: PromptLeak["kind"]) =>
+    leaks
+      .filter((l) => l.kind === kind)
+      .map((l) => l.name)
+      .join(", ");
+  const lines: string[] = [];
+  if (names("identifier") !== "") {
+    lines.push(
+      `⚠ The prompt names what the docs should teach: ${names("identifier")}. The agent doesn't need the docs for ${leaks.filter((l) => l.kind === "identifier").length === 1 ? "it" : "them"}, so a docs change there can't fail this task. Edit prompt.md to describe the goal instead, unless a developer would already know ${leaks.filter((l) => l.kind === "identifier").length === 1 ? "the name" : "the names"}.`,
+    );
+  }
+  if (names("word") !== "") {
+    lines.push(
+      `? The prompt uses words the docs define: ${names("word")}. Fine if it's plain English; a giveaway if it's the API's name for the thing.`,
+    );
+  }
+  return lines.length === 0 ? [] : [...lines, ""];
 }
 
 function checkDetail(check: CheckSpec): string {
