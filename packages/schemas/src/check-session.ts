@@ -39,6 +39,11 @@ export const CheckTaskSummarySchema = z.strictObject({
   docsPagesRead: z.number().nonnegative().nullable(),
   /** Passing runs that read no docs page: the model may have known the API already. */
   passedWithoutDocs: z.int().nonnegative(),
+  /**
+   * Code-shaped names the prompt gives away that the docs should teach (ADR
+   * 0077): a docs change there can't fail this task. Absent when none.
+   */
+  promptLeaks: z.array(z.string()).optional(),
 });
 export type CheckTaskSummary = z.infer<typeof CheckTaskSummarySchema>;
 

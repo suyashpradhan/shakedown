@@ -4,7 +4,8 @@ Shakedown's GitHub Action runs your committed tasks against a pull request's doc
 
 - **the Shakedown Score**, and its change from the base branch;
 - **why agents failed**, grouped into findings with the page to fix;
-- **fixes it wrote and tested**: each with its diff and how much it raised the pass rate.
+- **fixes it wrote and tested**: each with its diff and how much it raised the pass rate;
+- **tasks that may not catch a docs change**, collapsed: committed tasks whose prompts name what their docs pages teach ([ADR 0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md)).
 
 The comment updates in place on every new commit, and shows the previous commit's score next to the new one. The job only fails if you ask it to.
 
@@ -94,4 +95,4 @@ A push to the base branch runs the same check and saves its result as the `shake
 
 ## The report
 
-Each run uploads the check's folder as the `shakedown-report-<attempt>` artifact (kept 14 days): `check.json`, the analysis, the fixes and the experiments ([formats](report-format.md)). The comment links to the workflow run.
+Each run uploads the check's folder as the `shakedown-report-<attempt>` artifact (kept 14 days): `check.json`, the analysis, the fixes and the experiments ([formats](report-format.md)). It also holds every run, as the share bundle `shakedown share --dry-run` writes: each agent's steps, its requests to the product and its code changes. Keys, emails and home paths are redacted, and model traffic is left out ([ADR 0078](decisions/0078-passes-that-worked-around-the-docs.md)). Open it with `shakedown view --share <file>`. If redaction fails, the Action warns and uploads the report without runs. The comment links to the workflow run.

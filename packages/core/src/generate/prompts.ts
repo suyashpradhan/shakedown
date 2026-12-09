@@ -47,7 +47,8 @@ export function systemPrompt(keys: readonly KeyInfo[], profile: SandboxProfile =
 What makes a good task:
 - It is something a developer would really ask for, with a clear, checkable result.
 - It hinges on something specific the docs teach and a model may not know from training: an exact parameter or endpoint, a newer feature, a required header, a data format. Say what in whyDocsNeeded. Avoid tasks any model can do from memory.
-- The prompt reads like a developer's message. It names the file to write and the exact output format, so checks can match it. It does not name endpoints or parameters unless a developer would already know them: finding them in the docs is what is being tested.
+- The prompt reads like a developer's message. It names the file to write and the exact output format, so checks can match it.
+- The prompt says what the developer wants, not how the product does it. Finding the endpoint, parameter, prop, field or function in the docs is what is being tested, so the prompt never names one that whyDocsNeeded lists. Write "an unread count as a red badge", not "a Badge with tone danger"; "departures that are running late", not "where expectedDepartureTime is after aimedDepartureTime". Output formats use plain labels too: "<departure time>", not "<aimedDepartureTime>". Name only what the developer would already know: the product, the file to write, the task's own inputs.
 
 The sandbox the agent works in:
 - ${SANDBOX_DESCRIPTIONS[profile]} The working folder starts empty.

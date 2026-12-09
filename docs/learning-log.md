@@ -6559,7 +6559,7 @@ A real demo repository, [shakedown-demo-docs](https://github.com/suyashpradhan/s
 
 ### What I learned
 
-- **My first regression wasn't caught, and that's the most useful result.** Renaming the Badge's `tone` prop to `variant` in the docs scored 100. The agent's own test printed the wrong value, so it read the package source, found `tone` and passed. Outcome scoring measures whether agents *succeed*, not whether the docs are *right*. A wrong page that agents can route around passes. I wrote that limit into the walkthrough and the explainer instead of hiding it. The explainer's example had claimed exactly this case ("uses a prop that was removed"), so I changed it to the case we can show.
+- **My first regression wasn't caught, and that's the most useful result.** Renaming the Badge's `tone` prop to `variant` in the docs scored 100. At first I wrote that the agent read the package source and found `tone`. That was a guess presented as fact: the transcript wasn't kept, and both task prompts already say "tone". The likelier cause is the prompt giving away the answer. Corrected in a follow-up, after a scan of 370 local runs found no agent that read package source at all. The lesson is about evidence as much as tasks: a claim about what an agent did needs its transcript. The explainer's example had claimed exactly this case ("uses a prop that was removed"), so I changed it to the case we can show.
 - **Pick regressions only the docs can answer.** Install paths, API endpoints and config keys have no other source of truth inside the sandbox, so agents can't work around them.
 - **Fixes lean on the tasks.** The analysis knew the right file name partly from the task's checks. That's fair, since committed tasks are the team's ground truth. It's also why fixes are tested and shown as diffs, not applied.
 - **Small samples are honest when labelled.** +43 points with a 95% interval of –5 to +75 is shown as "inconclusive". That's right with one run per task, and the comment says so.
@@ -6572,7 +6572,7 @@ A real demo repository, [shakedown-demo-docs](https://github.com/suyashpradhan/s
 **Model answer:**
 - **It defines what the score means.** It measures whether agents succeed with the docs, not whether every sentence is true. Saying so stops users over-trusting a 100.
 - **It tells teams how to write tasks.** Aim them at what only the docs can answer: install, endpoints, config.
-- **It points to the next feature.** Flag passes where the agent read the package's source after a failed check: a "worked around the docs" signal, like the existing discount for passes that needed failed requests first.
+- **It points to task quality.** A prompt that names the API it tests ("tone danger") can't catch a docs regression in that API. `shakedown review` could flag prompts that use identifiers the docs define.
 
 ## Phase 9 plan: tasks that make the agent read the docs (ADR 0077)
 
@@ -6592,3 +6592,124 @@ Phase 9 was going to detect passes where the agent worked around wrong docs by r
 - **It's repeatable and free,** so it can run on every review and every check without a budget.
 - **The data is already there:** the writer records what only the docs teach, and committed tasks list their docs pages.
 - **It warns rather than blocks.** Some names are fair, so a person decides. Paraphrases slip through, and the demo proof shows whether that matters before paying for a model judge.
+
+## Step 9.1: the leak finder (ADR 0077)
+
+`findPromptLeaks` finds names in a task's prompt that the task's own record says only the docs teach. It's a pure function: no model calls, the same answer every time.
+
+### What I learned
+
+- **Measure precision before using a detector.** The first rules flagged 21 names, and only 6 were real giveaways. Labelling by hand showed where the noise came from: plain words such as `date`, and names inside ids such as `NSR:StopPlace:59872`.
+- **The shape of a name says a lot.** All 8 code-shaped names (`showZero`, `aimedDepartureTime`) were giveaways. Only 1 of 6 plain words was. So the two kinds are reported apart, and only code-shaped ones will drive repairs.
+- **The motivating case is the hard one.** `tone` is a plain English word, so it lands in the weaker kind. Shipping the rule that catches `tone` would have meant five false alarms for one hit.
+- **A fix that removes noise can also remove signal.** Skipping output placeholders cleared three `<gameId>` flags, and also hid two real GraphQL field leaks. The rescan caught it, so I undid it.
+- **A break that passes can mean the test is weak.** The heading rule's test used `Badge`, which never became a name in the first place. Breaking the rule changed nothing, so the test got a case where the rule matters.
+
+### Interview question
+
+**Q: Your leak detector is right 8 times out of 8 for code-shaped names, but misses the plain word that started the project. Why ship it?**
+
+**Model answer:**
+- **Precision decides whether people trust a warning.** A warning that is wrong 5 times in 6 trains people to ignore it, which would hide the 8 real leaks too.
+- **Plain words aren't dropped, just ranked lower.** They're shown as hints for a person to judge, not used for automatic repairs.
+- **The real fix for `tone` is how prompts are written,** which 9.2's rule and example address. The demo proof rewrites those prompts by hand, so the claim gets tested either way.
+
+## Step 9.2: the task writer avoids leaks (ADR 0077)
+
+The task writer is told not to name what its own `whyDocsNeeded` lists. A prompt that still names a code-shaped one goes back once, and the names that survive are recorded in `generation.json`.
+
+### What I learned
+
+- **A new check must not make things worse.** The leak repair runs on tasks that already passed validation. If it failed and the task were dropped, the check would cost tasks that used to be accepted. So the first version is kept whenever the repair goes wrong, and three tests cover the ways it can.
+- **Examples teach better than rules.** The old rule ("don't name parameters unless a developer would know them") was already there and broken 30% of the time. The new one shows the change: "a red badge", not "tone danger".
+- **Wiring code finds bugs in the code it uses.** The first fake-model test used `temperature_2m`, and the repair never ran: 9.1 didn't treat a digit after `_` as code-shaped. Unit tests of the finder alone hadn't hit it.
+- **Optional fields keep old records readable.** `promptLeaks` is optional rather than defaulted, so every existing `generation.json` and test fixture stays valid, and "absent" reads as "none found".
+
+### Interview question
+
+**Q: Why record leaks that survive the repair instead of rejecting the task?**
+
+**Model answer:**
+- **The task is still valid and proven,** and proving it cost money. A leak makes it weaker at catching regressions, not wrong.
+- **A person decides with the evidence.** `generation.json` and, in 9.3, `shakedown review` show what the prompt gives away, and the reviewer can edit or delete the task.
+- **Rejecting would hide the problem.** The writer would quietly produce fewer tasks, and nobody would learn which docs facts are hard to describe without their names.
+
+## Step 9.3: leaks shown where people decide (ADR 0077)
+
+`shakedown review`, `shakedown check` and the Action's comment now show tasks whose prompts give away what the docs should teach. Committed tasks, which have no `whyDocsNeeded`, are checked against names their own docs pages define.
+
+### What I learned
+
+- **A second source of truth needs its own precision check.** Names from docs pages flagged 9, and only 3 were giveaways. The 9.1 numbers didn't carry over, because the data was different: install commands, file names, other libraries' imports, the site's own name.
+- **Find the "product" from the docs themselves.** The package the pages import from most is the product's. Anything imported from elsewhere, like `react-dom/server`, is someone else's. A tie means "don't know", so nothing is skipped.
+- **Check that the break-check script undoes its breaks.** In zsh, `for f in $FILES` loops once over the whole string, so no backup was made and nothing was restored. The breaks piled up, and the failure counts grew instead of resetting. Now the script uses an array, refuses to run without a backup, and compares every file with its backup at the end.
+- **Show the same thing the same way everywhere.** One field, `promptLeaks`, goes from the generation record into `check.json`. So the CLI, the comment and later the dashboard all read one place.
+
+### Interview question
+
+**Q: How do you test a heuristic like "names the docs define" without hand-labelling forever?**
+
+**Model answer:**
+- **Label once, on real data, and keep the numbers.** 32 local tasks, with every flag labelled by hand: 3 of 9 before the rules, 3 of 3 after.
+- **Turn each false-alarm cause into a unit test and a break check,** so a later change can't bring it back quietly.
+- **Favour precision for warnings.** A warning that is right every time gets read; recall can grow later as new causes are found.
+
+## Step 9.4: the demo proof, and what it showed instead (ADR 0077)
+
+I rewrote the demo's prompts so they name nothing the docs teach, then redid the `tone` → `variant` docs change. It still scored 100. This time I got transcripts, by rerunning locally: every agent read the docs, then read the package's source, said they disagree, and used the code's name.
+
+### What I learned
+
+- **Get the evidence before writing the story.** In 8.6 I guessed "the agent read the source", then corrected it to "probably the prompt". Both were guesses. Four transcripts settled it in minutes for $0.02: with leaky prompts the agent didn't need to look, and with clean prompts it looked in both places and trusted the code.
+- **A scan answers the question it was run on.** "0 of 370 runs read package source" was true, but those tasks gave the names away, so no agent needed to. I used that scan to drop an idea it couldn't rule out.
+- **For libraries, the sandbox holds a second source of truth.** Installed packages ship readable source. A pass rate can't tell "the docs were right" from "the docs were wrong and the agent read the code". The transcript can, and agents even say it.
+- **CI artifacts must carry the evidence.** The Action uploaded scores and findings but not runs, so both surprising results needed a local rerun to explain.
+- **A failed proof is still a result.** The done-when wasn't met, and the write-up says so plainly, with the cause and what to build next.
+
+### Interview question
+
+**Q: You built a feature to catch a docs regression, and the regression still scored 100. What did you do?**
+
+**Model answer:**
+- **Got transcripts instead of theorising.** Reran the same tasks and model locally, where runs are kept, and read what the agents did.
+- **Separated the two causes.** The prompt leak was real: fixed prompts made agents read 4 docs pages a run. A second path remained: the package's source.
+- **Kept what works and named what's missing.** The leak checks stay. The next step is a "docs contradict the code" signal, which agents already state in plain words. CI should also upload transcripts so this can be explained without a local rerun.
+
+## Phase 10 plan: passes that worked around wrong docs (ADR 0078)
+
+The 9.4 proof showed that agents read the installed package's source when the docs are wrong, say so, and pass. Phase 10 turns that into a finding with a lower score and a tested fix.
+
+### What I learned
+
+- **Measure the signal before designing it,** again. 220 local runs: "the docs differ" alone flags 12 runs, and only 4 are real. A source read alone flags 4, and all 4 are real. Both together: 4 of 4. Without the scan I'd have built the statement rule, and 2 in 3 of its flags would be wrong.
+- **The scan's blind spot is in the plan.** It has no runs on correct docs where agents read the source anyway, so the first build step runs that negative control before the score changes.
+- **My shell keeps teaching the same lesson.** zsh didn't split `$roots` into folders, the same as in 9.3. The scan reported 0 runs, which was obviously wrong, so it was caught at once.
+
+### Interview question
+
+**Q: Why should a passing run lower the score?**
+
+**Model answer:**
+- **The score measures whether the docs let agents succeed.** A pass that needed the docs to be ignored is evidence the docs are wrong, and a human reading them would have been misled.
+- **It still counts for something:** 0.5, because the product works and a careful agent got there. A failure counts 0.
+- **It's shown with the agent's own words,** so a team can see exactly why the score dropped, and the fix is tested by whether fewer agents need to work around the page.
+
+## Phase 10: passes that worked around wrong docs (ADR 0078)
+
+The `tone` → `variant` regression that scored 100 twice now scores 50. The PR comment names the Badge page in the agent's own words, and a tested fix renames it back (+71 points of runs passing without a workaround).
+
+### What I learned
+
+- **The negative control changed the design.** 5 of 6 agents read the library source on *correct* docs. A "read the source" signal alone would have flagged most good runs. The agent's sentence is what makes it precise.
+- **Real runs find the cases you don't imagine.** One agent never installed the package: it unpacked the tarball in `/tmp`. Another read the Badge page only after the source. Both were found by scanning the 4 runs, not by thinking.
+- **Reuse the shape that already exists.** Making a worked-around pass a rule classification meant the fixer, experiments, comment and dashboard handled it with small changes. The one thing to keep apart was `analysis.classifications`, which every consumer reads as "failed runs".
+- **Measure what the fix changes.** The pass rate was already 100%, so the experiment counts passes without a workaround instead. Otherwise every fix for this finding would look useless.
+
+### Interview question
+
+**Q: How do you test docs whose answer is also in the code?**
+
+**Model answer:**
+- **Agents read the code when the docs are wrong,** and they say so. The pass rate hides it; the transcript doesn't.
+- **Flag the sequence:** a docs read, a source read, then a statement that they differ. Measured on 226 runs plus a negative control: 4 of 4 real cases, no false alarms.
+- **Count those passes half and test the fix on clean passes.** On the demo the score dropped 100 → 50, and the fix took clean passes from 14% to 86%.

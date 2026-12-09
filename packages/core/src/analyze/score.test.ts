@@ -1,6 +1,6 @@
 import type { RunClassification, RunSummary } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
-import { guessedFirst, shakedownScore } from "./score.js";
+import { guessedFirst, shakedownScore, WORKED_AROUND_PASS_CREDIT } from "./score.js";
 
 let n = 0;
 function run(
@@ -159,5 +159,34 @@ describe("shakedownScore", () => {
     expect(shakedownScore([], [])).toBeNull();
     const defect = run("a", "fail");
     expect(shakedownScore([run("a", "error"), defect], [blame(defect, "task_defect")])).toBeNull();
+  });
+});
+
+describe("shakedownScore: passes that worked around wrong docs (ADR 0078)", () => {
+  const worked = (s: RunSummary): RunSummary => ({
+    ...s,
+    workedAround: {
+      quote: "The docs differ from the code.",
+      sourceFile: "node_modules/x",
+      step: 3,
+    },
+  });
+
+  it("counts them half, ahead of a guess, and says how many", () => {
+    expect(WORKED_AROUND_PASS_CREDIT).toBe(0.5);
+    const score = shakedownScore(
+      [worked(run("t", "pass", { failedBeforeFirstHit: 2 })), run("t", "pass")],
+      [],
+    );
+    expect(score).toMatchObject({ value: 75, passed: 2, guessed: 0, workedAround: 1 });
+  });
+
+  it("gives every task the same weight with them too", () => {
+    const score = shakedownScore([worked(run("a", "pass")), run("b", "pass")], []);
+    expect(score?.tasks).toEqual([
+      { taskId: "a", value: 50, counted: 1 },
+      { taskId: "b", value: 100, counted: 1 },
+    ]);
+    expect(score?.value).toBe(75);
   });
 });

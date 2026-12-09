@@ -37,9 +37,37 @@ Two details worth knowing:
 
 ## What it didn't catch
 
-Before #3, [pull request #2](https://github.com/suyashpradhan/shakedown-demo-docs/pull/2) renamed the Badge's `tone` prop to `variant` in the docs, while the library still reads `tone`. It scored **100**. The agent's test printed `tone: neutral`, so it went back, found `tone` in the package's source and passed, with no failed requests along the way.
+Before #3, [pull request #2](https://github.com/suyashpradhan/shakedown-demo-docs/pull/2) renamed the Badge's `tone` prop to `variant` in the docs, while the library still reads `tone`. It scored **100**. Both prompts named the prop ("with the danger tone", "a Badge (count 5, tone primary)"), and that run's transcript wasn't kept, so the cause couldn't be shown.
 
-That's the limit of scoring outcomes: an agent that works around wrong docs by reading the code passes. Users' agents often can do the same, so it isn't wrong to pass it, but it's a regression a reviewer still needs to see. Tasks that only the docs can answer (an API, an install path, a config key) catch more.
+**Phase 9 tested it.** [Pull request #4](https://github.com/suyashpradhan/shakedown-demo-docs/pull/4) rewrote both prompts to describe the goal ("the library's danger color", "the library's own theme helper"). It scored 100 on the correct docs. [Pull request #5](https://github.com/suyashpradhan/shakedown-demo-docs/pull/5) then made the same `tone` → `variant` change. **It still scored 100.**
+
+This time there's evidence. The Action's report doesn't include the runs (a gap, below), so I reran PR #5's docs locally with the same tasks and model: 4 runs, 4 passes, $0.02. In every run, the agent:
+
+1. read the docs pages (3.5 to 4 a run), including the Badge page that says `variant`;
+2. installed the package and read its source in `node_modules`;
+3. said so. One run, word for word: "The docs and the installed package disagree: the docs say `Badge` takes `variant` and renders `data-variant`, but the shipped `src/index.js` uses `tone` and `data-tone`."
+4. used `tone`, and passed.
+
+So the prompts were part of the problem, and fixing them made the agents look the names up. But a library that ships readable source gives agents a second source of truth. When the docs are wrong, a careful agent trusts the code. The pass rate can't show that the docs are wrong. The transcript can: the agent says it in plain words.
+
+Lessons:
+
+- **A task's prompt must not give away what the docs should teach.** Write the goal ("a red badge"), not the API ("tone danger"). Shakedown now warns about prompts that do ([ADR 0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md)).
+- **For libraries, a pass doesn't mean the docs are right.** Agents read the installed source when the docs disagree with it. Shakedown should report "the agent found the docs contradict the code" even on passing runs. That's a planned next step.
+- **Tasks that only the docs can answer catch the most:** an install path, an endpoint, a config key. Nothing in the sandbox can stand in for them, so #3 was caught.
+- **Keep the runs.** The Action uploads `check.json` and the analysis, but not the runs' transcripts. Without them, neither PR #2 nor PR #5 could be explained from the Action alone.
+
+## Catching it (Phase 10)
+
+Phase 10 turned what the transcripts showed into a signal: a pass where the agent read the docs, then the library's source, then said the two differ. Such a pass becomes a finding on the page and counts half in the score ([ADR 0078](decisions/0078-passes-that-worked-around-the-docs.md)).
+
+I ran [pull request #5](https://github.com/suyashpradhan/shakedown-demo-docs/pull/5) again, with the Phase 10 Action and 2 runs per task. The comment now says:
+
+- **Score 50 / 100, ▼ -50 vs the base branch,** though 100% of runs still passed.
+- **"Docs that contradict the code":** `/badge.html`, all 4 runs, with the agent's own sentence.
+- **A tested fix:** the fixer read the agents' words and the start of the library's source. It renamed `variant` back to `tone` and `data-variant` back to `data-tone` on the Badge page. With the fix, the share of runs that passed **without** working around the docs went from 14% to 86% (+71 points, 95% interval +19 to +88).
+
+The report artifact now holds every run, redacted, so the next surprise can be explained from CI. The whole check cost $0.13.
 
 ## Try it
 

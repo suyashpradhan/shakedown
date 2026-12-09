@@ -186,6 +186,47 @@ describe("runGeneration", () => {
     ]);
   });
 
+  describe("prompt leaks (ADR 0077)", () => {
+    const WHY = "The hourly variable is called `temperature_2m`, which only the docs list.";
+    const leaky = (title: string, commands: string[]) => {
+      const t = task(title, commands);
+      t.whyDocsNeeded = WHY;
+      t.prompt = "Write `index.js` that prints temperature_2m for Berlin as `Berlin: 3.2 °C`.";
+      return t;
+    };
+
+    it("records the leaks a kept task still has, and none for a clean one", async () => {
+      const loaded = project();
+      fake.answer = (r) => {
+        if (r.schema === "task_plan") return { json: plan("Alpha", "Beta") };
+        const title = titleOf(r.prompt);
+        return title === "Alpha"
+          ? { json: leaky("Alpha", ["node index.js # pass"]) }
+          : { json: task(title, ["node index.js # pass"]) };
+      };
+      const { generation, dir } = await generate(loaded, fakeProver([]), { count: 2 });
+      const byId = Object.fromEntries(generation.tasks.map((t) => [t.taskId, t]));
+      expect(byId.alpha?.promptLeaks).toEqual(["temperature_2m"]);
+      expect(byId.beta).not.toHaveProperty("promptLeaks");
+      expect(
+        GenerationSchema.parse(JSON.parse(readFileSync(join(dir, "generation.json"), "utf8"))),
+      ).toEqual(generation);
+    });
+
+    it("updates the leaks when a failed solution is repaired", async () => {
+      const loaded = project();
+      fake.answer = (r) => {
+        if (r.schema === "task_plan") return { json: plan("Alpha") };
+        return r.prompt.includes("- Failed: prints")
+          ? { json: task("Alpha", ["node index.js # pass"]) }
+          : { json: leaky("Alpha", ["node index.js"]) };
+      };
+      const { generation } = await generate(loaded, fakeProver([]), { count: 1 });
+      expect(generation.tasks[0]).toMatchObject({ status: "accepted", repaired: true });
+      expect(generation.tasks[0]).not.toHaveProperty("promptLeaks");
+    });
+  });
+
   it("rejects a task whose repaired solution still fails, and writes nothing", async () => {
     const loaded = project();
     fake.answer = (r) =>
