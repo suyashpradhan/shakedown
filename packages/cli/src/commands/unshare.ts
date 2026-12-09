@@ -26,7 +26,10 @@ export function registerUnshare(program: Command, ctx: CliContext): void {
     .command("unshare")
     .description("delete a share made with `shakedown share`")
     .argument("<share>", "the share's id or link")
-    .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
+    .option(
+      "-c, --config <path>",
+      "config file to use (default: the shakedown.config file here, if any)",
+    )
     .option("--token <token>", "the delete token (default: the one saved when it was shared)")
     .option(
       "--server <url>",

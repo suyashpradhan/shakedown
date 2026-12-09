@@ -24,7 +24,7 @@ You need Node.js 22.18 or newer, Docker running, and an [OpenRouter](https://ope
 npx @shakedownhq/shakedown init
 ```
 
-It writes a commented `shakedown.config.ts`, an `.env.example`, and `.gitignore` lines for `.env` and `.shakedown/`. Copy `.env.example` to `.env` and put your key in it. The key never enters the sandbox: the agent sees a placeholder, and the recording proxy swaps in the real value only on requests to OpenRouter.
+It writes a commented config (`shakedown.config.ts` in a JavaScript project, `shakedown.config.yaml` elsewhere), an `.env.example`, and `.gitignore` lines for `.env` and `.shakedown/`. Copy `.env.example` to `.env` and put your key in it. The key never enters the sandbox: the agent sees a placeholder, and the recording proxy swaps in the real value only on requests to OpenRouter.
 
 ```bash
 npx @shakedownhq/shakedown doctor

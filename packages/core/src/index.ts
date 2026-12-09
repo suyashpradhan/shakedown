@@ -109,7 +109,9 @@ export {
   type LoadedConfig,
   loadConfig,
   loadConfigOrDefaults,
+  readDataConfig,
 } from "./config.js";
+export { CONFIG_SCHEMA_URL, configJsonSchema } from "./config-json-schema.js";
 export {
   DEFAULT_MAX_PAGES,
   DEFAULT_READ_CONCURRENCY,

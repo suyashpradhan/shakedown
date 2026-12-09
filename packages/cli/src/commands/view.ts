@@ -22,7 +22,10 @@ export function registerView(program: Command, ctx: CliContext): void {
   program
     .command("view")
     .description("open the dashboard: every check, its runs, findings, fixes and experiments")
-    .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
+    .option(
+      "-c, --config <path>",
+      "config file to use (default: the shakedown.config file here, if any)",
+    )
     .option("-p, --port <n>", "port to listen on, 1 to 65535 (default: a free one)")
     .option("--no-open", "don't open a browser; just print the address")
     .option(

@@ -1,0 +1,232 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://unpkg.com/@shakedownhq/shakedown@0/config.schema.json",
+  "title": "Shakedown config",
+  "description": "shakedown.config.yaml or shakedown.config.json. Every field: https://github.com/suyashpradhan/shakedown/blob/main/docs/configuration.md",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "The JSON Schema for editor completion."
+    },
+    "tasksDir": {
+      "default": "tasks",
+      "type": "string",
+      "minLength": 1
+    },
+    "outDir": {
+      "default": ".shakedown",
+      "type": "string",
+      "minLength": 1
+    },
+    "agents": {
+      "default": ["opencode"],
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["opencode"]
+      }
+    },
+    "models": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": ["openrouter", "openai", "anthropic", "ollama", "custom"]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "protocol": {
+            "type": "string",
+            "enum": ["openai", "anthropic"]
+          },
+          "baseURL": {
+            "type": "string",
+            "format": "uri"
+          },
+          "keyEnv": {
+            "type": "string",
+            "pattern": "^[A-Z_][A-Z0-9_]*$"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "free"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "inputPerMTok": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1000
+                  },
+                  "outputPerMTok": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1000
+                  }
+                },
+                "required": ["inputPerMTok", "outputPerMTok"],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": ["provider", "id"],
+        "additionalProperties": false
+      }
+    },
+    "helperModel": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "enum": ["openrouter", "openai", "anthropic", "ollama", "custom"]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "protocol": {
+          "type": "string",
+          "enum": ["openai", "anthropic"]
+        },
+        "baseURL": {
+          "type": "string",
+          "format": "uri"
+        },
+        "keyEnv": {
+          "type": "string",
+          "pattern": "^[A-Z_][A-Z0-9_]*$"
+        },
+        "price": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "free"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "inputPerMTok": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1000
+                },
+                "outputPerMTok": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1000
+                }
+              },
+              "required": ["inputPerMTok", "outputPerMTok"],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": ["provider", "id"],
+      "additionalProperties": false
+    },
+    "repeats": {
+      "default": 1,
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20
+    },
+    "budget": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "maxUsdPerRun": {
+          "default": 2,
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 100
+        },
+        "maxUsdTotal": {
+          "default": 10,
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1000
+        }
+      },
+      "additionalProperties": false
+    },
+    "allowHosts": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::\\d{1,5})?$"
+      }
+    },
+    "judge": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "maxUsd": {
+          "default": 2,
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 100
+        }
+      },
+      "additionalProperties": false
+    },
+    "secrets": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "env": {
+            "type": "string",
+            "pattern": "^[A-Z_][A-Z0-9_]*$"
+          },
+          "hosts": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+            }
+          },
+          "methods": {
+            "default": ["GET", "HEAD", "OPTIONS"],
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "any"
+              },
+              {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]
+                }
+              }
+            ]
+          }
+        },
+        "required": ["env", "hosts"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["models"],
+  "additionalProperties": false
+}

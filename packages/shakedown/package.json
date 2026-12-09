@@ -34,10 +34,12 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./config.schema.json": "./config.schema.json"
   },
   "files": [
     "dist",
+    "config.schema.json",
     "!**/*.test.*",
     "!**/*.test-helpers.*"
   ],

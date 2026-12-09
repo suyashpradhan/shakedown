@@ -5,7 +5,13 @@ import { DEFAULT_AGENT_MODEL, loadConfig } from "@shakedownhq/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { ExitCode } from "../exit-codes.js";
 import { run } from "../program.js";
-import { configTemplate, initProject } from "./init.js";
+import {
+  CONFIG_FORMATS,
+  configTemplate,
+  initProject,
+  jsonConfigTemplate,
+  yamlConfigTemplate,
+} from "./init.js";
 
 const temps: string[] = [];
 afterEach(() => {
@@ -18,7 +24,7 @@ function temp(): string {
 }
 const read = (dir: string, name: string) => readFileSync(join(dir, name), "utf8");
 const actions = (dir: string) =>
-  Object.fromEntries(initProject(dir).files.map((file) => [file.path, file.action]));
+  Object.fromEntries(initProject(dir, "ts").files.map((file) => [file.path, file.action]));
 
 describe("initProject", () => {
   it("starts an empty folder with a config that loads, .env.example and .gitignore", async () => {
@@ -40,7 +46,7 @@ describe("initProject", () => {
 
   it("changes nothing when run again", () => {
     const dir = temp();
-    initProject(dir);
+    initProject(dir, "ts");
     const before = [".gitignore", ".env.example", "shakedown.config.ts"].map((f) => read(dir, f));
     expect(Object.values(actions(dir))).toEqual(["unchanged", "unchanged", "unchanged"]);
     expect([".gitignore", ".env.example", "shakedown.config.ts"].map((f) => read(dir, f))).toEqual(
@@ -106,7 +112,7 @@ describe("initProject", () => {
 
   it("creates a folder that doesn't exist yet", () => {
     const dir = join(temp(), "a", "b");
-    initProject(dir);
+    initProject(dir, "ts");
     expect(read(dir, "shakedown.config.ts")).toBe(configTemplate());
   });
 
@@ -117,6 +123,56 @@ describe("initProject", () => {
     expect(imports).toEqual([
       'import type { ShakedownConfigInput } from "@shakedownhq/shakedown";',
     ]);
+  });
+});
+
+// ADR 0074: the config in the format the repository already uses.
+describe("initProject formats", () => {
+  it("writes TypeScript in a folder with a package.json, YAML in any other", () => {
+    const js = temp();
+    writeFileSync(join(js, "package.json"), "{}\n");
+    expect(initProject(js).files[0]?.path).toBe("shakedown.config.ts");
+    expect(initProject(temp()).files[0]?.path).toBe("shakedown.config.yaml");
+  });
+
+  it("writes the format asked for, and each loads to the same settings", async () => {
+    const loaded = [];
+    for (const format of CONFIG_FORMATS) {
+      const dir = temp();
+      writeFileSync(join(dir, "package.json"), "{}\n");
+      const result = initProject(dir, format);
+      expect(result.files[0]?.path).toBe(
+        { ts: "shakedown.config.ts", yaml: "shakedown.config.yaml", json: "shakedown.config.json" }[
+          format
+        ],
+      );
+      loaded.push(await loadConfig({ cwd: dir }));
+    }
+    const [ts, ...others] = loaded;
+    for (const other of others) {
+      expect(other.config).toEqual(ts?.config);
+      expect(other.hash).toBe(ts?.hash);
+    }
+  });
+
+  it("points YAML and JSON editors at the published JSON Schema", () => {
+    const url = "https://unpkg.com/@shakedownhq/shakedown@0/config.schema.json";
+    expect(yamlConfigTemplate().split("\n")[0]).toBe(`# yaml-language-server: $schema=${url}`);
+    expect(JSON.parse(jsonConfigTemplate()).$schema).toBe(url);
+  });
+
+  it("keeps an existing YAML config instead of adding a TypeScript one", () => {
+    const dir = temp();
+    writeFileSync(join(dir, "shakedown.config.yml"), "models: []\n");
+    expect(initProject(dir, "ts").files[0]).toMatchObject({
+      path: "shakedown.config.yml",
+      action: "unchanged",
+    });
+    expect(() => read(dir, "shakedown.config.ts")).toThrow();
+  });
+
+  it("says the JSON file is a config, not a commented one", () => {
+    expect(initProject(temp(), "json").files[0]?.note).toBe("a config to edit");
   });
 });
 
@@ -140,7 +196,8 @@ describe("shakedown init", () => {
     const { io, out } = capture();
     const code = await run(["node", "shakedown", "init", join(dir, "docs-check")], io);
     expect(code).toBe(ExitCode.Success);
-    expect(out()).toMatch(/Created .*shakedown\.config\.ts: a commented config to edit/);
+    // No package.json there, so not a JavaScript project: YAML (ADR 0074).
+    expect(out()).toMatch(/Created .*shakedown\.config\.yaml: a commented config to edit/);
     expect(out()).toContain("npx @shakedownhq/shakedown doctor");
     expect(out()).toContain("docs/getting-started.md");
     // After `npx @shakedownhq/shakedown init` there's no `shakedown` command, and
@@ -161,6 +218,18 @@ describe("shakedown init", () => {
       "created",
       "created",
     ]);
+  });
+
+  it("takes --format, and refuses one it doesn't know", async () => {
+    const dir = temp();
+    const { io, out } = capture();
+    expect(await run(["node", "shakedown", "init", dir, "--format", "json"], io)).toBe(
+      ExitCode.Success,
+    );
+    expect(out()).toMatch(/Created .*shakedown\.config\.json/);
+    const bad = capture();
+    const code = await run(["node", "shakedown", "init", temp(), "--format", "toml"], bad.io);
+    expect(code).toBe(ExitCode.UsageOrConfigError);
   });
 
   it("is listed in --help", async () => {

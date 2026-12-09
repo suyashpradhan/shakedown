@@ -39,7 +39,7 @@ export const MAX_CHECK_MODELS = 5;
 export const MAX_CHECK_REPEATS = 20;
 
 export interface ShakedownOptions {
-  /** The config file. Default: `shakedown.config.ts` (or .mts/.js/.mjs) in `cwd`, if there is one. */
+  /** The config file. Default: `shakedown.config.ts` (or .mts, .js, .mjs, .yaml, .yml, .json) in `cwd`, if there is one. */
   configPath?: string;
   /** Where to look for the config and `.env` when `configPath` isn't given. Default: `process.cwd()`. */
   cwd?: string;

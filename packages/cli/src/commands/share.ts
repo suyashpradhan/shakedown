@@ -41,7 +41,10 @@ export function registerShare(program: Command, ctx: CliContext): void {
     .command("share")
     .description("upload a check's redacted report and runs, and print a link to it")
     .argument("[checkId]", "which check (default: the newest)")
-    .option("-c, --config <path>", "config file to use (default: shakedown.config.ts here, if any)")
+    .option(
+      "-c, --config <path>",
+      "config file to use (default: the shakedown.config file here, if any)",
+    )
     .option("--dry-run", "write the bundle locally and upload nothing")
     .option("-y, --yes", "upload without asking first")
     .option(
