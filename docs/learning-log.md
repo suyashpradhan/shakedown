@@ -6674,3 +6674,22 @@ I rewrote the demo's prompts so they name nothing the docs teach, then redid the
 - **Got transcripts instead of theorising.** Reran the same tasks and model locally, where runs are kept, and read what the agents did.
 - **Separated the two causes.** The prompt leak was real: fixed prompts made agents read 4 docs pages a run. A second path remained: the package's source.
 - **Kept what works and named what's missing.** The leak checks stay. The next step is a "docs contradict the code" signal, which agents already state in plain words. CI should also upload transcripts so this can be explained without a local rerun.
+
+## Phase 10 plan: passes that worked around wrong docs (ADR 0078)
+
+The 9.4 proof showed that agents read the installed package's source when the docs are wrong, say so, and pass. Phase 10 turns that into a finding with a lower score and a tested fix.
+
+### What I learned
+
+- **Measure the signal before designing it,** again. 220 local runs: "the docs differ" alone flags 12 runs, and only 4 are real. A source read alone flags 4, and all 4 are real. Both together: 4 of 4. Without the scan I'd have built the statement rule, and 2 in 3 of its flags would be wrong.
+- **The scan's blind spot is in the plan.** It has no runs on correct docs where agents read the source anyway, so the first build step runs that negative control before the score changes.
+- **My shell keeps teaching the same lesson.** zsh didn't split `$roots` into folders, the same as in 9.3. The scan reported 0 runs, which was obviously wrong, so it was caught at once.
+
+### Interview question
+
+**Q: Why should a passing run lower the score?**
+
+**Model answer:**
+- **The score measures whether the docs let agents succeed.** A pass that needed the docs to be ignored is evidence the docs are wrong, and a human reading them would have been misled.
+- **It still counts for something:** 0.5, because the product works and a careful agent got there. A failure counts 0.
+- **It's shown with the agent's own words,** so a team can see exactly why the score dropped, and the fix is tested by whether fewer agents need to work around the page.

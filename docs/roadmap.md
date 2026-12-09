@@ -60,6 +60,24 @@ Phases 0–6 are built and released as 0.1.x ([architecture](architecture.md) ha
 
 **Order:** 9.1 first: 9.2 and 9.3 only call it. 9.4 needs the OpenRouter credit topped up; 9.1–9.3 cost nothing to build and test.
 
+## Phase 10: passes that worked around wrong docs
+
+**Goal:** when an agent passes only because it read the library's code instead of believing the wrong docs, Shakedown reports the wrong page, scores it lower, and tests a fix.
+
+**Why:** in the 9.4 proof, the docs renamed a prop and every agent still passed. Each one read the installed package's source, said the docs disagree with it, and followed the code ([ADR 0078](decisions/0078-passes-that-worked-around-the-docs.md)). That's the most common docs change, a rename, and right now it scores 100.
+
+### Steps
+
+| Step | What | ADR | Done when |
+|---|---|---|---|
+| 10.1 | **Runs in the Action's artifact,** redacted like shares (ADR 0057). | [0078](decisions/0078-passes-that-worked-around-the-docs.md) | A demo PR's artifact holds each run's transcript, and a test shows a key in a run is redacted before upload. |
+| 10.2 | **The detector,** `workedAround(trajectory)`: a docs read, then a package-source read, then the agent saying the docs and code differ. Returns the quote, the file and the likely page. | [0078](decisions/0078-passes-that-worked-around-the-docs.md) | The 4 demo runs are flagged and the 216 others aren't. A negative control on correct docs (the demo's tasks, 3 repeats, about $0.04) flags nothing. Break checks: no source read needed, statement before the read counts, failed runs' guesses count. |
+| 10.3 | **A finding and the score.** `docs_contradict_code` on passing runs, with the quote and page. A worked-around pass counts 0.5. Shown in the CLI, `check.json`, the Action's comment and the dashboard. | [0078](decisions/0078-passes-that-worked-around-the-docs.md) | Fixture runs give the finding and the lower score. The comment and dashboard show the quote. A changeset names the score change. |
+| 10.4 | **Fixes for it.** The fixer gets the quote and the source excerpt. Its experiment measures the worked-around rate, not the pass rate. | [0078](decisions/0078-passes-that-worked-around-the-docs.md) | A fake-model test patches the page from the quote, and the experiment reports the rate dropping. |
+| 10.5 | **Proof on the demo:** demo PR #5 (`tone` → `variant`) checked again with 10.1–10.4. About $0.30. | — | The PR comment shows the finding on the Badge page, a lower score, and a tested fix that brings the worked-around rate down. The walkthrough tells it. |
+
+**Order:** 10.1 first, so every later CI run keeps its evidence. 10.2's negative control decides whether the rule is safe enough for 10.3 to change scores.
+
 ## Not planned yet
 
 - **A hosted runner** for people who can't run any container engine. It's a service with its own costs, and it would hold users' API keys. It gets its own phase and ADRs ([ADR 0072](decisions/0072-docker-compatible-engines-only.md) explains the choice).
@@ -67,4 +85,5 @@ Phases 0–6 are built and released as 0.1.x ([architecture](architecture.md) ha
 - **Caching packages between runs,** for faster React and Python tasks. It must not leak one run's state into the next ([ADR 0075](decisions/0075-toolchain-profiles.md)).
 - **Telling GraphQL queries from mutations.** Read-only is method-based in 7.1. A GraphQL API that needs `POST` for reads allows mutations too, and the docs say so.
 - **Catching paraphrased leaks** ("the color option" for `tone`). It needs a model call per task. 9.4 shows whether exact names are enough first ([ADR 0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md)).
+- **Silent workarounds:** an agent that follows the code without saying the docs differ. Catching it needs a model reading passing transcripts. 10.2's precision decides whether that's worth the cost ([ADR 0078](decisions/0078-passes-that-worked-around-the-docs.md)).
 - **Docs behind a login.** Both examples publish their docs openly. Private docs need their own design (cookies or a token for the reader, never the sandbox).
