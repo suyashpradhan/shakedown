@@ -53,3 +53,34 @@ Some of these are fair. A developer asking for a report on "aimed vs expected de
 - **Committed tasks get a lint,** which works on tasks written by hand too.
 - **Paraphrases get through.** "The color option" for `tone` isn't caught. The walkthrough's proof (9.4) shows whether exact names are enough in practice.
 - **It doesn't make a task harder by itself.** The leak is shown, and fixing it is still a person's or the writer's job.
+
+## As built (9.1)
+
+`findPromptLeaks`, `namesFromWhyDocsNeeded` and `namesFromDocsPage` in `packages/core/src/prompt-leaks.ts`. Pure functions with no model calls. Nothing calls them yet; 9.2 and 9.3 will.
+
+**Precision, labelled by hand.** The first rules flagged 21 names in 11 of the 32 distinct accepted tasks on this machine, and only 6 were giveaways (29%). That's under the 2-in-3 bar, so the rules got stricter before going further:
+
+- **A name inside an id or a path doesn't count:** `NSR:StopPlace:59872`, `America/New_York`, a URL.
+- **Hostnames** (`esimadvice.com`) and **technology names** (`GraphQL`) aren't names an API defines.
+- **Each leak has a kind.** It's `identifier` when the name is shaped like code (`showZero`, `data-tone`), and `word` for a plain word (`tone`, `theme`).
+
+With those rules, 14 names were flagged in 8 tasks:
+
+| Kind | Flagged | Giveaways | Precision |
+|---|---|---|---|
+| identifier | `showZero`, `data-tone`, `createTheme`, `aimedDepartureTime`, `expectedDepartureTime`, `gameId` (3 tasks) | 8 | 8 of 8 |
+| word | `tone`, `theme`, `date`, `name`, `code`, `current` | 1 (`tone`; `code` is borderline) | 1 of 6 |
+
+**What changes from the decision above:**
+- **Identifiers are leaks; plain words are only hints.** 9.2 repairs identifier leaks only. 9.3 shows both, with words marked as possibly ordinary English. This means `tone`, the case that started the phase, is only a hint. 9.4 rewrites the demo prompts by hand, so the proof doesn't depend on it.
+- **An output placeholder named after an API field counts.** I tried skipping `<gameId>`-style placeholders as mere labels. That also hid `<aimedDepartureTime>`, which tells the agent which GraphQL field to ask for, so placeholders stay in.
+
+**Known misses:** paraphrases ("the color option"), and a path parameter written inside a URL in the prompt (`/games/{gameId}`). The URL rule skips it.
+
+**Break checks (6 of 6 caught):**
+- matching ignoring case;
+- plain words counted outside backticks;
+- matches inside longer words;
+- names inside ids and paths counted;
+- heading names kept;
+- every leak marked `identifier`.

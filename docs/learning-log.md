@@ -6592,3 +6592,24 @@ Phase 9 was going to detect passes where the agent worked around wrong docs by r
 - **It's repeatable and free,** so it can run on every review and every check without a budget.
 - **The data is already there:** the writer records what only the docs teach, and committed tasks list their docs pages.
 - **It warns rather than blocks.** Some names are fair, so a person decides. Paraphrases slip through, and the demo proof shows whether that matters before paying for a model judge.
+
+## Step 9.1: the leak finder (ADR 0077)
+
+`findPromptLeaks` finds names in a task's prompt that the task's own record says only the docs teach. It's a pure function: no model calls, the same answer every time.
+
+### What I learned
+
+- **Measure precision before using a detector.** The first rules flagged 21 names, and only 6 were real giveaways. Labelling by hand showed where the noise came from: plain words such as `date`, and names inside ids such as `NSR:StopPlace:59872`.
+- **The shape of a name says a lot.** All 8 code-shaped names (`showZero`, `aimedDepartureTime`) were giveaways. Only 1 of 6 plain words was. So the two kinds are reported apart, and only code-shaped ones will drive repairs.
+- **The motivating case is the hard one.** `tone` is a plain English word, so it lands in the weaker kind. Shipping the rule that catches `tone` would have meant five false alarms for one hit.
+- **A fix that removes noise can also remove signal.** Skipping output placeholders cleared three `<gameId>` flags, and also hid two real GraphQL field leaks. The rescan caught it, so I undid it.
+- **A break that passes can mean the test is weak.** The heading rule's test used `Badge`, which never became a name in the first place. Breaking the rule changed nothing, so the test got a case where the rule matters.
+
+### Interview question
+
+**Q: Your leak detector is right 8 times out of 8 for code-shaped names, but misses the plain word that started the project. Why ship it?**
+
+**Model answer:**
+- **Precision decides whether people trust a warning.** A warning that is wrong 5 times in 6 trains people to ignore it, which would hide the 8 real leaks too.
+- **Plain words aren't dropped, just ranked lower.** They're shown as hints for a person to judge, not used for automatic repairs.
+- **The real fix for `tone` is how prompts are written,** which 9.2's rule and example address. The demo proof rewrites those prompts by hand, so the claim gets tested either way.
