@@ -101,6 +101,7 @@ The architecture choices that shape the product, newest first. Each links to its
 
 | Date | Decision | Why it matters |
 |---|---|---|
+| 2026-12-09 | **Passes that worked around wrong docs** ([0078](decisions/0078-passes-that-worked-around-the-docs.md)) | When an agent reads the library's code, says the docs are wrong, and passes, the page becomes a finding and the pass counts half |
 | 2026-12-09 | **Task prompts don't name what the docs teach** ([0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md), proposed, being built) | A prompt that says "tone danger" passes whatever the docs say about `tone`. Generated prompts that name a code-shaped thing the docs teach go back to the writer once. What's left, and leaks in committed tasks, show in `review`, `check` and the PR comment. The demo showed that's not enough for libraries: agents read the installed source when the docs are wrong, and pass |
 | 2026-12-09 | **Toolchain profiles** ([0075](decisions/0075-toolchain-profiles.md), accepted, built) | Agents get Python, Go or a custom image built on Shakedown's base, which keeps the proxy settings and certificate trust. Each profile's package registry is reachable, read-only, so agents install packages but can't publish |
 | 2026-12-08 | **Configs in YAML or JSON** ([0074](decisions/0074-yaml-and-json-config.md), accepted, built) | A Python or Go repository configures Shakedown without Node tooling. All formats go through one schema with the same errors, and a published JSON Schema gives editors completion |

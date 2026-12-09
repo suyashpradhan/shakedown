@@ -6674,3 +6674,42 @@ I rewrote the demo's prompts so they name nothing the docs teach, then redid the
 - **Got transcripts instead of theorising.** Reran the same tasks and model locally, where runs are kept, and read what the agents did.
 - **Separated the two causes.** The prompt leak was real: fixed prompts made agents read 4 docs pages a run. A second path remained: the package's source.
 - **Kept what works and named what's missing.** The leak checks stay. The next step is a "docs contradict the code" signal, which agents already state in plain words. CI should also upload transcripts so this can be explained without a local rerun.
+
+## Phase 10 plan: passes that worked around wrong docs (ADR 0078)
+
+The 9.4 proof showed that agents read the installed package's source when the docs are wrong, say so, and pass. Phase 10 turns that into a finding with a lower score and a tested fix.
+
+### What I learned
+
+- **Measure the signal before designing it,** again. 220 local runs: "the docs differ" alone flags 12 runs, and only 4 are real. A source read alone flags 4, and all 4 are real. Both together: 4 of 4. Without the scan I'd have built the statement rule, and 2 in 3 of its flags would be wrong.
+- **The scan's blind spot is in the plan.** It has no runs on correct docs where agents read the source anyway, so the first build step runs that negative control before the score changes.
+- **My shell keeps teaching the same lesson.** zsh didn't split `$roots` into folders, the same as in 9.3. The scan reported 0 runs, which was obviously wrong, so it was caught at once.
+
+### Interview question
+
+**Q: Why should a passing run lower the score?**
+
+**Model answer:**
+- **The score measures whether the docs let agents succeed.** A pass that needed the docs to be ignored is evidence the docs are wrong, and a human reading them would have been misled.
+- **It still counts for something:** 0.5, because the product works and a careful agent got there. A failure counts 0.
+- **It's shown with the agent's own words,** so a team can see exactly why the score dropped, and the fix is tested by whether fewer agents need to work around the page.
+
+## Phase 10: passes that worked around wrong docs (ADR 0078)
+
+The `tone` → `variant` regression that scored 100 twice now scores 50. The PR comment names the Badge page in the agent's own words, and a tested fix renames it back (+71 points of runs passing without a workaround).
+
+### What I learned
+
+- **The negative control changed the design.** 5 of 6 agents read the library source on *correct* docs. A "read the source" signal alone would have flagged most good runs. The agent's sentence is what makes it precise.
+- **Real runs find the cases you don't imagine.** One agent never installed the package: it unpacked the tarball in `/tmp`. Another read the Badge page only after the source. Both were found by scanning the 4 runs, not by thinking.
+- **Reuse the shape that already exists.** Making a worked-around pass a rule classification meant the fixer, experiments, comment and dashboard handled it with small changes. The one thing to keep apart was `analysis.classifications`, which every consumer reads as "failed runs".
+- **Measure what the fix changes.** The pass rate was already 100%, so the experiment counts passes without a workaround instead. Otherwise every fix for this finding would look useless.
+
+### Interview question
+
+**Q: How do you test docs whose answer is also in the code?**
+
+**Model answer:**
+- **Agents read the code when the docs are wrong,** and they say so. The pass rate hides it; the transcript doesn't.
+- **Flag the sequence:** a docs read, a source read, then a statement that they differ. Measured on 226 runs plus a negative control: 4 of 4 real cases, no false alarms.
+- **Count those passes half and test the fix on clean passes.** On the demo the score dropped 100 → 50, and the fix took clean passes from 14% to 86%.

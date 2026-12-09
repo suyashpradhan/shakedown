@@ -172,6 +172,7 @@ const CATEGORY_LABELS: Record<FindingCategory, string> = {
   environment: "Shakedown's setup",
   task_defect: "Task defect",
   unknown: "Unknown cause",
+  docs_contradict_code: "Docs contradict the code",
 };
 
 /** A failure category as a reader sees it. */

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -123,6 +123,35 @@ describe("the pull request comment", () => {
     expect(body).toContain("cost $0.42");
     // A fix the fixer couldn't write isn't listed as a suggestion.
     expect(body.match(/^- \*\*/gm)).toHaveLength(1);
+  });
+
+  it("says when a fix's experiment counted only passes that didn't work around the docs", () => {
+    const r = result(75, 1);
+    (r.experiments[0] as Record<string, unknown>).measure = "pass_without_workaround";
+    expect(mod.renderComment({ result: r })).toContain(
+      "0% → 100% of runs passed without working around the docs (+100 points",
+    );
+  });
+
+  it("puts passes that worked around wrong docs in their own section, first (ADR 0078)", () => {
+    const r = result(75, 1);
+    r.analysis.findings.unshift({
+      title: "The docs and the installed package disagree: the docs say `variant`.",
+      category: "docs_contradict_code",
+      target: { kind: "docs_page", url: "https://pr-3.preview.example.test/badge.html" },
+      runs: [{}, {}, {}],
+    });
+    const body = mod.renderComment({ result: r });
+    const contradicted = body.indexOf("### Docs that contradict the code");
+    const failed = body.indexOf("### Why agents failed");
+    expect(contradicted).toBeGreaterThan(-1);
+    expect(failed).toBeGreaterThan(contradicted);
+    expect(body).toContain("Agents passed by reading the library's code");
+    expect(body).toContain(
+      "1. **The docs and the installed package disagree: the docs say `variant`.** · docs contradict code on [/badge.html](https://pr-3.preview.example.test/badge.html) · 3 runs",
+    );
+    // Numbered on its own: the failures list starts at 1 again.
+    expect(body).toContain("1. **The theming example imports a removed export**");
   });
 
   it("says when there's no base branch result yet, and shows the previous commit when there is one", () => {
@@ -313,15 +342,27 @@ describe("the check step", () => {
   afterAll(() => rmSync(work, { recursive: true, force: true }));
 
   /** Runs check.sh with a stand-in shakedown that records its arguments and prints `json`. */
-  async function checkStep(json: string, env: Record<string, string>) {
+  async function checkStep(json: string, env: Record<string, string>, shareFails = false) {
     const fake = join(work, "fake-shakedown.mjs");
     const argsFile = join(work, "args.json");
     writeFileSync(
       fake,
-      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)));\nprocess.stdout.write(${JSON.stringify(json)});\n`,
+      [
+        `import { appendFileSync, writeFileSync } from "node:fs";`,
+        `const args = process.argv.slice(2);`,
+        `if (args[0] === "share") {`,
+        `  appendFileSync(${JSON.stringify(argsFile + ".share")}, JSON.stringify(args) + "\\n");`,
+        `  if (${JSON.stringify(shareFails)}) process.exit(1);`,
+        `  process.stdout.write(JSON.stringify({ ok: true, path: "/w/.shakedown/shares/" + args[1] + ".json" }));`,
+        `} else {`,
+        `  writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(args));`,
+        `  process.stdout.write(${JSON.stringify(json)});`,
+        `}`,
+      ].join("\n"),
     );
     const output = join(work, "output");
     writeFileSync(output, "");
+    rmSync(`${argsFile}.share`, { force: true });
     const run = await promisify(execFile)("bash", [join(ACTION, "check.sh")], {
       env: {
         PATH: process.env.PATH ?? "",
@@ -338,6 +379,12 @@ describe("the check step", () => {
       args: JSON.parse(readFileSync(argsFile, "utf8")) as string[],
       outputs: readFileSync(output, "utf8"),
       saved: readFileSync(join(work, "shakedown", "result.json"), "utf8"),
+      shareArgs: existsSync(`${argsFile}.share`)
+        ? readFileSync(`${argsFile}.share`, "utf8")
+            .trim()
+            .split("\n")
+            .map((l) => JSON.parse(l) as string[])
+        : [],
     };
   }
 
@@ -367,13 +414,38 @@ describe("the check step", () => {
       "a/b,c/d",
       "--no-fix",
     ]);
-    expect(outputs).toBe("ok=true\nreport=/w/.shakedown/checks/c1\n");
+    expect(outputs).toBe(
+      "ok=true\nreport=/w/.shakedown/checks/c1\nruns=/w/.shakedown/shares/c1.json\n",
+    );
     expect(saved).toBe(json);
+  });
+
+  it("redacts the runs into a share bundle for the artifact, with the same config", async () => {
+    const json = JSON.stringify({
+      ok: true,
+      check: {},
+      path: "/w/.shakedown/checks/c2/check.json",
+    });
+    const { shareArgs } = await checkStep(json, { INPUT_CONFIG: "docs/shakedown.config.yaml" });
+    expect(shareArgs).toEqual([
+      ["share", "c2", "--dry-run", "--json", "--config", "docs/shakedown.config.yaml"],
+    ]);
+  });
+
+  it("still passes, with a warning and no runs, when redaction fails", async () => {
+    const json = JSON.stringify({
+      ok: true,
+      check: {},
+      path: "/w/.shakedown/checks/c3/check.json",
+    });
+    const { run, outputs } = await checkStep(json, {}, true);
+    expect(outputs).toBe("ok=true\nreport=/w/.shakedown/checks/c3\n");
+    expect(run.stdout).toContain("::warning title=Shakedown::the runs couldn't be redacted");
   });
 
   it("uses the config's tasks folder by default, and fails with the check's own error", async () => {
     const json = JSON.stringify({ ok: false, error: { message: "the tasks folder has no tasks" } });
-    const { run, args, outputs } = await checkStep(json, {});
+    const { run, args, outputs, shareArgs } = await checkStep(json, {});
     expect(args).toEqual([
       "check",
       "http://localhost:4000/",
@@ -383,6 +455,7 @@ describe("the check step", () => {
       "--tasks-dir",
     ]);
     expect(outputs).toBe("ok=false\n");
+    expect(shareArgs).toEqual([]);
     expect((run as { code?: number }).code).toBe(1);
     expect(run.stdout).toContain("::error title=Shakedown::the tasks folder has no tasks");
   });

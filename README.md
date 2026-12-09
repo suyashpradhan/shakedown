@@ -55,7 +55,7 @@ Agents are non-deterministic, so Shakedown always reports rates over repeated ru
 
 ## What you get
 
-- **The Shakedown Score,** 0 to 100: how often agents succeeded, averaged over tasks, where a pass that needed wrong requests first counts three quarters.
+- **The Shakedown Score,** 0 to 100: how often agents succeeded, averaged over tasks, where a pass that needed wrong requests first counts three quarters, and one that worked around wrong docs (the agent read the library's code, said the docs differ, and followed the code) counts half.
 - **Findings,** ranked by how many failed runs each explains, each linked to the run steps that show it.
 - **Fixes** as patches you can copy, or paste into a GitHub issue.
 - **Measured lift** for each fix, with its interval, and whether it holds.

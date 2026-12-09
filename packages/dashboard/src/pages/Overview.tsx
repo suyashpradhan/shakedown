@@ -304,7 +304,7 @@ function Score({ bundle }: { bundle: ReportBundle }) {
       </p>
       <p className="text-sm text-dim">
         How often agents succeeded, averaged over tasks. A pass that needed wrong requests first
-        counts three quarters.
+        counts three quarters, and one that had to work around wrong docs counts half.
       </p>
       <dl className="grid grid-cols-[1fr_auto] gap-x-4 font-mono text-xs">
         <dt className="text-dim">Runs counted</dt>
@@ -313,6 +313,12 @@ function Score({ bundle }: { bundle: ReportBundle }) {
         <dd className="text-right">{score.passed}</dd>
         <dt className="text-dim">Passed after guessing</dt>
         <dd className="text-right">{score.guessed}</dd>
+        {(score.workedAround ?? 0) > 0 ? (
+          <>
+            <dt className="text-dim">Passed by working around wrong docs</dt>
+            <dd className="text-right">{score.workedAround}</dd>
+          </>
+        ) : null}
         {left > 0 ? (
           <>
             <dt className="text-dim">Left out (errors, task or sandbox)</dt>

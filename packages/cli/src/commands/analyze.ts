@@ -153,7 +153,10 @@ export function scoreLines(score: CheckAnalysis["score"], color: boolean): strin
   const lines = [
     `${paint(color, "bold", `Shakedown Score ${score.value}/100`)} · ` +
       `${plural(score.counted, "run")} counted, ${score.passed} passed` +
-      (score.guessed > 0 ? `, ${score.guessed} after wrong requests (counted 3/4)` : ""),
+      (score.guessed > 0 ? `, ${score.guessed} after wrong requests (counted 3/4)` : "") +
+      ((score.workedAround ?? 0) > 0
+        ? `, ${score.workedAround} worked around wrong docs (counted 1/2)`
+        : ""),
   ];
   const out = score.leftOut;
   const parts = [
@@ -276,6 +279,15 @@ export function formatAnalysis(
         }
       }
     });
+    if (analysis.findings.some((f) => f.category === "docs_contradict_code")) {
+      lines.push(
+        paint(
+          color,
+          "yellow",
+          "docs_contradict_code means agents passed by reading the code, because the docs disagree with it: fix the page.",
+        ),
+      );
+    }
     if (analysis.findings.some((f) => f.category === "task_defect")) {
       lines.push(
         paint(
