@@ -190,3 +190,19 @@ export function exploringRun(): Run {
   ];
   return { meta: meta(), verdict: verdict(), manifest: manifest(), steps, http };
 }
+
+/** The exploring run, then the agent reads the SDK's source and says the docs differ (ADR 0078). */
+export function workedAroundRun(): Run {
+  const run = exploringRun();
+  const more = trajectory(
+    { t: 11.5, kind: "shell", command: "cat node_modules/esim-sdk/index.js", exitCode: 0 },
+    {
+      t: 12,
+      kind: "message",
+      role: "assistant",
+      text: "The docs and the installed SDK disagree: the docs say `priceIndex()`, but the SDK exports `prices()`. I'll follow the SDK.",
+    },
+  );
+  const steps = [...run.steps, ...more].map((s, index) => ({ ...s, index }));
+  return { ...run, steps };
+}

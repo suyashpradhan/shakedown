@@ -165,7 +165,9 @@ export function liftLine(record: ExperimentRecord): string {
     worse: "made things worse, across repeats",
     inconclusive: "inconclusive: could be luck",
   }[record.outcome];
-  return `Lift ${points(record.lift)} · ${tally(record.baseline)} → ${tally(record.fix)} pass · ${verdict}`;
+  const what =
+    record.measure === "pass_without_workaround" ? "pass without working around the docs" : "pass";
+  return `Lift ${points(record.lift)} · ${tally(record.baseline)} → ${tally(record.fix)} ${what} · ${verdict}`;
 }
 
 /** The experiments run, in fix order: each arm's pass rate, the lift, and what to make of it. */

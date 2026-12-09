@@ -2,10 +2,17 @@ import type { RunClassification, RunSummary, ShakedownScore } from "@shakedownhq
 
 // The Shakedown Score (ADR 0047), in one sentence: the average, across tasks,
 // of how often agents passed, with a pass that needed wrong requests to the
-// product first counting three quarters.
+// product first counting three quarters, and one that worked around wrong docs
+// counting half (ADR 0078).
 
 /** What a pass that guessed first is worth. */
 export const GUESSED_PASS_CREDIT = 0.75;
+
+/**
+ * What a pass that worked around wrong docs is worth (ADR 0078): less than a
+ * guess, because the docs misled rather than fell short.
+ */
+export const WORKED_AROUND_PASS_CREDIT = 0.5;
 
 /**
  * True when a passing run made a wrong request to the product before it
@@ -43,6 +50,7 @@ export function shakedownScore(
   const leftOut = { errors: 0, taskDefect: 0, environment: 0 };
   let passed = 0;
   let guessed = 0;
+  let worked = 0;
   let unclassified = 0;
   const counted: Array<{ taskId: string; model: string; credit: number }> = [];
   for (const s of summaries) {
@@ -58,9 +66,14 @@ export function shakedownScore(
     let credit = 0;
     if (s.status === "pass") {
       passed += 1;
-      const guess = guessedFirst(s);
-      if (guess) guessed += 1;
-      credit = guess ? GUESSED_PASS_CREDIT : 1;
+      if (s.workedAround !== undefined) {
+        worked += 1;
+        credit = WORKED_AROUND_PASS_CREDIT;
+      } else {
+        const guess = guessedFirst(s);
+        if (guess) guessed += 1;
+        credit = guess ? GUESSED_PASS_CREDIT : 1;
+      }
     } else if (!classified.has(s.runId)) {
       unclassified += 1;
     }
@@ -83,6 +96,7 @@ export function shakedownScore(
     counted: counted.length,
     passed,
     guessed,
+    workedAround: worked,
     leftOut,
     unclassified,
     tasks,

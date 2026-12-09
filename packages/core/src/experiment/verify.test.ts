@@ -162,7 +162,8 @@ function fixes(records: FixRecord[] = [PATCH, AGENTS_FIX, ERROR_FIX]): CheckFixe
   };
 }
 
-type Outcome = { status: Verdict["status"]; reached?: boolean };
+/** `workedAround`: the run reads the docs, then the package source, and says they differ (ADR 0078). */
+type Outcome = { status: Verdict["status"]; reached?: boolean; workedAround?: boolean };
 type Script = (arm: "baseline" | "fix", repeat: number) => Outcome;
 
 /** Saves a run folder per planned run, as runAll would, and returns the scripted verdicts. */
@@ -173,7 +174,7 @@ function fakeRunAll(script: Script, calls: RunAllOptions[] = [], costPerRun = 0.
     const plan = planRuns(options.tasks, options.loaded.config, options.arms);
     const runs = plan.map((run): FinishedRun => {
       const arm = run.arm?.experiment.arm ?? "baseline";
-      const { status, reached = true } = script(arm, run.repeatIndex);
+      const { status, reached = true, workedAround = false } = script(arm, run.repeatIndex);
       const runId = newRunId(run.task.manifest.id, run.repeatIndex, new Date(), arm);
       const writer = store.create({
         schemaVersion: SCHEMA_VERSION,
@@ -223,6 +224,24 @@ function fakeRunAll(script: Script, calls: RunAllOptions[] = [], costPerRun = 0.
       );
       if (reached && run.arm?.serve !== undefined) {
         http.push(record({ served: { label: arm } }));
+      }
+      if (workedAround) {
+        http.push(record({ startedAt: "2026-12-04T14:00:01.500Z" })); // the docs page
+        writer.writeTrajectory([
+          {
+            index: 0,
+            at: "2026-12-04T14:00:02.000Z",
+            kind: "shell",
+            command: "cat node_modules/esim-sdk/index.js",
+          },
+          {
+            index: 1,
+            at: "2026-12-04T14:00:03.000Z",
+            kind: "message",
+            role: "assistant",
+            text: "The docs and the SDK disagree, so I'll follow the SDK.",
+          },
+        ]);
       }
       writer.writeHttp(http.map((h) => `${JSON.stringify(h)}\n`).join(""));
       const verdict: Verdict = {
@@ -336,6 +355,43 @@ describe("verifyCheck", () => {
     expect(saved.experiments).toEqual([record]);
     expect(events.map((e) => e.type)).toEqual(["verifying", "experiment", "verified"]);
     expect(events[1]).toMatchObject({ runs: 10, tasks: 1, budgetUsd: 3 });
+  });
+
+  it("for docs that contradict the code, counts only passes that didn't work around them (ADR 0078)", async () => {
+    const contradicted = finding({
+      id: "docs-contradict-code-44444444",
+      category: "docs_contradict_code",
+    });
+    const fix = { ...PATCH, id: `${contradicted.id}-patch`, findingId: contradicted.id };
+    const result = await verifyCheck(
+      options({
+        analysis: analysis([contradicted]),
+        fixes: fixes([fix]),
+        // Every run passes; only the baseline's had to work around the page.
+        runAll: fakeRunAll((arm) => ({ status: "pass", workedAround: arm === "baseline" })),
+      }),
+    );
+    const record = only(result.records[0], "measured");
+    expect(record).toMatchObject({
+      measure: "pass_without_workaround",
+      baseline: { passed: 0, counted: 5 },
+      fix: { passed: 5, counted: 5 },
+      outcome: "improved",
+    });
+  });
+
+  it("counts every pass for other findings, whatever the agent read", async () => {
+    const result = await verifyCheck(
+      options({
+        fixes: fixes([PATCH]),
+        runAll: fakeRunAll(() => ({ status: "pass", workedAround: true })),
+      }),
+    );
+    expect(only(result.records[0], "measured")).toMatchObject({
+      measure: "pass",
+      baseline: { passed: 5 },
+      fix: { passed: 5 },
+    });
   });
 
   it("calls a lift inconclusive unless it holds across repeats", async () => {
