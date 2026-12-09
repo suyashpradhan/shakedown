@@ -6573,3 +6573,22 @@ A real demo repository, [shakedown-demo-docs](https://github.com/suyashpradhan/s
 - **It defines what the score means.** It measures whether agents succeed with the docs, not whether every sentence is true. Saying so stops users over-trusting a 100.
 - **It tells teams how to write tasks.** Aim them at what only the docs can answer: install, endpoints, config.
 - **It points to the next feature.** Flag passes where the agent read the package's source after a failed check: a "worked around the docs" signal, like the existing discount for passes that needed failed requests first.
+
+## Phase 9 plan: tasks that make the agent read the docs (ADR 0077)
+
+Phase 9 was going to detect passes where the agent worked around wrong docs by reading package source. A scan of 370 local runs found no agent that read package source, so that premise was gone. The real cause of the missed 8.6 regression was the prompts: they named the prop the docs change was about.
+
+### What I learned
+
+- **Measure the premise before planning a phase.** One scan of what was already on disk changed the whole plan, at no cost.
+- **The writer's own record shows its leaks.** `whyDocsNeeded` lists what only the docs teach. 13 of 44 accepted tasks name something from that list in their prompt. A rule in the writer's prompt already forbids this, so a rule alone isn't enough.
+- **A crude match over-counts.** Plain words like `date` and `name` were flagged. The plan measures precision by hand before the writer acts on the flags.
+
+### Interview question
+
+**Q: Why match names instead of asking a model whether a prompt gives the answer away?**
+
+**Model answer:**
+- **It's repeatable and free,** so it can run on every review and every check without a budget.
+- **The data is already there:** the writer records what only the docs teach, and committed tasks list their docs pages.
+- **It warns rather than blocks.** Some names are fair, so a person decides. Paraphrases slip through, and the demo proof shows whether that matters before paying for a model judge.

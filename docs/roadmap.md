@@ -43,10 +43,28 @@ Phases 0–6 are built and released as 0.1.x ([architecture](architecture.md) ha
 
 **Order:** 8.1 and 8.2 are small and change what every later doc says, so they go first. 8.3 before 8.4, so the Action can run React tasks. 8.5 last: it repackages what already works.
 
+## Phase 9: tasks that make the agent read the docs
+
+**Goal:** a task's prompt describes what the developer wants, not the API that does it, so a docs regression in that API makes the task fail.
+
+**Why:** in the 8.6 walkthrough, renaming a prop in the docs scored 100, because both task prompts named the prop. 13 of the 44 accepted tasks on this machine name something their own `whyDocsNeeded` says only the docs teach ([ADR 0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md)).
+
+### Steps
+
+| Step | What | ADR | Done when |
+|---|---|---|---|
+| 9.1 | **The leak finder.** `findPromptLeaks(prompt, taught)`: names from `whyDocsNeeded` (generated tasks) or from code on the task's `docsPages` (hand-written ones), matched whole-word in the prompt. Plain words count only in backticks. | [0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md) | Both demo tasks are flagged with the names in the table. The 13 local flags are labelled by hand, and at least 2 in 3 are giveaways (or the rules get stricter first). Break checks: case-insensitive match, plain words counted, partial words matched. |
+| 9.2 | **The writer avoids leaks.** A sharper rule with an example ("a red badge", not "tone danger"). Leaks join the repair prompt's problems once. A leak that survives the repair is recorded in `generation.json`, not dropped. | [0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md) | A fake-model test: a leaky task is repaired, and a still-leaky one is kept with its leak recorded. Break check: leaks never sent to the repair. |
+| 9.3 | **Leaks shown where people decide.** `shakedown review` lists them under the prompt. `check --tasks-dir` prints them for committed tasks, and the Action's comment has a collapsed "Tasks that may not catch a regression" section. | [0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md) | Snapshot tests of the review screen, the CLI warning and the comment. A task with no leaks shows nothing. |
+| 9.4 | **Proof on the demo.** Rewrite the demo's two tasks without the leaks (checked by 9.1), then redo the `tone` → `variant` docs change on a pull request. Needs paid runs, about $0.30. | — | The PR comment shows the score drop and names the Badge page. The walkthrough tells the corrected story. |
+
+**Order:** 9.1 first: 9.2 and 9.3 only call it. 9.4 needs the OpenRouter credit topped up; 9.1–9.3 cost nothing to build and test.
+
 ## Not planned yet
 
 - **A hosted runner** for people who can't run any container engine. It's a service with its own costs, and it would hold users' API keys. It gets its own phase and ADRs ([ADR 0072](decisions/0072-docker-compatible-engines-only.md) explains the choice).
 - **A standalone binary** (Homebrew, a curl install script). The container image covers "no Node" for now ([ADR 0076](decisions/0076-delivery-channels.md)).
 - **Caching packages between runs,** for faster React and Python tasks. It must not leak one run's state into the next ([ADR 0075](decisions/0075-toolchain-profiles.md)).
 - **Telling GraphQL queries from mutations.** Read-only is method-based in 7.1. A GraphQL API that needs `POST` for reads allows mutations too, and the docs say so.
+- **Catching paraphrased leaks** ("the color option" for `tone`). It needs a model call per task. 9.4 shows whether exact names are enough first ([ADR 0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md)).
 - **Docs behind a login.** Both examples publish their docs openly. Private docs need their own design (cookies or a token for the reader, never the sandbox).

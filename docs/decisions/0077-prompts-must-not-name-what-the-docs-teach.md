@@ -1,0 +1,55 @@
+# 0077. Task prompts must not name what the docs teach
+
+- Status: proposed
+- Date: 2026-12-09
+- Builds on: [ADR 0035](0035-task-review.md) (`shakedown review`), [ADR 0047](0047-shakedown-score.md) (the Shakedown Score)
+
+## Context
+
+A task tests the docs only if the agent has to read them. In the 8.6 walkthrough, renaming the Badge's `tone` prop to `variant` in the docs still scored 100. Both committed tasks name the prop in their prompts: "with the danger tone" and "Badge (count 5, tone primary)". Whatever the docs say, the agent is told the answer.
+
+The task writer already has a rule for this: the prompt "does not name endpoints or parameters unless a developer would already know them". The model breaks it anyway. Every generated task records `whyDocsNeeded`, the writer's own list of what only the docs teach. A scan of the 44 accepted tasks on this machine found 13 (30%) whose prompt names something from that list:
+
+| Task | Names from `whyDocsNeeded` found in the prompt |
+|---|---|
+| unread-count-badge-capped | `showZero`, `data-tone` |
+| brand-theme-button-badge | `createTheme`, `theme`, `tone` |
+| quay-aimed-vs-expected-departures | `aimedDepartureTime`, `expectedDepartureTime` |
+| entur-oslo-s-next-departures | `publicCode` |
+| nhl-game-win-probability-cli | `gameId` |
+
+Some of these are fair. A developer asking for a report on "aimed vs expected departures" may well know those field names, and a check that matches output needs a fixed label. Others give the test away. A rule in the prompt isn't enough, so the leak has to be measured.
+
+## Options
+
+| Option | Catches | Cost | Problem |
+|---|---|---|---|
+| A stronger rule in the writer's prompt | Some | None | The current rule fails 30% of the time. Still worth doing. |
+| An LLM judge reads each prompt | Most, including paraphrases | A model call per task | Not repeatable, and it costs money on every review and check |
+| **Match names: the prompt against `whyDocsNeeded` and the docs' code** | Exact names | None | Misses paraphrases ("the color option"). Plain words like `date` need care. |
+| Hide names from the prompt at run time | — | — | Rewriting a prompt changes the task. Tasks are the team's ground truth. |
+
+## Decision
+
+**Match names, deterministically, and warn.** A pure function, `findPromptLeaks`, takes a prompt and what the task says the docs teach, and returns each leaked name with where the docs define it.
+
+**What counts as a name:**
+- **For generated tasks:** names in backticks in `whyDocsNeeded`, plus identifier-shaped words in it: `camelCase`, `snake_case`, `kebab-case`, `a.b`, `fn()`, `--flag`.
+- **For hand-written committed tasks,** which have no `whyDocsNeeded`: identifiers defined in code on the task's `docsPages` (props, functions, fields, attributes, flags).
+- Plain dictionary words count only when they're in backticks in `whyDocsNeeded`. The 13-task scan picked up `date` and `name`; those must not warn on their own.
+- **A match is case-sensitive and whole-word.** `tone` matches "danger tone" but not "toner".
+
+**It warns, it never blocks.** Some names are fair (a developer knows them), and some checks need a fixed label. The person decides, with the warning in front of them:
+
+- **The writer** sends leaks back once with the repair prompt: "describe the goal, not the name". If the name is still there after the repair, the task is kept and the leak recorded in `generation.json`. Dropping it would waste the money spent proving it.
+- **`shakedown review`** shows the leaks under the prompt.
+- **`check --tasks-dir`** prints them for committed tasks, and the Action's comment lists them in a collapsed section, so a docs team sees why a task may not catch a regression.
+
+**Precision before shipping.** I'll label the 13 flagged tasks by hand (fair or a giveaway). If fewer than 2 in 3 flags are giveaways, the rules get stricter before 9.2 uses them.
+
+## Consequences
+
+- **The writer gets better on its own work,** using a field it already writes. No new model calls.
+- **Committed tasks get a lint,** which works on tasks written by hand too.
+- **Paraphrases get through.** "The color option" for `tone` isn't caught. The walkthrough's proof (9.4) shows whether exact names are enough in practice.
+- **It doesn't make a task harder by itself.** The leak is shown, and fixing it is still a person's or the writer's job.
