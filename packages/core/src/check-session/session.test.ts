@@ -26,6 +26,7 @@ import {
 } from "../orchestrator.js";
 import { newRunId, RunStore } from "../run-store.js";
 import { Secret } from "../secrets.js";
+import { loadTask } from "../tasks.js";
 import {
   type CheckSessionEvent,
   type RunCheckSessionOptions,
@@ -202,6 +203,49 @@ function options(
     ...extra,
   };
 }
+
+describe("runCheckSession with committed tasks (ADR 0076)", () => {
+  it("runs them against the start URL, writing no tasks and calling no model first", async () => {
+    const loaded = project();
+    const committed = loadTask(
+      writeTaskFolder(join(work, "committed"), {
+        manifest: manifest({ id: "alpha", title: "Title of alpha" }),
+        prompt: "Read https://open-meteo.test/en/docs first.\n",
+      }),
+    );
+    const runCalls: RunAllOptions[] = [];
+    const result = await runCheckSession(
+      options(loaded, {
+        startUrl: "https://preview.open-meteo.test/en/docs",
+        tasks: [committed],
+        runGeneration: async () => {
+          throw new Error("no tasks should be written");
+        },
+        readDocs: async (url) =>
+          ({
+            startUrl: url,
+            discovery: "links",
+            truncated: false,
+            pages: [],
+            skipped: [],
+          }) as never,
+        runAll: fakeRunAll(() => ({ status: "pass", pages: [] }), runCalls),
+      }),
+    );
+    expect(runCalls[0]?.tasks.map((t) => [t.manifest.target.docsUrl, t.prompt])).toEqual([
+      [
+        "https://preview.open-meteo.test/en/docs",
+        "Read https://preview.open-meteo.test/en/docs first.\n",
+      ],
+    ]);
+    expect(result.check).toMatchObject({
+      startUrl: "https://preview.open-meteo.test/en/docs",
+      tasksAccepted: 1,
+      costUsd: { generation: 0 },
+      passRate: 1,
+    });
+  });
+});
 
 /** A fixer stand-in: an AGENTS.md for any finding, at $0.03. */
 const agentsFixer: RunCheckSessionOptions["createFixer"] = () => async (input) => ({

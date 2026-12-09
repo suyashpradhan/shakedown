@@ -44,6 +44,7 @@ import {
 import { RunStore } from "../run-store.js";
 import type { ResolvedSecret } from "../secrets.js";
 import { loadTask, type Task } from "../tasks.js";
+import { type RecordCommittedTasksOptions, recordCommittedTasks } from "./committed.js";
 import { docsPagesRead } from "./docs-reads.js";
 
 // `shakedown check <url>` (ADR 0034): write tasks from the docs, run agents on
@@ -121,6 +122,11 @@ export interface RunCheckSessionOptions {
   fixerModel?: string;
   /** Tasks to aim for. */
   count?: number;
+  /**
+   * Committed tasks to run instead of writing new ones (ADR 0076): pointed at
+   * `startUrl`'s origin, with no model call before the agents.
+   */
+  tasks?: readonly Task[];
   maxPages?: number;
   concurrency?: number;
   onEvent?: (event: CheckSessionEvent) => void;
@@ -135,6 +141,7 @@ export interface RunCheckSessionOptions {
   now?: () => Date;
   /** Stand-ins for tests. */
   runGeneration?: (options: RunGenerationOptions) => ReturnType<typeof runGeneration>;
+  readDocs?: RecordCommittedTasksOptions["readDocs"];
   runAll?: (options: RunAllOptions) => Promise<RunAllResult>;
   createJudge?: typeof createJudge;
   createClassifier?: typeof createClassifier;
@@ -220,26 +227,44 @@ export async function runCheckSession(
   const signal = options.signal === undefined ? {} : { signal: options.signal };
   throwIfAborted(options.signal);
 
-  // 1. Tasks, proved by their reference solutions. Generation may use the whole budget.
-  const { generation } = await (options.runGeneration ?? runGeneration)({
-    startUrl: options.startUrl,
-    loaded,
-    llm: helperGateway(options.helper, { maxUsd: budgetUsd, cacheDir, ...signal }),
-    keys: productKeys(loaded.config, options.secrets),
-    tasksDir,
-    model: helperModelId(options.helper, options.generatorModel, DEFAULT_GENERATOR_MODEL),
-    ...(options.count === undefined ? {} : { count: options.count }),
-    ...(options.maxPages === undefined ? {} : { maxPages: options.maxPages }),
-    ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
-    onEvent: (event) => emit({ type: "generation", event }),
-    ...labels,
-    ...docker,
-    ...signal,
-  });
+  // 1. Tasks: the committed ones, or new ones proved by their reference
+  // solutions. Generation may use the whole budget.
+  const committed =
+    options.tasks === undefined
+      ? undefined
+      : await recordCommittedTasks({
+          startUrl: options.startUrl,
+          loaded,
+          tasks: options.tasks,
+          tasksDir,
+          ...(options.maxPages === undefined ? {} : { maxPages: options.maxPages }),
+          ...signal,
+          now,
+          ...(options.readDocs === undefined ? {} : { readDocs: options.readDocs }),
+        });
+  const { generation } =
+    committed ??
+    (await (options.runGeneration ?? runGeneration)({
+      startUrl: options.startUrl,
+      loaded,
+      llm: helperGateway(options.helper, { maxUsd: budgetUsd, cacheDir, ...signal }),
+      keys: productKeys(loaded.config, options.secrets),
+      tasksDir,
+      model: helperModelId(options.helper, options.generatorModel, DEFAULT_GENERATOR_MODEL),
+      ...(options.count === undefined ? {} : { count: options.count }),
+      ...(options.maxPages === undefined ? {} : { maxPages: options.maxPages }),
+      ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
+      onEvent: (event) => emit({ type: "generation", event }),
+      ...labels,
+      ...docker,
+      ...signal,
+    }));
   throwIfAborted(options.signal);
-  const tasks = generation.tasks.flatMap((t) =>
-    t.status === "accepted" && t.taskDir !== undefined ? [loadTask(t.taskDir)] : [],
-  );
+  const tasks =
+    committed?.tasks ??
+    generation.tasks.flatMap((t) =>
+      t.status === "accepted" && t.taskDir !== undefined ? [loadTask(t.taskDir)] : [],
+    );
 
   // 2. The agents on those tasks, with what's left.
   const { agentsUsd, judgeUsd, analysisUsd, fixUsd, verifyUsd } = splitBudget({

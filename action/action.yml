@@ -1,0 +1,146 @@
+name: Shakedown docs check
+description: Run coding agents on your committed Shakedown tasks against a docs preview, and comment on the pull request with the score, why agents failed, and tested fixes.
+author: Shakedown
+branding:
+  icon: check-circle
+  color: green
+
+# ADR 0076. Use it as:
+#   - uses: suyashpradhan/shakedown/action@v0
+#     with:
+#       url: ${{ steps.preview.outputs.url }}
+#     env:
+#       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+#
+# Keys come from the job's env, as with the CLI: the sandbox only ever sees
+# placeholders. See docs/github-action.md.
+
+inputs:
+  url:
+    description: The docs to check, usually the pull request's preview deploy. It must serve the same paths as the site the tasks were written for.
+    required: true
+  tasks-dir:
+    description: The folder of committed tasks. Default the config's tasksDir.
+    required: false
+  config:
+    description: The Shakedown config file. Default the shakedown.config file in working-directory.
+    required: false
+  working-directory:
+    description: Where to run, relative to the repository.
+    required: false
+    default: "."
+  budget:
+    description: Spend limit for the whole check, in US dollars.
+    required: false
+    default: "5"
+  repeats:
+    description: Runs per task and model. Default the config's repeats.
+    required: false
+  models:
+    description: The agents' model ids, comma-separated. Default the config's.
+    required: false
+  fix:
+    description: Propose and test fixes for the top findings ("false" to skip).
+    required: false
+    default: "true"
+  fail-below:
+    description: Fail the job when the score is below this (0 to 100). Default never.
+    required: false
+  fail-on-drop:
+    description: Fail the job when the score drops this many points from the base branch's. Default never.
+    required: false
+  comment:
+    description: Comment on the pull request ("false" to only write the job summary).
+    required: false
+    default: "true"
+  baseline-artifact:
+    description: The artifact a push to the base branch saves its result in, and pull requests compare against.
+    required: false
+    default: shakedown-baseline
+  version:
+    description: The @shakedownhq/shakedown version to run. Default the version this Action was released with.
+    required: false
+  github-token:
+    description: Token to comment and read the base branch's result. Needs pull-requests write and actions read.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  score:
+    description: The Shakedown Score, 0 to 100, or empty when none could be worked out.
+    value: ${{ steps.comment.outputs.score }}
+  score-change:
+    description: The score minus the base branch's, when there is one.
+    value: ${{ steps.comment.outputs.score-change }}
+  pass-rate:
+    description: The share of runs that passed, 0 to 1.
+    value: ${{ steps.comment.outputs.pass-rate }}
+  comment-url:
+    description: The pull request comment's address.
+    value: ${{ steps.comment.outputs.comment-url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 22
+
+    - name: Install Shakedown
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh"
+
+    - name: Get the base branch's result
+      if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        BASE_REF: ${{ github.base_ref }}
+        ARTIFACT: ${{ inputs.baseline-artifact }}
+      run: bash "$GITHUB_ACTION_PATH/baseline.sh"
+
+    - name: Run the agents
+      id: check
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_TASKS_DIR: ${{ inputs.tasks-dir }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_BUDGET: ${{ inputs.budget }}
+        INPUT_REPEATS: ${{ inputs.repeats }}
+        INPUT_MODELS: ${{ inputs.models }}
+        INPUT_FIX: ${{ inputs.fix }}
+      run: bash "$GITHUB_ACTION_PATH/check.sh"
+
+    - name: Comment on the pull request
+      id: comment
+      shell: bash
+      env:
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_FAIL_BELOW: ${{ inputs.fail-below }}
+        INPUT_FAIL_ON_DROP: ${{ inputs.fail-on-drop }}
+        SHAKEDOWN_RESULT: ${{ runner.temp }}/shakedown/result.json
+        SHAKEDOWN_BASELINE: ${{ runner.temp }}/shakedown/baseline/result.json
+      run: node "$GITHUB_ACTION_PATH/comment.mjs"
+
+    - name: Save the result for later pull requests
+      if: always() && github.event_name == 'push' && steps.check.outputs.ok == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.baseline-artifact }}
+        path: ${{ runner.temp }}/shakedown/result.json
+        retention-days: 90
+        overwrite: true
+
+    - name: Save the report
+      if: always() && steps.check.outputs.report != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: shakedown-report-${{ github.run_attempt }}
+        path: ${{ steps.check.outputs.report }}
+        retention-days: 14

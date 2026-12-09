@@ -12,6 +12,7 @@ Every page, by what you want to do.
 | Choose models, repeats, spend limits, or give the agent an API key | [Configuration](configuration.md) |
 | Write my own tasks, or understand generated ones | [Task format](tasks.md) |
 | Run a check from my own code | [Programmatic API](api.md), [example](../examples/library/) |
+| Check docs pull requests, with a comment on each | [The GitHub Action](github-action.md) |
 | Run a check every week in CI | [GitHub Actions example](../examples/github-actions/) |
 | Read the files a check writes | [Report and artifact formats](report-format.md) |
 | Measure whether the judge agrees with a person | [Calibrating the judge](calibration.md) |

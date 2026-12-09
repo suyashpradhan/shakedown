@@ -262,6 +262,7 @@ Docs URL in, verdicts out: writes tasks from the docs (as `generate` does, each 
 | `--models <ids>` | The agents' model ids, comma-separated, up to 5: ids the config lists, or OpenRouter ids. Default: the config's, or `anthropic/claude-haiku-5.5` |
 | `--budget <usd>` | The whole check's spend limit: writing tasks, the agents, the judge, the analysis, the fixes and the experiments. Default 5 |
 | `--judge` / `--no-judge` | Judge passing runs, or don't. Default: on only if the config has a `judge` section |
+| `--tasks-dir [path]` | Run the tasks in this folder instead of writing new ones: committed tasks, run like tests. Their docs URLs are pointed at `<url>`, keeping paths, so `<url>` can be a preview deploy. With no path, the config's `tasksDir`. No model writes tasks, so the budget goes to the agents and what follows ([GitHub Action](github-action.md)) |
 | `--generator-model <id>` | Model id that writes the tasks. Default: the helper model's, or `anthropic/claude-sonnet-5.5` |
 | `--classifier-model <id>` | Model id that explains failures. Default: the helper model's, or `anthropic/claude-sonnet-5.5` |
 | `--fixer-model <id>` | Model id that writes fixes. Default: the helper model's, or `anthropic/claude-sonnet-5.5` |
