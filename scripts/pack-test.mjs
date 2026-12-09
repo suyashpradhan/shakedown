@@ -20,6 +20,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -68,7 +69,10 @@ const NEEDS = {
   ],
   core: ["package/dist/index.js", "package/dist/index.d.ts"],
   cli: ["package/dist/bin.js", "package/dist/dashboard/index.html"],
+  shakedown: ["package/dist/index.js", "package/dist/index.d.ts", "package/dist/bin.js"],
 };
+/** The one package users install (ADR 0073). The others come with it. */
+const PUBLIC = "@shakedownhq/shakedown";
 
 try {
   // 1. Pack: pnpm swaps `workspace:*` for the real version, as `pnpm publish`
@@ -135,20 +139,49 @@ try {
     );
   }
 
-  // 3. Install into an empty project, as `npm init` leaves it: no "type".
+  // 3. Install only the public package into an empty project, as `npm init`
+  // leaves it: no "type". Its parts come from their tarballs too, through
+  // overrides, never from the registry.
   mkdirSync(project);
+  const publicTarball = tarballs.find((t) => t.json.name === PUBLIC);
+  const parts = tarballs.filter((t) => t.json.name !== PUBLIC);
+  check(publicTarball !== undefined, `${PUBLIC} is among the packed packages`);
   writeFileSync(
     join(project, "package.json"),
-    `${JSON.stringify({ name: "pack-test", private: true }, null, 2)}\n`,
+    `${JSON.stringify(
+      {
+        name: "pack-test",
+        private: true,
+        dependencies: { [PUBLIC]: `file:${publicTarball?.file}` },
+        overrides: Object.fromEntries(parts.map((t) => [t.json.name, `file:${t.file}`])),
+      },
+      null,
+      2,
+    )}\n`,
   );
-  const install = spawnSync(
-    "npm",
-    ["install", "--no-audit", "--no-fund", "--loglevel=error", ...tarballs.map((t) => t.file)],
-    { cwd: project, encoding: "utf8" },
-  );
+  const install = spawnSync("npm", ["install", "--no-audit", "--no-fund", "--loglevel=error"], {
+    cwd: project,
+    encoding: "utf8",
+  });
   check(
     install.status === 0,
     `npm installs the packed files${install.status === 0 ? "" : `: ${install.stderr.trim()}`}`,
+  );
+
+  const lock = JSON.parse(readFileSync(join(project, "package-lock.json"), "utf8"));
+  const fromTarballs = tarballs.every(
+    (t) => lock.packages[`node_modules/${t.json.name}`]?.resolved?.startsWith("file:") === true,
+  );
+  check(fromTarballs, "every Shakedown package came from its tarball, none from the registry");
+  // npm links every installed package's commands, and the CLI keeps its own
+  // `shakedown` so `npx @shakedownhq/cli` works: either link runs the same
+  // program, at the same version.
+  const command = realpathSync(join(project, "node_modules", ".bin", "shakedown"));
+  check(
+    [PUBLIC, "@shakedownhq/cli"].some(
+      (name) => command === realpathSync(join(project, "node_modules", name, "dist", "bin.js")),
+    ),
+    "the shakedown command is Shakedown's",
   );
 
   const env = { ...process.env, CI: "1", NO_COLOR: "1" };
@@ -159,7 +192,7 @@ try {
       encoding: "utf8",
       env,
     });
-  const version = tarballs.find((t) => t.folder === "cli")?.json.version;
+  const version = publicTarball?.json.version;
 
   // 4. The command.
   const v = shakedown("--version");
@@ -172,7 +205,7 @@ try {
 
   writeFileSync(
     join(project, "shakedown.config.ts"),
-    `import { defineConfig } from "@shakedownhq/core";\n\nexport default defineConfig({\n  models: [{ provider: "openrouter", id: "anthropic/claude-haiku-5.5" }],\n});\n`,
+    `import { defineConfig } from "${PUBLIC}";\n\nexport default defineConfig({\n  models: [{ provider: "openrouter", id: "anthropic/claude-haiku-5.5" }],\n});\n`,
   );
   const doctor = shakedown("doctor");
 
@@ -197,7 +230,7 @@ try {
   );
   check(
     /✓ Config shakedown\.config\.ts/.test(doctorOut),
-    "a TypeScript config importing @shakedownhq/core loads",
+    `a TypeScript config importing ${PUBLIC} loads`,
   );
   check(!doctorOut.includes("MODULE_TYPELESS_PACKAGE_JSON"), "loading it prints no Node warning");
   check(/OPENROUTER_API_KEY is not set/.test(doctorOut), "doctor says the key is missing");
@@ -205,7 +238,7 @@ try {
   // 5. The library.
   writeFileSync(
     join(project, "api.mjs"),
-    `import { createShakedown, ShakedownError } from "@shakedownhq/core";
+    `import { createShakedown, ShakedownError } from "${PUBLIC}";
 try {
   await createShakedown({ env: { OPENROUTER_API_KEY: "sk_or_fake_pack_test" } }).check({
     target: { docsUrl: "https://docs.example.test/" },
@@ -222,6 +255,14 @@ try {
     api.stdout.trim() === "ABORTED",
     `createShakedown().check() runs and stops on its signal (${api.stdout.trim() || api.stderr.trim()})`,
   );
+
+  // 0.1.x instructions keep working: the CLI package's own command.
+  const old = spawnSync(
+    process.execPath,
+    [join(project, "node_modules", "@shakedownhq", "cli", "dist", "bin.js"), "--version"],
+    { cwd: project, encoding: "utf8", env },
+  );
+  check(old.stdout.trim() === version, "the @shakedownhq/cli command still runs");
 
   // The library example, as a user runs it: it reaches the installed library
   // and stops at the missing key, before Docker or any spending.

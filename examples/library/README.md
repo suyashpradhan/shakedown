@@ -25,6 +25,6 @@ Ctrl+C stops the check: model calls are cancelled, and runs in flight are stoppe
 
 Exit codes: 0 done, 1 score below `MIN_SCORE`, 2 a Shakedown error (its code and hint are printed), 130 stopped.
 
-Everything is saved in `.shakedown/` as the command line saves it, so `npx @shakedownhq/cli view` shows the check in the dashboard.
+Everything is saved in `.shakedown/` as the command line saves it, so `npx @shakedownhq/shakedown view` shows the check in the dashboard.
 
 A test type-checks this file against the built package, and the pack test runs it against the packed one ([ADR 0066](../../docs/decisions/0066-starting-a-project-and-examples.md)).

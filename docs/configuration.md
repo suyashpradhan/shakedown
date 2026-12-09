@@ -3,7 +3,7 @@
 Shakedown reads `shakedown.config.ts` from the folder you run it in. `shakedown.config.mts`, `.js` and `.mjs` also work. If there is more than one, Shakedown stops rather than guess; `--config <path>` (arriving with the first command that reads config) picks one explicitly.
 
 ```ts
-import { defineConfig } from "@shakedownhq/core";
+import { defineConfig } from "@shakedownhq/shakedown";
 
 export default defineConfig({
   models: [{ provider: "openrouter", id: "anthropic/claude-sonnet-5.5" }],
@@ -127,7 +127,7 @@ The config runs on Node's built-in type stripping (Node 22.18 or newer): type an
 
 - Plain types, interfaces, `satisfies` and `as` all work.
 - TypeScript features that generate code don't: `enum`, `namespace` with values, constructor parameter properties. Use a union of string literals instead of an enum.
-- Type-only imports need the `type` keyword: `import type { ShakedownConfigInput } from "@shakedownhq/core"`.
+- Type-only imports need the `type` keyword: `import type { ShakedownConfigInput } from "@shakedownhq/shakedown"`.
 - If your `package.json` says `"type": "commonjs"`, name the file `shakedown.config.mts`.
 
 ## Keys and secrets

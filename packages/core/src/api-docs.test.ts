@@ -10,7 +10,9 @@ import { afterAll, describe, expect, it } from "vitest";
 // the docs don't, this fails. (ADR 0063)
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const BUILT_TYPES = join(ROOT, "packages", "core", "dist", "index.d.ts");
+// The package users import from (ADR 0073). Its types re-export core's, which
+// resolve from there as they would after an install.
+const BUILT_TYPES = join(ROOT, "packages", "shakedown", "dist", "index.d.ts");
 const work = mkdtempSync(join(tmpdir(), "shakedown-api-docs-"));
 afterAll(() => rmSync(work, { recursive: true, force: true }));
 
@@ -20,7 +22,7 @@ function firstTsBlock(markdown: string): string | undefined {
 }
 
 /**
- * Type-checks `code` as a user's ES module that imports @shakedownhq/core,
+ * Type-checks `code` as a user's ES module that imports @shakedownhq/shakedown,
  * with the settings Node's type stripping needs. Returns tsc's complaints.
  */
 function typeCheck(name: string, code: string): string {
@@ -44,7 +46,7 @@ function typeCheck(name: string, code: string): string {
         skipLibCheck: true,
         types: ["node"],
         typeRoots: [join(ROOT, "node_modules", "@types")],
-        paths: { "@shakedownhq/core": [BUILT_TYPES] },
+        paths: { "@shakedownhq/shakedown": [BUILT_TYPES] },
       },
       files: [`${name}.mts`],
     }),

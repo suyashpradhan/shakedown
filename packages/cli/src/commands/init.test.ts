@@ -110,11 +110,13 @@ describe("initProject", () => {
     expect(read(dir, "shakedown.config.ts")).toBe(configTemplate());
   });
 
-  it("names no type import that would run: the config works without @shakedownhq/core installed", () => {
+  it("names no type import that would run: the config works without @shakedownhq/shakedown installed", () => {
     const imports = configTemplate()
       .split("\n")
       .filter((line) => line.startsWith("import"));
-    expect(imports).toEqual(['import type { ShakedownConfigInput } from "@shakedownhq/core";']);
+    expect(imports).toEqual([
+      'import type { ShakedownConfigInput } from "@shakedownhq/shakedown";',
+    ]);
   });
 });
 
@@ -139,12 +141,12 @@ describe("shakedown init", () => {
     const code = await run(["node", "shakedown", "init", join(dir, "docs-check")], io);
     expect(code).toBe(ExitCode.Success);
     expect(out()).toMatch(/Created .*shakedown\.config\.ts: a commented config to edit/);
-    expect(out()).toContain("npx @shakedownhq/cli doctor");
+    expect(out()).toContain("npx @shakedownhq/shakedown doctor");
     expect(out()).toContain("docs/getting-started.md");
-    // After `npx @shakedownhq/cli init` there's no `shakedown` command, and
+    // After `npx @shakedownhq/shakedown init` there's no `shakedown` command, and
     // `npx shakedown` fetches an unrelated package: every step names the scope.
     const steps = out().split("Next:")[1] ?? "";
-    expect(steps.match(/(?<!@shakedownhq\/cli )\bshakedown (doctor|check)\b/g)).toBeNull();
+    expect(steps.match(/(?<!@shakedownhq\/)\bshakedown (doctor|check)\b/g)).toBeNull();
   });
 
   it("prints the files as JSON with --json", async () => {

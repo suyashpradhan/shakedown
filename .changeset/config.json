@@ -3,7 +3,13 @@
   "baseBranch": "main",
   "access": "public",
   "fixed": [
-    ["@shakedownhq/schemas", "@shakedownhq/runner", "@shakedownhq/core", "@shakedownhq/cli"]
+    [
+      "@shakedownhq/schemas",
+      "@shakedownhq/runner",
+      "@shakedownhq/core",
+      "@shakedownhq/cli",
+      "@shakedownhq/shakedown"
+    ]
   ],
   "linked": [],
   "ignore": [],

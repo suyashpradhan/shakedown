@@ -1,9 +1,10 @@
-// Prepares the very first npm release, which a maintainer publishes by hand
-// (ADR 0065). npm can only trust the release workflow for a package that
-// already exists, so the first version can't come from CI.
+// Prepares a release that a maintainer publishes by hand (ADR 0065). npm can
+// only trust the release workflow for a package that already exists, so a new
+// package's first version can't come from CI. The packages always ship
+// together, so all of them are published by hand at that version (ADR 0073).
 //
 // It publishes nothing itself. It:
-// 1. refuses unless the packages have a real version and none is on npm yet;
+// 1. refuses unless the packages have a real version and none is on npm at it;
 // 2. builds from clean, packs with `changeset pack`, and checks and tests the
 //    packed files exactly as the release workflow does;
 // 3. prints the `npm publish` commands to run with your own npm login and 2FA,
@@ -18,7 +19,7 @@ import { join } from "node:path";
 
 const root = join(import.meta.dirname, "..");
 // In dependency order, so each package's dependencies are on npm before it.
-const ORDER = ["schemas", "runner", "core", "cli"];
+const ORDER = ["schemas", "runner", "core", "cli", "shakedown"];
 
 function stop(message) {
   console.error(`\n${message}`);
@@ -49,16 +50,27 @@ if (version === "0.0.0") {
   );
 }
 
-console.log(`Checking npm for ${published.map((p) => p.json.name).join(", ")}…`);
+console.log(`Checking npm for ${published.map((p) => `${p.json.name}@${version}`).join(", ")}…`);
+const isNew = [];
 for (const { json } of published) {
   const response = await fetch(`https://registry.npmjs.org/${json.name.replace("/", "%2f")}`);
-  if (response.status === 200) {
+  if (response.status === 404) {
+    isNew.push(json.name);
+    continue;
+  }
+  if (response.status !== 200)
+    stop(`npm answered ${response.status} for ${json.name}. Try again later.`);
+  const { versions = {} } = await response.json();
+  if (version in versions) {
     stop(
-      `${json.name} is already on npm, so the first publish is done. From now on the release workflow publishes.`,
+      `${json.name}@${version} is already on npm. The release workflow publishes the rest of this version: re-run it (docs/releasing.md).`,
     );
   }
-  if (response.status !== 404)
-    stop(`npm answered ${response.status} for ${json.name}. Try again later.`);
+}
+if (isNew.length === 0) {
+  stop(
+    "Every package is already on npm, so the release workflow can publish this version. Merge the version pull request and approve it.",
+  );
 }
 
 console.log("Building from clean…");
@@ -91,12 +103,12 @@ The packed files for ${version} are ready in:
 2. Publish them, in this order. npm asks for your 2FA code:
 ${published.map(({ json }) => `     npm publish '${tarball(json.name)}' --access public`).join("\n")}
 
-3. Commit the version change and merge it to main. The release workflow
-   sees ${version} on npm and publishes nothing.
+3. Merge the version change to main, if it isn't there yet. The release
+   workflow sees ${version} on npm and publishes nothing.
 
-4. Before merging the next "chore: version packages" pull request, on npmjs.com, for
-   each of the four packages, open Settings → Trusted publishing, choose
-   GitHub Actions, and enter:
+4. Before merging the next "chore: version packages" pull request, on npmjs.com,
+   for each package without a trusted publisher (new on npm now: ${isNew.join(", ")}),
+   open Settings → Trusted publishing, choose GitHub Actions, and enter:
      Organization or user: ${repo[1]}
      Repository:           ${repo[2]}
      Workflow filename:    release.yml

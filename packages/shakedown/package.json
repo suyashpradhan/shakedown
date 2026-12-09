@@ -1,0 +1,51 @@
+{
+  "name": "@shakedownhq/shakedown",
+  "version": "0.1.1",
+  "license": "Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/suyashpradhan/shakedown.git",
+    "directory": "packages/shakedown"
+  },
+  "homepage": "https://github.com/suyashpradhan/shakedown#readme",
+  "bugs": {
+    "url": "https://github.com/suyashpradhan/shakedown/issues"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "description": "Send real coding agents through your docs and APIs before your users' agents do. The shakedown command and its API.",
+  "keywords": [
+    "shakedown",
+    "coding-agents",
+    "ai-agents",
+    "llm",
+    "docs",
+    "documentation",
+    "api",
+    "testing",
+    "cli"
+  ],
+  "bin": {
+    "shakedown": "./dist/bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "!**/*.test.*",
+    "!**/*.test-helpers.*"
+  ],
+  "dependencies": {
+    "@shakedownhq/cli": "workspace:*",
+    "@shakedownhq/core": "workspace:*"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

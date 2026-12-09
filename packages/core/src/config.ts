@@ -24,7 +24,7 @@ export const CONFIG_FILE_NAMES = [
  * Typed helper for `shakedown.config.ts`. It returns its argument unchanged;
  * its only job is to give editors autocompletion and type errors.
  *
- *     import { defineConfig } from "@shakedownhq/core";
+ *     import { defineConfig } from "@shakedownhq/shakedown";
  *     export default defineConfig({ models: [{ provider: "openrouter", id: "…" }] });
  */
 export function defineConfig(config: ShakedownConfigInput): ShakedownConfigInput {

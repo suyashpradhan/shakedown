@@ -6,7 +6,7 @@
 
 1. In the copied file, set `DOCS_URL` to your docs site.
 2. Add a repository secret named `OPENROUTER_API_KEY`: **Settings → Secrets and variables → Actions → New repository secret**. Get a key at [openrouter.ai/keys](https://openrouter.ai/keys).
-3. Optional: commit a `shakedown.config.ts` (`npx @shakedownhq/cli init`) to choose models and repeats. If your product's API needs a key, list it under `secrets` in the config and add it as a repository secret too, in the step's `env`.
+3. Optional: commit a `shakedown.config.ts` (`npx @shakedownhq/shakedown init`) to choose models and repeats. If your product's API needs a key, list it under `secrets` in the config and add it as a repository secret too, in the step's `env`.
 
 GitHub's Ubuntu runners have Docker, which Shakedown needs. How long a check takes depends on the docs, the budget and the repeats. The job stops after 90 minutes.
 
@@ -23,7 +23,7 @@ gh run download <run-id> -n shakedown-report -D shakedown-report/.shakedown
 ```
 
 ```bash
-cd shakedown-report && npx @shakedownhq/cli view
+cd shakedown-report && npx @shakedownhq/shakedown view
 ```
 
 The artifact holds what `.shakedown/` held, without the folder itself, so it's downloaded into a folder named `.shakedown`. You can also download the zip from the run's page and unzip it into such a folder.

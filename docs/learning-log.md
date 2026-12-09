@@ -6396,3 +6396,34 @@ The plan was to check two vendors' APIs. They were only examples of the use case
 - **The rule's reason doesn't apply.** HTTPS-only stops a key crossing the internet in clear text. A localhost request goes from the proxy's container to the developer's machine and no further.
 - **Without it the feature doesn't work.** Local and in-house dev servers are plain `http`; agents would only ever send the placeholder and get `401`.
 - **The exception is narrow.** It applies only inside a tunnel the sandbox opened to a listed localhost port. A plain-`http` request to another host claiming to be `localhost` in its Host header is refused, and its key withheld; tests and break checks cover both.
+
+## Step 8.1: one public package (ADR 0073)
+
+Users now install one name, `@shakedownhq/shakedown`, for the command and the API. It's a thin package: it re-exports `core` and runs `cli`'s command. The four packages it's made of are still published, marked internal.
+
+### What I learned building it
+
+- **A facade package is a dependency, not a merge.** Re-exporting keeps each package's dependencies as its boundary (`schemas` has no Docker, `runner` has no models), while users see one name. Merging the source would have removed those boundaries; bundling would have added a build tool and made stack traces point into one big file.
+- **`export *` needs a test, not trust.** It's one line, but a name exported twice, or a default export, would silently drop. The test compares the two export lists.
+- **Test the install users do, not the one that's easy.** The old pack test installed all four tarballs by name, so a missing dependency in `cli` could have passed. Now it installs only the public package and feeds the rest through `overrides`, then reads the lockfile to prove nothing came from the registry.
+- **A bulk rename needs a review of every hit.** One `sed` turned an internal import in the CLI into an import of the package that depends on the CLI: a cycle. The tests caught it at once. Rename user-facing text, then check each source hit by hand.
+- **Release order is a design input.** npm only trusts a workflow for a package that already exists, and the five packages always ship together, so the new package's first version means publishing all five by hand once. `release:first` now checks versions, not names, so it works for any new package, not only the first release.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| A new export in `core` with a name clash | The test comparing export lists fails | Rename it; `export *` drops clashing names silently |
+| The CLI's `exports` map loses `./bin` | `ERR_PACKAGE_PATH_NOT_EXPORTED` from `shakedown` | Keep `./bin` in the map; the pack test runs the command |
+| The release workflow is approved for 0.2.0 | Publishing fails with a 404 for the new package | Don't approve it; run `pnpm release:first` instead |
+| Old instructions (`npx @shakedownhq/cli`) | Keep working, at the same version | Nothing; the CLI README points to the new name |
+
+### Interview question
+
+**Q: Why publish five packages when users only install one?**
+
+**Model answer:**
+- **npm installs what's on npm.** The public package depends on the others, so they must be published, but users never name them.
+- **The boundaries are worth keeping.** Each package's dependencies stop the wrong code reaching the wrong place: the browser-safe schemas never pull in Docker. One merged package would lose that check.
+- **Bundling was the other option.** It would hide the internal packages, but needs a bundler, and stack traces would point into one bundled file. A thin facade gets one name for users at almost no cost.
+

@@ -21,26 +21,26 @@ Tools that tell you *that* agents fail exist. Shakedown tells you **why**, **wha
 You need Node.js 22.18 or newer, Docker running, and an [OpenRouter](https://openrouter.ai/keys) key with some credit.
 
 ```bash
-npx @shakedownhq/cli init
+npx @shakedownhq/shakedown init
 ```
 
 It writes a commented `shakedown.config.ts`, an `.env.example`, and `.gitignore` lines for `.env` and `.shakedown/`. Copy `.env.example` to `.env` and put your key in it. The key never enters the sandbox: the agent sees a placeholder, and the recording proxy swaps in the real value only on requests to OpenRouter.
 
 ```bash
-npx @shakedownhq/cli doctor
+npx @shakedownhq/shakedown doctor
 ```
 
 ```bash
-npx @shakedownhq/cli check https://docs.example.com --budget 1
+npx @shakedownhq/shakedown check https://docs.example.com --budget 1
 ```
 
 ```bash
-npx @shakedownhq/cli view
+npx @shakedownhq/shakedown view
 ```
 
 `doctor` checks Node, Docker, the config and the key. `check` tests your docs, spending at most `--budget` dollars (default 5); the first run builds two Docker images, which takes a few minutes. `view` opens the report on `127.0.0.1`. Nothing is uploaded.
 
-[Getting started](docs/getting-started.md) walks through it, with what a check costs. Type `npx @shakedownhq/cli`, not `npx shakedown`: the unscoped name on npm is a different package. Installing it in your project (`npm install -D @shakedownhq/cli`) makes `npx shakedown` work.
+[Getting started](docs/getting-started.md) walks through it, with what a check costs. Type `npx @shakedownhq/shakedown`, not `npx shakedown`: the unscoped name on npm is a different package. Installing it in your project (`npm install -D @shakedownhq/shakedown`) makes `npx shakedown` work.
 
 ## How it works
 
@@ -65,7 +65,7 @@ Agents are non-deterministic, so Shakedown always reports rates over repeated ru
 
 - **Share a report:** `shakedown share --dry-run` writes a redacted copy, with keys, tokens, emails and local paths replaced, and says what's in it. Uploading needs a share service; none is deployed yet ([cli.md](docs/cli.md#shakedown-share-checkid)).
 - **Check your docs every week** in GitHub Actions ([example](examples/github-actions/)).
-- **Call it from code** with `createShakedown().check()` from `@shakedownhq/core`: typed events and an `AbortSignal` ([api.md](docs/api.md), [example](examples/library/)).
+- **Call it from code** with `createShakedown().check()` from `@shakedownhq/shakedown`: typed events and an `AbortSignal` ([api.md](docs/api.md), [example](examples/library/)).
 - **Write your own tasks** for what matters most to you ([tasks.md](docs/tasks.md), [examples](examples/)).
 
 ## Documentation
@@ -85,10 +85,11 @@ Bug reports are especially welcome when Shakedown reads a docs site wrongly, wri
 
 ```
 packages/
-  schemas/    Data shapes for every record; browser-safe           @shakedownhq/schemas
-  runner/     Docker sandbox, recording proxy, agent adapters      @shakedownhq/runner
-  core/       The programmatic API; everything else                @shakedownhq/core
-  cli/        The `shakedown` command                              @shakedownhq/cli
+  shakedown/  What you install: the command and the API, re-exported  @shakedownhq/shakedown
+  schemas/    Data shapes for every record; browser-safe           internal
+  runner/     Docker sandbox, recording proxy, agent adapters      internal
+  core/       The programmatic API; everything else                internal
+  cli/        The `shakedown` command                              internal
   dashboard/  Local web UI, bundled into the CLI                   private
 examples/     Task projects (Open-Meteo, Stripe), a library script, a GitHub Actions workflow
 docs/         Guides, reference, decision records, learning log

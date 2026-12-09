@@ -14,7 +14,7 @@
 // types, so there's nothing to compile.
 
 import { writeFileSync } from "node:fs";
-import { createShakedown, ShakedownError, type ShakedownEvent } from "@shakedownhq/core";
+import { createShakedown, ShakedownError, type ShakedownEvent } from "@shakedownhq/shakedown";
 
 const docsUrl = process.argv[2];
 if (docsUrl === undefined) {
@@ -64,7 +64,7 @@ try {
   const score = report.shakedownScore;
   console.log(`\nShakedown Score: ${score ?? "n/a"} · cost $${report.costUsd.toFixed(2)}`);
   for (const finding of report.findings.slice(0, 3)) console.log(`- ${finding.title}`);
-  console.log("Saved shakedown-report.json. See every run with: npx @shakedownhq/cli view");
+  console.log("Saved shakedown-report.json. See every run with: npx @shakedownhq/shakedown view");
 
   if (minScore !== undefined && (score === null || score < minScore)) {
     console.error(`The score is below ${minScore}.`);

@@ -79,9 +79,8 @@ Some startups are starting to run agents against docs too. We haven't compared o
 
 ## How teams use it
 
-Today: `npx @shakedownhq/cli check <docs URL>`, with Node and Docker. Planned ([roadmap](roadmap.md), Phase 8):
+Today: one package, `@shakedownhq/shakedown`, for both the command (`npx @shakedownhq/shakedown check <docs URL>`) and the API (`import { createShakedown } from "@shakedownhq/shakedown"`), with Node and a container engine. Planned ([roadmap](roadmap.md), Phase 8):
 
-- **One package to install:** `@shakedownhq/shakedown`, for both the command and the API.
 - **Any language's repository:** a YAML or JSON config instead of TypeScript, if you prefer.
 - **No Node needed:** a GitHub Action (`uses: shakedownhq/check@v1`) that comments on docs pull requests, and a container image for other CI systems and local runs.
 - **Docs for any language:** sandboxes with Python, Go or React toolchains, so agents can write and run code in the language your docs are for.
@@ -101,6 +100,7 @@ The architecture choices that shape the product, newest first. Each links to its
 
 | Date | Decision | Why it matters |
 |---|---|---|
+| 2026-12-08 | **One package to install** ([0073](decisions/0073-one-public-package.md), accepted, built) | Users install and import `@shakedownhq/shakedown` only. It holds no code: it re-exports the API and runs the command, so the internal packages keep their boundaries. All five ship together, at one version |
 | 2026-12-08 | **An API on your machine, with its key** ([0071](decisions/0071-local-and-private-hosts.md), completed) | A server on `localhost` gets its real key over plain `http`, since the request never leaves the machine, and tasks may point at docs served there. `examples/in-house-api` shows the whole path, writes allowed and read-only |
 | 2026-12-08 | **Podman, tested; no sandbox-free mode** ([0072](decisions/0072-docker-compatible-engines-only.md), accepted, built) | Podman runs Shakedown unchanged. Images build with Podman's own builder, `doctor` names the engine, and getting started says which engines are tested and why there's no mode without one |
 | 2026-12-08 | **Servers on your machine, through the proxy** ([0071](decisions/0071-local-and-private-hosts.md), accepted, built) | `localhost:3000` in the config is your machine, that port only. A local API or an Ollama model can be checked without exposing it, and the proxy stays the sandbox's only way out. `doctor` tries each host from Docker first, so a VPN problem shows before a run is paid for |
@@ -109,7 +109,7 @@ The architecture choices that shape the product, newest first. Each links to its
 | 2026-12-07 | **Phase 8 planned: delivery to any team** (ADRs [0073](decisions/0073-one-public-package.md)–[0076](decisions/0076-delivery-channels.md), proposed) | One package to install, YAML or JSON configs, toolchains for Python, Go and React, a GitHub Action and a container image |
 | 2026-12-07 | **Phase 7 planned: in-house APIs** (ADRs [0069](decisions/0069-read-only-keys.md)–[0072](decisions/0072-docker-compatible-engines-only.md), proposed) | Keys are read-only by default. Local and private hosts. Docker-compatible engines instead of dropping the sandbox |
 | 2026-12-07 | **Warn when a check reads only one page** ([0068](decisions/0068-narrow-read-warning.md)) | Keeps a high score from hiding that the tasks came from a single page |
-| 2026-12-07 | **Published to npm as `@shakedownhq/*`** ([0062](decisions/0062-npm-scope.md), [0065](decisions/0065-release-workflow.md)) | Anyone with Node can run `npx @shakedownhq/cli check <url>` |
+| 2026-12-07 | **Published to npm as `@shakedownhq/*`** ([0062](decisions/0062-npm-scope.md), [0065](decisions/0065-release-workflow.md)) | Anyone with Node can run `npx @shakedownhq/shakedown check <url>` |
 | 2026-12-06 | **Shareable reports** ([0057](decisions/0057-redactor.md)–[0061](decisions/0061-share-upload.md)) | A report can be shared with keys and private data removed first |
 | 2026-12-05 | **The Shakedown Score and measured lift** ([0047](decisions/0047-shakedown-score.md)) | One number teams can track, and fixes judged by evidence |
 | 2026-12-04 | **Prove every generated task before agents try it** ([0031](decisions/0031-proving-generated-tasks.md)) | A failing agent means a docs problem, not an unfair task |

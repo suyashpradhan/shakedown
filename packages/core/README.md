@@ -1,9 +1,11 @@
 # @shakedownhq/core
 
+> **Internal part of Shakedown.** Install [`@shakedownhq/shakedown`](https://www.npmjs.com/package/@shakedownhq/shakedown) instead: it has the `shakedown` command and the whole API.
+
 Shakedown from code: `createShakedown().check()` does what `shakedown check <url>` does, with typed events and an `AbortSignal`.
 
 ```ts
-import { createShakedown } from "@shakedownhq/core";
+import { createShakedown } from "@shakedownhq/shakedown";
 
 const report = await createShakedown().check({ target: { docsUrl: "https://docs.example.com" } });
 console.log(report.shakedownScore, report.findings.length);

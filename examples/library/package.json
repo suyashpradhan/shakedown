@@ -7,7 +7,7 @@
     "check-docs": "node check-docs.ts"
   },
   "dependencies": {
-    "@shakedownhq/core": "^0.1.0"
+    "@shakedownhq/shakedown": "^0.2.0"
   },
   "engines": {
     "node": ">=22.18.0"

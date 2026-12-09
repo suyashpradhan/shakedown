@@ -25,20 +25,20 @@ Starts a project: run it once in an empty folder, or in the repository that hold
 
 It writes:
 
-- **`shakedown.config.ts`**, a commented config: the default model, 3 repeats, spend limits, and a commented-out `secrets` line. It uses `import type` and `satisfies`, so it loads even when `@shakedownhq/core` isn't installed. In a project whose `package.json` says `"type": "commonjs"`, it's `shakedown.config.mts`. If any config file is there already, it's kept and no second one is written.
+- **`shakedown.config.ts`**, a commented config: the default model, 3 repeats, spend limits, and a commented-out `secrets` line. It uses `import type` and `satisfies`, so it loads even when `@shakedownhq/shakedown` isn't installed. In a project whose `package.json` says `"type": "commonjs"`, it's `shakedown.config.mts`. If any config file is there already, it's kept and no second one is written.
 - **`.env.example`**, with an empty `OPENROUTER_API_KEY=` line. If the file exists without that line, the line is added. `.env` itself is never read or written.
 - **`.gitignore` lines** for `.env` and `.shakedown/`, added only if missing.
 
 ```
-$ npx @shakedownhq/cli init
+$ npx @shakedownhq/shakedown init
 Created shakedown.config.ts: a commented config to edit
 Created .env.example: the keys to put in .env
 Created .gitignore: ignores .env and .shakedown/
 
 Next:
   1. copy .env.example to .env and put your OpenRouter key in it.
-  2. npx @shakedownhq/cli doctor            checks Node, Docker, the config and the key
-  3. npx @shakedownhq/cli check <docs URL>  tests your docs; --budget caps the spend (default $5)
+  2. npx @shakedownhq/shakedown doctor            checks Node, Docker, the config and the key
+  3. npx @shakedownhq/shakedown check <docs URL>  tests your docs; --budget caps the spend (default $5)
 
 Getting started: https://github.com/suyashpradhan/shakedown/blob/main/docs/getting-started.md
 ```

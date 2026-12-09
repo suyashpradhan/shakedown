@@ -1,9 +1,20 @@
 {
   "files": [],
   "references": [
-    { "path": "packages/schemas" },
-    { "path": "packages/runner" },
-    { "path": "packages/core" },
-    { "path": "packages/cli" }
+    {
+      "path": "packages/schemas"
+    },
+    {
+      "path": "packages/runner"
+    },
+    {
+      "path": "packages/core"
+    },
+    {
+      "path": "packages/cli"
+    },
+    {
+      "path": "packages/shakedown"
+    }
   ]
 }

@@ -1,4 +1,4 @@
-import type { ShakedownConfigInput } from "@shakedownhq/core";
+import type { ShakedownConfigInput } from "@shakedownhq/shakedown";
 
 // The same API with the key left read-only, the default: what you'd use for
 // an API that only exists in production. The proxy refuses any POST, PUT,

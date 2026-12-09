@@ -21,7 +21,7 @@ The maintainer aims to reply within 7 days, and to agree with you on when the pr
 Before 1.0, only the latest release gets fixes. Upgrade with:
 
 ```bash
-npx @shakedownhq/cli@latest --version
+npx @shakedownhq/shakedown@latest --version
 ```
 
 How keys are kept out of the sandbox and the records is described in [ADR 0016](docs/decisions/0016-handling-secrets.md), and how shares are redacted in [ADR 0057](docs/decisions/0057-redactor.md).
