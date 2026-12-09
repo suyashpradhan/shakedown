@@ -42,6 +42,7 @@ export {
 export { pageKey } from "./analyze/page-key.js";
 export { classifyByRules, type RuleId, type RuleInput, type RuleMatch } from "./analyze/rules.js";
 export { GUESSED_PASS_CREDIT, guessedFirst, shakedownScore } from "./analyze/score.js";
+export { type WorkedAround, type WorkedAroundInput, workedAround } from "./analyze/worked-around.js";
 export {
   checkKind,
   loadRunSummary,

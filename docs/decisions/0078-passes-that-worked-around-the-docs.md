@@ -64,3 +64,23 @@ It returns the agent's sentence, the package file it read, and the docs page it 
 - **How:** after a successful check, `check.sh` runs `shakedown share <checkId> --dry-run --json` with the same config. The bundle it writes (`.shakedown/shares/<checkId>.json`) is added to the `shakedown-report-<attempt>` artifact. No new redaction code: it's the share path, with its leak check (ADR 0058).
 - **If redaction fails** (the share refuses when a known key survives), the step warns and the report is uploaded without runs. A missing transcript is better than a failed check, and far better than a leaked key.
 - **Tests:** the share call and its config; the output path; the warning when it fails; no share call when the check failed. Breaking the call fails 3 tests. The redaction itself is already tested in `share.test.ts` ("redacts the key, emails and paths").
+
+## As built (10.2): the detector
+
+`workedAround({ trajectory, http, docsUrl })` in `packages/core/src/analyze/worked-around.ts`. It's pure, with no model call.
+
+**Two changes from the plan, both found on real runs:**
+- **A package archive counts as source.** One demo agent never installed into `node_modules`. It downloaded the `.tgz`, unpacked it in `/tmp` and read it. Unpacking a `.tgz` or `.whl` now counts as a source read.
+- **The page comes from every docs read before the statement,** not only those before the source read. One agent read the Badge page after the source. Pages are scored by the names the agent used from its statement on (its sentence often only announces it: "differs in one important way"), plus one point when the page's path holds a name (`Badge` → `/badge.html`). Button's page also has `variant`, so without that point it tied.
+
+**Precision:**
+
+| Runs | Flagged | Right page |
+|---|---|---|
+| 4 demo runs on the wrong Badge docs (PR #5) | 4 | 4 |
+| 216 earlier runs (Entur, Open-Meteo, NHL, eSIMAdvice, the in-house example, the demo) | 0 | — |
+| **Negative control:** 6 runs on the correct docs (demo main, $0.03) | 0 | — |
+
+The control showed something the plan had only guessed: **5 of its 6 agents read the package source anyway,** on docs that were right, and none of them said the docs differ. A source read alone would have flagged 5 good runs. The statement is what makes the signal precise.
+
+**Tests:** 11, including the break checks: no source read needed (2 fail), a statement before the read counts (1), no docs read needed (1), and `node_modules/.bin` counting as source (1).
