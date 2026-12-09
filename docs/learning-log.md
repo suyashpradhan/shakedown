@@ -6653,3 +6653,24 @@ The task writer is told not to name what its own `whyDocsNeeded` lists. A prompt
 - **Label once, on real data, and keep the numbers.** 32 local tasks, with every flag labelled by hand: 3 of 9 before the rules, 3 of 3 after.
 - **Turn each false-alarm cause into a unit test and a break check,** so a later change can't bring it back quietly.
 - **Favour precision for warnings.** A warning that is right every time gets read; recall can grow later as new causes are found.
+
+## Step 9.4: the demo proof, and what it showed instead (ADR 0077)
+
+I rewrote the demo's prompts so they name nothing the docs teach, then redid the `tone` → `variant` docs change. It still scored 100. This time I got transcripts, by rerunning locally: every agent read the docs, then read the package's source, said they disagree, and used the code's name.
+
+### What I learned
+
+- **Get the evidence before writing the story.** In 8.6 I guessed "the agent read the source", then corrected it to "probably the prompt". Both were guesses. Four transcripts settled it in minutes for $0.02: with leaky prompts the agent didn't need to look, and with clean prompts it looked in both places and trusted the code.
+- **A scan answers the question it was run on.** "0 of 370 runs read package source" was true, but those tasks gave the names away, so no agent needed to. I used that scan to drop an idea it couldn't rule out.
+- **For libraries, the sandbox holds a second source of truth.** Installed packages ship readable source. A pass rate can't tell "the docs were right" from "the docs were wrong and the agent read the code". The transcript can, and agents even say it.
+- **CI artifacts must carry the evidence.** The Action uploaded scores and findings but not runs, so both surprising results needed a local rerun to explain.
+- **A failed proof is still a result.** The done-when wasn't met, and the write-up says so plainly, with the cause and what to build next.
+
+### Interview question
+
+**Q: You built a feature to catch a docs regression, and the regression still scored 100. What did you do?**
+
+**Model answer:**
+- **Got transcripts instead of theorising.** Reran the same tasks and model locally, where runs are kept, and read what the agents did.
+- **Separated the two causes.** The prompt leak was real: fixed prompts made agents read 4 docs pages a run. A second path remained: the package's source.
+- **Kept what works and named what's missing.** The leak checks stay. The next step is a "docs contradict the code" signal, which agents already state in plain words. CI should also upload transcripts so this can be explained without a local rerun.
