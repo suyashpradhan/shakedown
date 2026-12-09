@@ -161,6 +161,34 @@ describe("formatCheckSummary", () => {
     );
   });
 
+  it("names tasks whose prompts give away what the docs teach (ADR 0077)", () => {
+    const base = session();
+    const [first, second] = base.tasks;
+    if (first === undefined || second === undefined) throw new Error("fixture");
+    const one = formatCheckSummary(
+      session({ tasks: [{ ...first, promptLeaks: ["showZero", "data-tone"] }, second] }),
+      DIR,
+      false,
+    );
+    expect(one).toContain(
+      "\n1 task names what the docs should teach, so a docs change there can't fail it: current-temperature (showZero, data-tone). Describe the goal in prompt.md instead.\n",
+    );
+    const two = formatCheckSummary(
+      session({
+        tasks: [
+          { ...first, promptLeaks: ["showZero"] },
+          { ...second, promptLeaks: ["createTheme"] },
+        ],
+      }),
+      DIR,
+      false,
+    );
+    expect(two).toContain(
+      "2 tasks name what the docs should teach, so a docs change there can't fail them: current-temperature (showZero); air-quality (createTheme).",
+    );
+    expect(formatCheckSummary(base, DIR, false)).not.toContain("should teach");
+  });
+
   it("names committed tasks as such, and doesn't tell you to copy them anywhere", () => {
     const text = formatCheckSummary(session(), DIR, false, { committed: true });
     expect(text).toMatch(/Checked \S+ · \d+ committed tasks? · /);

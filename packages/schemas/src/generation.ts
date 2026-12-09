@@ -40,6 +40,12 @@ export const GenerationTaskSchema = z.strictObject({
   /** The fact from the docs the task hinges on. */
   whyDocsNeeded: z.string().optional(),
   docsPages: z.array(HttpUrlSchema).default([]),
+  /**
+   * Code-shaped names the prompt still gives away after one repair, which
+   * whyDocsNeeded says only the docs teach (ADR 0077). Absent when none, and
+   * in generations from before 9.2.
+   */
+  promptLeaks: z.array(z.string()).optional(),
   /** Whether the task was sent back to the model after its solution failed. */
   repaired: z.boolean().default(false),
   /** Sandbox runs of its reference solution, oldest first. */

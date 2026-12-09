@@ -41,6 +41,7 @@ function task(
     prompt: `Do ${id}.\n`,
     solution,
     whyDocsNeeded: "a fact",
+    promptLeaks: [],
   };
 }
 

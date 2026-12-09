@@ -23,6 +23,17 @@ echo "ok=$ok" >> "$GITHUB_OUTPUT"
 if [ "$ok" = "true" ]; then
   report="$(node -p 'require("path").dirname(require(process.argv[1]).path)' "$out/result.json")"
   echo "report=$report" >> "$GITHUB_OUTPUT"
+  # The runs, redacted like a share (ADR 0057, 0078), so a surprising score can
+  # be explained from the artifact. Nothing is uploaded anywhere but the artifact.
+  share_args=(share "$(basename "$report")" --dry-run --json)
+  [ -n "${INPUT_CONFIG:-}" ] && share_args+=(--config "$INPUT_CONFIG")
+  # shellcheck disable=SC2086
+  if $SHAKEDOWN_BIN "${share_args[@]}" > "$out/share.json"; then
+    runs="$(node -p 'require(process.argv[1]).path' "$out/share.json")"
+    echo "runs=$runs" >> "$GITHUB_OUTPUT"
+  else
+    echo "::warning title=Shakedown::the runs couldn't be redacted, so the report has none"
+  fi
 else
   node -e 'try { const r = require(process.argv[1]); console.log(`::error title=Shakedown::${r.error?.message ?? "the check failed"}`) } catch { console.log("::error title=Shakedown::the check printed no result: see the log above") }' "$out/result.json"
   [ "$code" -eq 0 ] && code=1

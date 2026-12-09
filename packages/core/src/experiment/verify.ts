@@ -16,7 +16,9 @@ import {
   parseOrThrow,
   SCHEMA_VERSION,
   ShakedownError,
+  type TrajectoryStep,
 } from "@shakedownhq/schemas";
+import { workedAround } from "../analyze/worked-around.js";
 import { writeAtomic } from "../atomic-write.js";
 import type { LoadedConfig } from "../config.js";
 import { applyEdits } from "../fix/edits.js";
@@ -172,6 +174,11 @@ export async function verifyCheck(options: VerifyCheckOptions): Promise<CheckExp
         });
         leftUsd -= result.totalCostUsd;
         costUsd += result.totalCostUsd;
+        // A docs_contradict_code finding's runs already passed: what the fix
+        // must change is whether agents still have to work around the page (ADR 0078).
+        const contradicted =
+          analysis.findings.find((f) => f.id === fix.findingId)?.category ===
+          "docs_contradict_code";
         record = measured({
           ...base,
           experimentId,
@@ -179,6 +186,14 @@ export async function verifyCheck(options: VerifyCheckOptions): Promise<CheckExp
           repeats,
           tasks,
           result,
+          measure: contradicted ? "pass_without_workaround" : "pass",
+          succeeded: (runId, docsUrl) =>
+            !contradicted ||
+            workedAround({
+              trajectory: readTrajectory(store, runId),
+              http: readHttp(store, runId),
+              docsUrl,
+            }) === undefined,
           reached: (runId, arm) => plan.reached(readHttp(store, runId), arm),
           startedAt,
           endedAt: now(),
@@ -356,6 +371,9 @@ function measured(input: {
   repeats: number;
   tasks: readonly Task[];
   result: RunAllResult;
+  measure: "pass" | "pass_without_workaround";
+  /** For a run that passed its checks: does it count as a success under `measure`? */
+  succeeded: (runId: string, docsUrl: string) => boolean;
   reached: (runId: string, arm: "baseline" | "fix") => boolean;
   startedAt: Date;
   endedAt: Date;
@@ -369,6 +387,9 @@ function measured(input: {
     const arm = run.run.arm?.experiment.arm;
     const tallies = perTask.get(run.run.task.manifest.id);
     if (arm === undefined || tallies === undefined) continue;
+    const success =
+      run.verdict.status === "pass" &&
+      input.succeeded(run.runId, run.run.task.manifest.target.docsUrl);
     for (const tally of [tallies[arm], total[arm]]) {
       tally.runIds.push(run.runId);
       if (run.verdict.status === "error") {
@@ -376,7 +397,7 @@ function measured(input: {
         continue;
       }
       tally.counted += 1;
-      if (run.verdict.status === "pass") tally.passed += 1;
+      if (run.verdict.status === "pass" && success) tally.passed += 1;
     }
     if (run.verdict.status !== "error" && input.reached(run.runId, arm)) {
       tallies[arm].reached += 1;
@@ -395,6 +416,7 @@ function measured(input: {
     models: [...input.check.models],
     repeats: input.repeats,
     sameTasks: true,
+    measure: input.measure,
     tasks: [...perTask].map(([taskId, t]) => ({ taskId, ...t })),
     ...total,
     lift,
@@ -405,6 +427,14 @@ function measured(input: {
     endedAt: input.endedAt.toISOString(),
     ...(input.result.stopReason === undefined ? {} : { stopReason: input.result.stopReason }),
   };
+}
+
+function readTrajectory(store: RunStore, runId: string): TrajectoryStep[] {
+  try {
+    return store.readTrajectory(runId);
+  } catch {
+    return [];
+  }
 }
 
 function readHttp(store: RunStore, runId: string): HttpExchange[] {

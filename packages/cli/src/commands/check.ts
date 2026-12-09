@@ -354,6 +354,16 @@ export function formatCheckSummary(
       ),
     );
   }
+  const leaky = check.tasks.filter((t) => (t.promptLeaks?.length ?? 0) > 0);
+  if (leaky.length > 0) {
+    lines.push(
+      paint(
+        "yellow",
+        `${plural(leaky.length, "task")} ${leaky.length === 1 ? "names" : "name"} what the docs should teach, so a docs change there can't fail ${leaky.length === 1 ? "it" : "them"}: ` +
+          `${leaky.map((t) => `${t.taskId} (${t.promptLeaks?.join(", ")})`).join("; ")}. Describe the goal in prompt.md instead.`,
+      ),
+    );
+  }
   const narrow =
     extras.pagesRead === undefined ? undefined : narrowRead(check.startUrl, extras.pagesRead);
   if (narrow !== undefined) {

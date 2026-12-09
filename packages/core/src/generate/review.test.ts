@@ -11,7 +11,14 @@ import {
 import { afterEach, describe, expect, it } from "vitest";
 import { manifest } from "../judge/fixtures.test-helpers.js";
 import { writeTaskFolder } from "./prove.js";
-import { findGeneration, type ReviewIo, readReview, reviewTasks, solutionFor } from "./review.js";
+import {
+  findGeneration,
+  leakLines,
+  type ReviewIo,
+  readReview,
+  reviewTasks,
+  solutionFor,
+} from "./review.js";
 
 // `shakedown review` with scripted answers: a generation folder as
 // `runGeneration` leaves it, with tasks written to a tasks folder and
@@ -171,8 +178,9 @@ describe("reviewTasks", () => {
       "passed every check in run 20261204-121000-beta-r0-ab12, after one repair",
     );
     expect(io.printed[1]).toContain("// beta repaired");
-    // The rejected idea isn't offered.
+    // The rejected idea isn't offered, and these prompts give nothing away.
     expect(io.printed.join("")).not.toContain("gamma");
+    expect(io.printed.join("")).not.toMatch(/⚠|\? The prompt/);
   });
 
   it("keeps or deletes each task, with a note, and saves after every one", async () => {
@@ -253,5 +261,43 @@ describe("reviewTasks", () => {
     });
     expect(io.asked).toEqual([]);
     expect(readFileSync(join(other, "task.yaml"), "utf8")).toBe("keep me");
+  });
+});
+
+describe("leakLines (ADR 0077)", () => {
+  const WHY =
+    "The Badge props (`count`, showZero, `tone` with a data-tone attribute) are documented.";
+
+  it("warns about code-shaped names, and asks about plain words", () => {
+    const prompt = "Render a Badge with showZero, the danger tone and its data-tone.";
+    const [warn, ask, blank] = leakLines(prompt, WHY);
+    expect(warn).toBe(
+      "⚠ The prompt names what the docs should teach: showZero, data-tone. The agent doesn't need the docs for them, so a docs change there can't fail this task. Edit prompt.md to describe the goal instead, unless a developer would already know the names.",
+    );
+    expect(ask).toBe(
+      "? The prompt uses words the docs define: tone. Fine if it's plain English; a giveaway if it's the API's name for the thing.",
+    );
+    expect(blank).toBe("");
+  });
+
+  it("says nothing for a prompt that describes the goal, or with no record", () => {
+    expect(leakLines("Show how many messages are unread, as a red badge.", WHY)).toEqual([]);
+    expect(leakLines("Use showZero.", undefined)).toEqual([]);
+  });
+
+  it("is shown under the prompt in the review", async () => {
+    const { dir } = generation();
+    const path = join(dir, "generation.json");
+    const gen = JSON.parse(readFileSync(path, "utf8")) as Generation;
+    const alpha = gen.tasks[0];
+    if (alpha?.taskDir === undefined) throw new Error("fixture");
+    alpha.whyDocsNeeded = "It needs `temperature_2m`.";
+    writeFileSync(join(alpha.taskDir, "prompt.md"), "Print temperature_2m for Berlin.\n");
+    writeFileSync(path, JSON.stringify(gen));
+    const io = scripted(["q"]);
+    await reviewTasks({ dir, io });
+    expect(io.printed[0]).toMatch(
+      /Print temperature_2m for Berlin\.\n\n⚠ The prompt names what the docs should teach: temperature_2m\./,
+    );
   });
 });

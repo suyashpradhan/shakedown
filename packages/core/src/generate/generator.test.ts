@@ -111,12 +111,117 @@ describe("generateTasks", () => {
       onEvent: (e) => events.push(e),
     });
     expect(result.tasks).toHaveLength(1);
-    expect(events.at(-1)).toEqual({ type: "accepted", title: "Current temperature", attempts: 2 });
+    expect(events.at(-1)).toEqual({
+      type: "accepted",
+      title: "Current temperature",
+      attempts: 2,
+      promptLeaks: [],
+    });
     const repair = requests.at(-1)?.prompt ?? "";
     expect(repair).toContain(
       "It has these problems:\n- hosts: evil.test isn't mentioned in the pages the task cites",
     );
     expect(repair).toContain('"evil.test"');
+  });
+
+  describe("prompts that name what the docs teach (ADR 0077)", () => {
+    const WHY = "The hourly variable is called `temperature_2m`, which only the docs list.";
+    const LEAKY = "Write `index.js` that prints temperature_2m for Berlin as `Berlin: 3.2 °C`.";
+    const CLEAN = "Write `index.js` that prints the temperature in Berlin as `Berlin: 3.2 °C`.";
+    const leaky =
+      (more = "") =>
+      (t: WireTask) => {
+        t.whyDocsNeeded = WHY;
+        t.prompt = `${LEAKY}${more}`;
+      };
+    const clean = (t: WireTask) => {
+      t.whyDocsNeeded = WHY;
+      t.prompt = CLEAN;
+    };
+    const writes = () => requests.filter((r) => !r.prompt.includes("Propose"));
+
+    async function generateOne(answers: Array<(t: WireTask) => void>) {
+      let attempt = 0;
+      answer = (r) => {
+        if (r.schema === "task_plan") return { json: plan(["Temperature", ["P1"]]) };
+        const change = answers[Math.min(attempt++, answers.length - 1)];
+        return { json: task("Temperature", change) };
+      };
+      const events: GenerateEvent[] = [];
+      const result = await generateTasks({
+        pageMap: MAP,
+        llm: llm(),
+        count: 1,
+        onEvent: (e) => events.push(e),
+      });
+      return { result, events };
+    }
+
+    it("sends a leaky prompt back once, and accepts the rewrite", async () => {
+      const { result, events } = await generateOne([leaky(), clean]);
+      expect(result.tasks[0]?.prompt).toBe(`${CLEAN}\n`);
+      expect(result.tasks[0]?.promptLeaks).toEqual([]);
+      expect(events.at(-1)).toMatchObject({ type: "accepted", attempts: 2, promptLeaks: [] });
+      expect(writes()).toHaveLength(2);
+      expect(writes()[1]?.prompt).toContain(
+        '- prompt: it names "temperature_2m", which whyDocsNeeded says only the docs teach.',
+      );
+    });
+
+    it("keeps a task that still leaks after the repair, with its leaks", async () => {
+      const { result, events } = await generateOne([leaky(), leaky(" Really.")]);
+      expect(result.tasks[0]?.prompt).toContain("Really.");
+      expect(result.tasks[0]?.promptLeaks).toEqual(["temperature_2m"]);
+      expect(events.at(-1)).toMatchObject({ attempts: 2, promptLeaks: ["temperature_2m"] });
+      expect(writes()).toHaveLength(2);
+    });
+
+    it("keeps the first task if the repair breaks a rule", async () => {
+      const broken = (t: WireTask) => {
+        clean(t);
+        t.hosts.push("evil.test");
+      };
+      const { result } = await generateOne([leaky(), broken]);
+      expect(result.rejected).toEqual([]);
+      expect(result.tasks[0]?.prompt).toBe(`${LEAKY}\n`);
+      expect(result.tasks[0]?.promptLeaks).toEqual(["temperature_2m"]);
+    });
+
+    it("keeps the first task if the repair call fails", async () => {
+      let attempt = 0;
+      answer = (r) => {
+        if (r.schema === "task_plan") return { json: plan(["Temperature", ["P1"]]) };
+        return attempt++ === 0 ? { json: task("Temperature", leaky()) } : { status: 400 };
+      };
+      const result = await generateTasks({ pageMap: MAP, llm: llm(), count: 1 });
+      expect(result.rejected).toEqual([]);
+      expect(result.tasks[0]?.promptLeaks).toEqual(["temperature_2m"]);
+    });
+
+    it("keeps the first task if the repair leaks more", async () => {
+      const worse = (t: WireTask) => {
+        t.whyDocsNeeded = `${WHY} Also \`apparent_temperature\`.`;
+        t.prompt = `${LEAKY} And apparent_temperature.`;
+      };
+      const { result } = await generateOne([leaky(), worse]);
+      expect(result.tasks[0]?.prompt).toBe(`${LEAKY}\n`);
+    });
+
+    it("doesn't spend a repair on a plain word", async () => {
+      const word = (t: WireTask) => {
+        t.whyDocsNeeded = "Readings come from the `current` block.";
+        t.prompt = "Write `index.js` that prints the current temperature as `Berlin: 3.2 °C`.";
+      };
+      const { result } = await generateOne([word]);
+      expect(result.tasks[0]?.promptLeaks).toEqual([]);
+      expect(writes()).toHaveLength(1);
+    });
+
+    it("tells the writer not to name what whyDocsNeeded lists", async () => {
+      await generateOne([clean]);
+      expect(writes()[0]?.system).toContain("never names one that whyDocsNeeded lists");
+      expect(writes()[0]?.system).toContain('"<departure time>", not "<aimedDepartureTime>"');
+    });
   });
 
   it("rejects a task that is still wrong after the second try", async () => {

@@ -73,6 +73,13 @@ export const ExperimentRecordSchema = z.discriminatedUnion("status", [
      * saw, so the lift is an optimistic estimate of how the fix helps other tasks.
      */
     sameTasks: z.literal(true),
+    /**
+     * What a run must do to count as a success. `pass` (or absent, before it
+     * existed): pass its checks. `pass_without_workaround`: pass without
+     * working around the docs, for a `docs_contradict_code` finding, whose
+     * runs already passed (ADR 0078).
+     */
+    measure: z.enum(["pass", "pass_without_workaround"]).optional(),
     tasks: z.array(
       z.strictObject({ taskId: SlugSchema, baseline: ArmTallySchema, fix: ArmTallySchema }),
     ),
