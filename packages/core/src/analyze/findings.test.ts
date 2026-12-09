@@ -128,6 +128,30 @@ describe("clusterFindings", () => {
     ]);
   });
 
+  it("titles docs that contradict the code with the agent quote naming the most code (ADR 0078)", () => {
+    const quote = (runId: string, rootCause: string) =>
+      classified({ runId, category: "docs_contradict_code", source: "rule", rootCause });
+    const { findings } = clusterFindings([
+      quote("r1", "I found two things in the source that differ from the docs."),
+      quote("r2", "I found two things in the source that differ from the docs."),
+      quote(
+        "r3",
+        "The docs say `variant` and `data-variant`, but the code uses `tone` and `data-tone`.",
+      ),
+      quote("r4", "The docs say `variant`, but the code reads `tone`."),
+    ]);
+    expect(findings[0]?.title).toBe(
+      "The docs say `variant` and `data-variant`, but the code uses `tone` and `data-tone`.",
+    );
+    // Other categories keep the most common cause, whatever it names.
+    const gap = clusterFindings([
+      classified({ runId: "r5", rootCause: "No `priceIndex` or `prices` URL." }),
+      classified({ runId: "r6", rootCause: "No URL for the index." }),
+      classified({ runId: "r7", rootCause: "No URL for the index." }),
+    ]);
+    expect(gap.findings[0]?.title).toBe("No URL for the index.");
+  });
+
   it("counts failed runs per task, out of all its runs when known, with confidence and cost", () => {
     const runs = [
       classified({ confidence: "high", costUsd: 0.01 }),

@@ -6713,3 +6713,11 @@ The `tone` → `variant` regression that scored 100 twice now scores 50. The PR 
 - **Agents read the code when the docs are wrong,** and they say so. The pass rate hides it; the transcript doesn't.
 - **Flag the sequence:** a docs read, a source read, then a statement that they differ. Measured on 226 runs plus a negative control: 4 of 4 real cases, no false alarms.
 - **Count those passes half and test the fix on clean passes.** On the demo the score dropped 100 → 50, and the fix took clean passes from 14% to 86%.
+
+## Phase 10 follow-up: a better title and a smaller share bundle (ADR 0078 amendment)
+
+### What I learned
+
+- **Check the data before trusting the category.** I was sure registry traffic was `other`. It was `target`, and the docs server was `other`. The "obvious" fix would have deleted the evidence the detector needs and kept the noise. One look at the bundle grouped by host showed it.
+- **A break that survives points at a weak test.** "Extend past 300 characters" passed because no test had a name after the limit. The fix was to the test, not the code.
+- **Agents announce, then list.** "Two things differ from the docs:" is the common shape. Following the sentence into its list is cheap and makes the quote useful.

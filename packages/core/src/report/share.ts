@@ -12,6 +12,7 @@ import {
 } from "@shakedownhq/schemas";
 import type { z } from "zod";
 import { writeAtomic } from "../atomic-write.js";
+import { REGISTRY_HOSTS } from "../sandbox-profiles.js";
 import type { Secret } from "../secrets.js";
 import { SHAKEDOWN_VERSION } from "../version.js";
 import { readReport, readRunDetail } from "./bundle.js";
@@ -42,10 +43,13 @@ export function shareRunIds(report: ReportBundle): string[] {
 
 /**
  * A model-provider request as the Run page shows it: method, URL, status and
- * timing. Its body is the agent's whole conversation so far, and its headers
+ * timing. A package registry's answer loses only its body
+ * (`slimRegistryExchange`). Its body is the agent's whole conversation so far, and its headers
  * carry the key's placeholder and session ids; neither is shown anywhere.
  */
 export function slimModelExchange(exchange: HttpExchange): HttpExchange {
+  if (REGISTRY_HOSTS.has(exchange.request.host.toLowerCase()))
+    return slimRegistryExchange(exchange);
   if (exchange.category !== "llm") return exchange;
   const { body: _req, ...request } = exchange.request;
   const response =
@@ -57,6 +61,18 @@ export function slimModelExchange(exchange: HttpExchange): HttpExchange {
     request: { ...request, headers: {} },
     ...(response === undefined ? {} : { response }),
   };
+}
+
+/**
+ * A package registry's answer, kept but for its body. A task may list the
+ * registry among its hosts, so this goes by host, not by category. Registry
+ * metadata holds every package author's email, and none of it says anything
+ * about the docs. Docs pages, wherever they're served, keep their bodies.
+ */
+export function slimRegistryExchange(exchange: HttpExchange): HttpExchange {
+  if (exchange.response?.body === undefined) return exchange;
+  const { body: _body, ...response } = exchange.response;
+  return { ...exchange, response };
 }
 
 /**
@@ -91,7 +107,7 @@ export function buildShareBundle(options: ShareOptions): ShareBundle {
     shakedownVersion: SHAKEDOWN_VERSION,
     report: redacted.report,
     runs: redacted.runs,
-    omitted: { modelTraffic: true, unreadableRuns },
+    omitted: { modelTraffic: true, registryBodies: true, unreadableRuns },
     redaction: redactor.counts(),
   });
   if (!parsed.success) throw unshareable(parsed.error.issues, redacted);

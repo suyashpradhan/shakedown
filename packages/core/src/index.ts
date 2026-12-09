@@ -332,6 +332,7 @@ export {
   type ShareOptions,
   shareRunIds,
   slimModelExchange,
+  slimRegistryExchange,
   type WrittenShare,
   writeShareBundle,
 } from "./report/share.js";

@@ -125,7 +125,7 @@ What `shakedown share` uploads, `ShareBundleSchema` ([ADR 0058](decisions/0058-s
 | `createdAt`, `shakedownVersion` | When and by which version it was built |
 | `report` | The check's report bundle, as above |
 | `runs` | Each run the report links to, as `RunDetailSchema`: the check's runs, then each measured experiment's baseline and fix runs, once each. Requests to the model provider (`category: "llm"`) keep `id`, `startedAt`, `durationMs`, `request.method/url/host`, `response.status` and `secrets`; their bodies and headers are dropped (`headers: {}`) |
-| `omitted` | `modelTraffic` (`true`), and `unreadableRuns`: runs the report names whose files couldn't be read |
+| `omitted` | `modelTraffic` (`true`), `registryBodies` (`true`: package registries' response bodies are left out; their metadata lists package authors' emails by the thousand. Absent before 0.3), and `unreadableRuns`: runs the report names whose files couldn't be read |
 | `redaction` | How many strings the redactor replaced: `secret`, `token`, `header`, `email`, `path` |
 
 Every string in `report` and `runs` has passed through the redactor ([ADR 0057](decisions/0057-redactor.md)).
