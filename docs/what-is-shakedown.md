@@ -58,8 +58,10 @@ Testing tools check your code. Eval platforms check *your own* AI agent. Shakedo
 A team like Material UI ships new components every month, and docs come with them. With Shakedown:
 
 - When a feature lands, they generate tasks from the new pages ("build a data grid with server-side sorting") and commit them, like tests.
-- On every docs pull request, CI runs those tasks against the preview deploy. A comment says: "pass rate on DataGrid tasks fell from 90 to 60: the new example uses a prop that was removed. Suggested fix attached, +30 points when tested."
+- On every docs pull request, CI runs those tasks against the preview deploy. A comment says: "score fell from 100 to 0: the install command points at a file the site doesn't serve. Suggested fix attached, 57% → 100% of runs passed when tested."
 - They catch the regression before any developer's agent does.
+
+That comment is real: the [walkthrough](walkthrough-docs-team.md) shows it on a demo component library. The same walkthrough shows the limit. A renamed prop scored 100, because the agent read the library's code and worked around the wrong docs. Shakedown scores whether agents succeed, so it catches what agents can't route around.
 
 ## How it's different
 

@@ -13,6 +13,7 @@ Every page, by what you want to do.
 | Write my own tasks, or understand generated ones | [Task format](tasks.md) |
 | Run a check from my own code | [Programmatic API](api.md), [example](../examples/library/) |
 | Check docs pull requests, with a comment on each | [The GitHub Action](github-action.md) |
+| See the Action catch a real docs regression | [Walkthrough: a component library's docs team](walkthrough-docs-team.md) |
 | Run a check every week in CI | [GitHub Actions example](../examples/github-actions/) |
 | Read the files a check writes | [Report and artifact formats](report-format.md) |
 | Measure whether the judge agrees with a person | [Calibrating the judge](calibration.md) |

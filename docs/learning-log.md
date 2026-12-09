@@ -6552,3 +6552,24 @@ A docs team adds one `uses:` line, and every docs pull request gets a comment: t
 - **Docker-in-Docker needs a privileged container,** which is broader access than the socket, and a second engine with its own image cache, so every run would rebuild the sandbox images.
 - **With the socket, sandboxes are siblings,** started on the user's engine like any other container. Image caches, networks and cleanup are the user's normal ones.
 - **The risk is the same as the `docker` command's,** which every user already runs. We state it, pin the image by version, and sign its provenance so users can check what they run.
+
+## Step 8.6: walkthrough as a component library's docs team
+
+A real demo repository, [shakedown-demo-docs](https://github.com/suyashpradhan/shakedown-demo-docs), with committed tasks and the Action. A pull request that pointed the install command at an unreleased tarball got a comment showing a score of 0, down from 100. It named the page, and it suggested a fix that was tested (57% → 100% of runs passing). The write-up is [docs/walkthrough-docs-team.md](walkthrough-docs-team.md).
+
+### What I learned
+
+- **My first regression wasn't caught, and that's the most useful result.** Renaming the Badge's `tone` prop to `variant` in the docs scored 100. The agent's own test printed the wrong value, so it read the package source, found `tone` and passed. Outcome scoring measures whether agents *succeed*, not whether the docs are *right*. A wrong page that agents can route around passes. I wrote that limit into the walkthrough and the explainer instead of hiding it. The explainer's example had claimed exactly this case ("uses a prop that was removed"), so I changed it to the case we can show.
+- **Pick regressions only the docs can answer.** Install paths, API endpoints and config keys have no other source of truth inside the sandbox, so agents can't work around them.
+- **Fixes lean on the tasks.** The analysis knew the right file name partly from the task's checks. That's fair, since committed tasks are the team's ground truth. It's also why fixes are tested and shown as diffs, not applied.
+- **Small samples are honest when labelled.** +43 points with a 95% interval of –5 to +75 is shown as "inconclusive". That's right with one run per task, and the comment says so.
+- **Budget reality.** The check with a fix experiment cost $0.15, against about $0.01 for a check alone. Phase 8 spent about $0.66 in all. The credit ran out right after, so the fix wasn't pushed back to the demo PR to show the score recover.
+
+### Interview question
+
+**Q: Your walkthrough shows a docs bug your tool didn't catch. Why publish that?**
+
+**Model answer:**
+- **It defines what the score means.** It measures whether agents succeed with the docs, not whether every sentence is true. Saying so stops users over-trusting a 100.
+- **It tells teams how to write tasks.** Aim them at what only the docs can answer: install, endpoints, config.
+- **It points to the next feature.** Flag passes where the agent read the package's source after a failed check: a "worked around the docs" signal, like the existing discount for passes that needed failed requests first.
