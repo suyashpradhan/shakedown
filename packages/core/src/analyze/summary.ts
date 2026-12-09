@@ -138,6 +138,7 @@ export function summarizeRun(input: SummarizeInput): RunSummary {
         sourceFile: found.sourceFile,
         ...(found.page === undefined ? {} : { page: new URL(found.page, docsUrl).href }),
         step: found.stepIndex,
+        ...(found.sourceExcerpt === undefined ? {} : { sourceExcerpt: found.sourceExcerpt }),
       };
     }
   }

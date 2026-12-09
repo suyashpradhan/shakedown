@@ -118,7 +118,11 @@ function liftText(/** @type {any} */ experiment) {
       : experiment.outcome === "worse"
         ? "❌ worse"
         : "inconclusive";
-  return `${percent(baselineRate)} → ${percent(fixRate)} of runs passed (${points(lift)} points, 95% interval ${points(low)} to ${points(high)}): ${verdict}`;
+  const what =
+    experiment.measure === "pass_without_workaround"
+      ? "passed without working around the docs"
+      : "passed";
+  return `${percent(baselineRate)} → ${percent(fixRate)} of runs ${what} (${points(lift)} points, 95% interval ${points(low)} to ${points(high)}): ${verdict}`;
 }
 
 function fixBlock(/** @type {any} */ fix, /** @type {any[]} */ experiments) {

@@ -125,6 +125,14 @@ describe("the pull request comment", () => {
     expect(body.match(/^- \*\*/gm)).toHaveLength(1);
   });
 
+  it("says when a fix's experiment counted only passes that didn't work around the docs", () => {
+    const r = result(75, 1);
+    (r.experiments[0] as Record<string, unknown>).measure = "pass_without_workaround";
+    expect(mod.renderComment({ result: r })).toContain(
+      "0% → 100% of runs passed without working around the docs (+100 points",
+    );
+  });
+
   it("puts passes that worked around wrong docs in their own section, first (ADR 0078)", () => {
     const r = result(75, 1);
     r.analysis.findings.unshift({

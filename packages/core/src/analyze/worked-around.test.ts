@@ -174,4 +174,23 @@ describe("workedAround", () => {
     expect(found?.quote.length).toBe(300);
     expect(found?.quote.endsWith("…")).toBe(true);
   });
+
+  it("keeps the start of what the source read printed, for the fixer", () => {
+    const read = () =>
+      step<"shell">(5, {
+        kind: "shell",
+        command: "cat node_modules/shakedown-demo-ui/src/index.js",
+        output: {
+          text: `export function Badge({ tone }) {}\n${"x".repeat(2000)}`,
+          totalBytes: 2040,
+          truncated: false,
+        },
+      });
+    const found = run([read, () => say(6, QUOTE)]);
+    expect(found?.sourceExcerpt?.startsWith("export function Badge({ tone })")).toBe(true);
+    expect(found?.sourceExcerpt?.length).toBe(1500);
+    expect(
+      run([() => shell(5, "cat node_modules/x/index.js"), () => say(6, QUOTE)])?.sourceExcerpt,
+    ).toBeUndefined();
+  });
 });

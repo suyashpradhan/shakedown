@@ -93,3 +93,10 @@ The control showed something the plan had only guessed: **5 of its 6 agents read
 - **The score:** a worked-around pass counts 0.5 and is counted in `score.workedAround`. It takes precedence over a guess (0.75): a run that did both counts 0.5, once.
 - **Where it shows:** the CLI's score line ("1 worked around wrong docs (counted 1/2)") and a note under the findings; the comment's own section, "Docs that contradict the code", above "Why agents failed"; the dashboard's Overview and Findings ("runs passed by working around the docs").
 - **Tests and breaks:** full credit (2 tests fail), no finding (1), the classifier allowed to choose it (1), failed runs recorded too (1), no section of its own in the comment (1).
+
+## As built (10.4): fixes for it
+
+- **The fix plan needed no change.** A `docs_contradict_code` finding has a page target, so it gets a docs patch like any page finding.
+- **What the fixer is told:** its system prompt says such a finding's runs passed by reading the code, and asks it to make the page agree with the code. Each run shows "It passed by reading `<file>`. At R1.S12 the agent said: "…"", and, when the read printed anything, the first 1,500 characters of the source in `<source>` (new: `workedAround.sourceExcerpt`). So the fixer sees the real names, not only the agent's account of them.
+- **What the experiment measures:** for this category, a run counts as a success only if it passes **and** doesn't work around the docs (it reruns `workedAround` on each experiment run). The record says so in `measure: "pass_without_workaround"`, and the CLI, the comment and the dashboard's Experiments page say "pass without working around the docs". Other findings keep `measure: "pass"`.
+- **Tests and breaks:** the experiment counting workarounds as successes (1 fails), the success test ignoring workarounds (1), the fixer not told the quote (1), no source excerpt (1).

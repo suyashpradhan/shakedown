@@ -279,6 +279,8 @@ export const RunSummarySchema = z.object({
       /** The page's full URL. */
       page: z.string().min(1).optional(),
       step: Count,
+      /** The start of what the source read printed: what the code really says. */
+      sourceExcerpt: z.string().optional(),
     })
     .optional(),
 });

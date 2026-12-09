@@ -20,7 +20,12 @@ export interface WorkedAround {
   page?: string;
   /** The trajectory index of the statement. */
   stepIndex: number;
+  /** The start of what the source read printed, for the fixer: what the code really says. */
+  sourceExcerpt?: string;
 }
+
+/** How much of the source read's output is kept. */
+export const SOURCE_EXCERPT_CHARS = 1500;
 
 export interface WorkedAroundInput {
   trajectory: readonly TrajectoryStep[];
@@ -73,11 +78,13 @@ export function workedAround(input: WorkedAroundInput): WorkedAround | undefined
       text.slice(match.index, match.index + 600),
       docsReadsBefore(input.http, input.docsUrl, step.at),
     );
+    const excerpt = sourceOutput(input.trajectory, source);
     return {
       quote,
       sourceFile: source.file,
       ...(page === undefined ? {} : { page }),
       stepIndex: step.index,
+      ...(excerpt === undefined ? {} : { sourceExcerpt: excerpt }),
     };
   }
   return undefined;
@@ -87,6 +94,24 @@ interface SourceRead {
   index: number;
   at: string;
   file: string;
+  /** For a file tool: the call whose result holds what it read. */
+  callId?: string;
+}
+
+/** What the source read printed, cut to `SOURCE_EXCERPT_CHARS`. */
+function sourceOutput(
+  trajectory: readonly TrajectoryStep[],
+  source: SourceRead,
+): string | undefined {
+  const step = trajectory.find((s) => s.index === source.index);
+  let text: string | undefined;
+  if (step?.kind === "shell") text = step.output?.text;
+  else if (source.callId !== undefined) {
+    const result = trajectory.find((s) => s.kind === "tool_result" && s.callId === source.callId);
+    if (result?.kind === "tool_result") text = result.output.text;
+  }
+  if (text === undefined || text.trim() === "") return undefined;
+  return text.length <= SOURCE_EXCERPT_CHARS ? text : `${text.slice(0, SOURCE_EXCERPT_CHARS - 1)}…`;
 }
 
 function firstSourceRead(trajectory: readonly TrajectoryStep[]): SourceRead | undefined {
@@ -101,7 +126,7 @@ function firstSourceRead(trajectory: readonly TrajectoryStep[]): SourceRead | un
       if (unpacked !== undefined) return { index: step.index, at: step.at, file: unpacked };
     } else if (step.kind === "tool_call" && READ_TOOL.test(step.tool)) {
       const file = PACKAGE_SOURCE.exec(JSON.stringify(step.input ?? ""))?.[0];
-      if (file !== undefined) return { index: step.index, at: step.at, file };
+      if (file !== undefined) return { index: step.index, at: step.at, file, callId: step.callId };
     }
   }
   return undefined;
