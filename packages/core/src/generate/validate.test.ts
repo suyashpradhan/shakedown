@@ -216,6 +216,48 @@ describe("validateTask", () => {
   });
 });
 
+// ADR 0075: tasks for a toolchain profile.
+describe("validateTask for a toolchain profile", () => {
+  /** A local library task: no API host, checked by running the code. */
+  const libraryTask = (registry: string) =>
+    withChanges((t) => {
+      t.hosts = [registry];
+      t.checks = t.checks.filter((c) => c.type !== "httpRequestMade");
+      t.solution.commands = ["pip install somepkg", "python3 main.py"];
+    });
+
+  it("lets a python task use PyPI without the docs naming it, and records its toolchain", () => {
+    const result = validateTask(libraryTask("pypi.org"), MAP, [], "python");
+    if (!result.ok) throw new Error(result.problems.join("\n"));
+    expect(result.task.manifest.toolchain).toBe("python");
+    expect(result.task.manifest.hosts).toEqual(["pypi.org"]);
+  });
+
+  it("needs no request check for a task with no API host, only its command check", () => {
+    expect(problemsOf(validateTask(libraryTask("pypi.org"), MAP, [], "python"))).toEqual([]);
+  });
+
+  it("still needs a request check when the task calls an API", () => {
+    const task = withChanges((t) => {
+      t.checks = t.checks.filter((c) => c.type !== "httpRequestMade");
+    });
+    expect(problemsOf(validateTask(task, MAP, [], "python"))).toContain(
+      "checks: add an httpRequestMade check on the API host",
+    );
+  });
+
+  it("doesn't let one profile reach another's registry unless the docs name it", () => {
+    expect(problemsOf(validateTask(libraryTask("pypi.org"), MAP, [], "go"))).toContain(
+      "hosts: pypi.org isn't mentioned in the pages the task cites",
+    );
+  });
+
+  it("records no toolchain for node, the default", () => {
+    const result = validateTask(goodTask(), MAP, [], "node");
+    expect(result.ok && result.task.manifest.toolchain).toBeUndefined();
+  });
+});
+
 describe("toCheck", () => {
   it("leaves out optional fields the model left null", () => {
     const http = goodTask().checks[1];

@@ -114,12 +114,15 @@ export async function runGeneration(options: RunGenerationOptions): Promise<Gene
     hosts: k.hosts,
     methods: k.methods,
   }));
+  // Tasks are written for the config's toolchain (ADR 0075).
+  const profile = options.loaded.config.sandbox?.profile ?? "node";
   const generated = await generateTasks({
     pageMap,
     llm,
     model,
     count,
     keys: keyInfo,
+    profile,
     takenIds: existingTaskIds(tasksDir),
     onEvent: (event) => emit({ type: "generate", event }),
   });
@@ -210,6 +213,7 @@ export async function runGeneration(options: RunGenerationOptions): Promise<Gene
         llm,
         model,
         keys: keyInfo,
+        profile,
         task,
         problems: proof.problems,
       });

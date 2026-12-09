@@ -15,11 +15,16 @@ export {
   runDocker,
 } from "./docker.js";
 export {
+  BASE_BUILD_ARG,
+  customSandboxImage,
   ensureImage,
+  GO_SANDBOX_IMAGE,
   type ImageSpec,
   imageExists,
   imageRef,
   PROXY_IMAGE,
+  PYTHON_SANDBOX_IMAGE,
+  SANDBOX_BASE_LABEL,
   SANDBOX_IMAGE,
 } from "./images.js";
 export { DOCKER_LABEL_PREFIX } from "./labels.js";

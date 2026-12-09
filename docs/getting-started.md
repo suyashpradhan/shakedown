@@ -20,6 +20,8 @@ npx @shakedownhq/shakedown init
 
 It writes a commented config, an `.env.example`, and `.gitignore` lines for `.env` and `.shakedown/`. Nothing is overwritten ([cli.md](cli.md#shakedown-init-dir)). The config is `shakedown.config.ts` in a JavaScript project (one with a `package.json`) and `shakedown.config.yaml` anywhere else; `--format ts|yaml|json` chooses ([configuration.md](configuration.md)).
 
+Agents get Node.js by default. If your docs are for Python or Go, set `sandbox: { profile: python }` (or `go`) in the config, so agents can write and run that language and install its packages ([toolchains](configuration.md#toolchains)).
+
 Then copy `.env.example` to `.env` and put your key after `OPENROUTER_API_KEY=`. `.env` stays on your machine. The agent never sees the key: it gets a placeholder, and the recording proxy swaps in the real value only on requests to OpenRouter.
 
 **To type `shakedown` instead of `npx @shakedownhq/shakedown`,** install it in the project:

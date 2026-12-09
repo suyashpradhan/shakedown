@@ -5,8 +5,8 @@ import { allowFor } from "./orchestrator.js";
 import type { Task } from "./tasks.js";
 
 // A task as allowFor reads it: its target URLs and hosts.
-function task(target: Record<string, string>, hosts: string[] = []): Task {
-  return { manifest: { id: "t", target, hosts } } as unknown as Task;
+function task(target: Record<string, string>, hosts: string[] = [], toolchain?: string): Task {
+  return { manifest: { id: "t", target, hosts, toolchain } } as unknown as Task;
 }
 
 const openrouter = { provider: "openrouter" as const, id: "a/b" };
@@ -97,12 +97,15 @@ describe("allowFor", () => {
       { host: "api.example.com", category: "target" },
       { host: "files.example.com", category: "other" },
       { host: "localhost", category: "other", ports: [3000] },
+      // The node profile's registry (ADR 0075).
+      { host: "registry.npmjs.org", category: "other" },
     ]);
   });
 
   it("reaches a local model on its own port", () => {
     expect(allowFor(task({}), ollama, config()).entries()).toEqual([
       { host: "localhost", category: "llm", ports: [11434] },
+      { host: "registry.npmjs.org", category: "other" },
     ]);
   });
 
@@ -117,7 +120,30 @@ describe("allowFor", () => {
 
   it("leaves a task's localhost host to allowHosts, which names its port", () => {
     const allow = allowFor(task({}, ["localhost", "127.0.0.1"]), openrouter, config());
-    expect(allow.entries().map((e) => e.host)).toEqual(["openrouter.ai"]);
+    expect(allow.entries().map((e) => e.host)).toEqual(["openrouter.ai", "registry.npmjs.org"]);
+  });
+
+  it("allows the task's toolchain registry: the task's own, else the config's", () => {
+    const hosts = (toolchain: string | undefined, profile?: string) =>
+      allowFor(
+        task({}, [], toolchain),
+        openrouter,
+        ShakedownConfigSchema.parse({
+          models: [openrouter],
+          ...(profile === undefined
+            ? {}
+            : { sandbox: { profile, dockerfile: "sandbox/Dockerfile" } }),
+        }),
+      )
+        .entries()
+        .map((e) => e.host)
+        .slice(1);
+    expect(hosts(undefined)).toEqual(["registry.npmjs.org"]);
+    expect(hosts("python")).toEqual(["pypi.org", "files.pythonhosted.org"]);
+    expect(hosts(undefined, "go")).toEqual(["proxy.golang.org", "sum.golang.org"]);
+    expect(hosts("node", "go")).toEqual(["registry.npmjs.org"]);
+    // A custom image adds no registry: the config's allowHosts says what it needs.
+    expect(hosts(undefined, "custom")).toEqual([]);
   });
 
   it("refuses docs on this machine without a port the sandbox can tunnel", () => {

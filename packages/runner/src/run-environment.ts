@@ -2,7 +2,7 @@ import { hostname } from "node:os";
 import { posix } from "node:path";
 import { PathSafeIdSchema, parseOrThrow, ShakedownError } from "@shakedownhq/schemas";
 import { type DockerCliOptions, type DockerResult, runDocker } from "./docker.js";
-import { ensureImage, PROXY_IMAGE, SANDBOX_IMAGE } from "./images.js";
+import { ensureImage, type ImageSpec, PROXY_IMAGE, SANDBOX_IMAGE } from "./images.js";
 import { DOCKER_LABEL_PREFIX } from "./labels.js";
 import {
   PROXY_CA_CERT_PATH,
@@ -53,6 +53,8 @@ export interface RunEnvironmentSpec {
   readyTimeoutMs?: number;
   /** Extra labels on every resource, e.g. to find a test's resources. */
   labels?: Readonly<Record<string, string>>;
+  /** The sandbox image: a toolchain profile (ADR 0075). Default: the base, `node`. */
+  sandboxImage?: ImageSpec;
   docker?: DockerCliOptions;
 }
 
@@ -187,7 +189,7 @@ export class RunEnvironment {
 
     const [proxyImage, sandboxImage] = await Promise.all([
       ensureImage(PROXY_IMAGE, docker),
-      ensureImage(SANDBOX_IMAGE, docker),
+      ensureImage(spec.sandboxImage ?? SANDBOX_IMAGE, docker),
     ]);
     const run = new RunEnvironment(
       runId,

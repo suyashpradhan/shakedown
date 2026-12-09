@@ -3,6 +3,7 @@ import { CheckSpecSchema } from "./check.js";
 import { HostnameSchema, SlugSchema } from "./common.js";
 import { HttpUrlSchema } from "./docs.js";
 import { RubricCriterionSchema } from "./judge.js";
+import { SandboxProfileSchema } from "./sandbox.js";
 
 /**
  * What is under test. Written by people (in config and task files), so unknown
@@ -51,6 +52,11 @@ export const TaskManifestSchema = z.strictObject({
    * list the pages they were written from; Phase 3 checks whether agents read them.
    */
   docsPages: z.array(HttpUrlSchema).default([]),
+  /**
+   * The sandbox profile this task needs, e.g. `python` for a Python SDK's
+   * docs (ADR 0075). Absent: the config's `sandbox.profile`, else `node`.
+   */
+  toolchain: SandboxProfileSchema.optional(),
   /** How success is decided. At least one: a task with no checks verifies nothing. */
   checks: z
     .array(CheckSpecSchema)

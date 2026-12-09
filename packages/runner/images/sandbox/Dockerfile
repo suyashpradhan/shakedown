@@ -39,6 +39,8 @@ COPY local-forward.cjs /opt/shakedown/local-forward.cjs
 # Node's own fetch ignores proxy variables unless NODE_USE_ENV_PROXY is set,
 # and agents a library creates ignore them even then: env-proxy.cjs covers those.
 # curl reads only the lowercase http_proxy, hence both spellings.
+# npm's audit, funding and update checks are turned off: the package registry
+# is read-only (ADR 0075), and their POSTs would only add refused requests.
 ENV NODE_EXTRA_CA_CERTS=/opt/shakedown/proxy-ca.pem \
     NODE_USE_ENV_PROXY=1 \
     NODE_OPTIONS="--require /opt/shakedown/env-proxy.cjs" \
@@ -48,6 +50,9 @@ ENV NODE_EXTRA_CA_CERTS=/opt/shakedown/proxy-ca.pem \
     https_proxy=http://shakedown-proxy:8080 \
     NO_PROXY=localhost,127.0.0.1,::1 \
     no_proxy=localhost,127.0.0.1,::1 \
+    npm_config_audit=false \
+    npm_config_fund=false \
+    npm_config_update_notifier=false \
     OPENCODE_DISABLE_AUTOUPDATE=1 \
     OPENCODE_DISABLE_LSP_DOWNLOAD=1 \
     OPENCODE_DISABLE_MODELS_FETCH=1 \

@@ -64,6 +64,7 @@ checks:
 | `tags` | no | Slugs, for grouping in reports |
 | `hosts` | no | API hosts the agent may call, e.g. `api.open-meteo.com`. Bare hostnames, no `https://` |
 | `docsPages` | no | URLs of the docs pages a developer would need for this task. Generated tasks list the pages they were written from |
+| `toolchain` | no | `node`, `python`, `go` or `custom`: the sandbox this task runs in. Default: the config's `sandbox.profile` ([configuration.md](configuration.md#toolchains)) |
 | `checks` | yes | At least one, each with its own `id`. See below |
 | `rubric` | no | Up to 10 criteria for the judge, for what checks can't verify. See [Rubric](#rubric) |
 
@@ -95,7 +96,8 @@ Nothing, except through the recording proxy, which allows only:
 - the model's host, on its port;
 - the hosts of `target.docsUrl`, `target.llmsTxtUrl` and `target.openApiUrl`;
 - the task's `hosts`, on ports 80 and 443;
-- the config's `allowHosts`, which can name ports, and servers on your machine as `localhost:<port>` ([configuration.md](configuration.md#hosts)).
+- the config's `allowHosts`, which can name ports, and servers on your machine as `localhost:<port>` ([configuration.md](configuration.md#hosts));
+- the task's toolchain registry, such as `registry.npmjs.org` or `pypi.org`, read-only ([configuration.md](configuration.md#toolchains)).
 
 Everything else is blocked and recorded as blocked. Keys from the config's `secrets` reach the sandbox only as placeholders. The proxy swaps in the real value only on HTTPS requests to that key's own hosts ([ADR 0027](decisions/0027-keys-only-over-https.md), [ADR 0016](decisions/0016-handling-secrets.md), [ADR 0018](decisions/0018-recording-proxy.md)).
 

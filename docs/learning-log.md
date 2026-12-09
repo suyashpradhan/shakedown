@@ -6458,3 +6458,34 @@ A Python or Go team can now write `shakedown.config.yaml` or `.json`. Both are r
 - **A test across formats.** One config written four ways must load to the same object and hash, and the same mistake must give the same error.
 - **The editor schema is generated, and checked.** The JSON Schema comes from the zod schema, and a test fails when the committed copy is stale, so editors never accept what Shakedown rejects.
 
+
+## Step 8.3: toolchain profiles (ADR 0075)
+
+Agents can now write and run Python and Go, and React code headless. A profile is an image built on the base sandbox image plus that language's package registry, read-only. A custom Dockerfile can add other tools, but only on top of our base, and Shakedown checks that.
+
+### What I learned building it
+
+- **Put the safety in the base, and check the base is there.** The proxy settings and certificate trust live in one image. Profiles and custom images start `FROM` it through a build argument, and a label the base sets (and children inherit) lets Shakedown refuse an image that skipped it. Trusting a Dockerfile to "remember" is not a control; reading the label is.
+- **A locked-down base breaks normal builds.** The base trusts only the run's proxy certificate, so `RUN curl https://…` in a child image fails. Go comes from a pinned official image in a multi-stage build, and pip uses its own bundled certificates. The thing that makes runs safe made building harder, and that trade was worth it.
+- **Test TLS without the internet.** An allowed host that doesn't exist makes the proxy answer 502. A client only sees that 502 after trusting the proxy's certificate, so "got 502" proves the whole TLS path offline. Every toolchain (Python, pip, uv, Go) needs its own setting to find the certificate, so each gets its own check.
+- **Deny by host, not by who asked.** Registry hosts are read-only however they got allowed, even when a key says "any". One rule in one place is easier to trust than a rule at every place a host can come from.
+- **Generated tests can be too strict.** The React task's agent wrote working code but failed a regex that wanted one exact spelling. Checks should test behaviour (the jsdom test) more than wording.
+
+### What could break
+
+| Failure | Symptom | Fix |
+|---|---|---|
+| Custom Dockerfile not `FROM ${SHAKEDOWN_BASE}` | `INVALID_CONFIG: … isn't built on Shakedown's sandbox image` | Start it with `ARG SHAKEDOWN_BASE` then `FROM ${SHAKEDOWN_BASE}` |
+| A `RUN` step downloads over HTTPS | `certificate verify failed` while building | Copy from another image in a multi-stage build, or use the tool's own certificates |
+| First Python or Go run is slow | Minutes of "building image" | Once per base change; later runs reuse it |
+| Agent tries to publish a package | The proxy's 403, recorded | Intended: registries are read-only |
+| A tool can't find the proxy certificate | TLS errors inside the run | Point its certificate setting at `/opt/shakedown/proxy-ca.pem` in the custom image |
+
+### Interview question
+
+**Q: Teams can bring their own sandbox image. How do you stop one from turning off your network controls?**
+
+**Model answer:**
+- **The controls live in the base image,** which children inherit: proxy settings, trust for the run's certificate, the agent. A custom image must build `FROM` it, through a build argument Shakedown fills.
+- **Check, don't trust.** The base sets a label with its own tag. After building, Shakedown reads it and refuses an image built on anything else, with the two lines to fix it.
+- **And the image isn't the last line anyway.** The sandbox's only network is an internal Docker network whose one way out is the proxy, so even a bad image can't reach a host the proxy doesn't allow. The base check stops mistakes that make runs fail or record nothing, not escapes.

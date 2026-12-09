@@ -1,4 +1,4 @@
-import { type PageMap, ShakedownError } from "@shakedownhq/schemas";
+import { type PageMap, type SandboxProfile, ShakedownError } from "@shakedownhq/schemas";
 import type { LlmGateway } from "../llm-gateway.js";
 import { mapLimit } from "../map-limit.js";
 import {
@@ -37,6 +37,8 @@ export interface GenerateTasksOptions {
   count?: number;
   /** API keys the agent will have, by variable name and hosts. Default none. */
   keys?: readonly KeyInfo[];
+  /** The sandbox the tasks run in (ADR 0075). Default `node`. */
+  profile?: SandboxProfile;
   /** Task-writing calls at once. Default 3. */
   concurrency?: number;
   /** Ids already in use (tasks on disk); a generated task never takes one. */
@@ -90,7 +92,8 @@ export async function generateTasks(options: GenerateTasksOptions): Promise<Gene
     );
   }
   const keys = options.keys ?? [];
-  const system = systemPrompt(keys);
+  const profile = options.profile ?? "node";
+  const system = systemPrompt(keys, profile);
   const emit = options.onEvent ?? (() => {});
   let costUsd = 0;
 
@@ -135,7 +138,7 @@ export async function generateTasks(options: GenerateTasksOptions): Promise<Gene
         );
         if (!written.ok) return reject(written.problems);
         costUsd += written.costUsd;
-        const validated = validateTask(written.answer, pageMap, keys);
+        const validated = validateTask(written.answer, pageMap, keys, profile);
         if (validated.ok) {
           emit({ type: "accepted", title: idea.title, attempts: attempt });
           return { task: { ...validated.task, draft: { ...context, answer: written.answer } } };
@@ -162,6 +165,7 @@ export interface RepairTaskOptions {
   llm: LlmGateway;
   model?: string;
   keys?: readonly KeyInfo[];
+  profile?: SandboxProfile;
   task: GeneratedTask;
   /** What went wrong, e.g. the checks the reference solution failed and its output. */
   problems: readonly string[];
@@ -183,12 +187,13 @@ export async function repairTask(options: RepairTaskOptions): Promise<RepairResu
   const { pageMap, llm, task } = options;
   const model = options.model ?? DEFAULT_GENERATOR_MODEL;
   const keys = options.keys ?? [];
+  const profile = options.profile ?? "node";
   const { idea, pageIds, answer } = task.draft;
   const request = repairPrompt(taskPrompt(pageMap, idea, pageIds), answer, options.problems);
   const purpose = `repairing task "${idea.title}"`;
-  const written = await writeTask(llm, model, systemPrompt(keys), request, purpose);
+  const written = await writeTask(llm, model, systemPrompt(keys, profile), request, purpose);
   if (!written.ok) return { ok: false, problems: written.problems, costUsd: 0 };
-  const validated = validateTask(written.answer, pageMap, keys);
+  const validated = validateTask(written.answer, pageMap, keys, profile);
   if (!validated.ok) return { ok: false, problems: validated.problems, costUsd: written.costUsd };
   return {
     ok: true,

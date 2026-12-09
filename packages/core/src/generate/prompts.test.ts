@@ -73,3 +73,25 @@ describe("prompts", () => {
     expect(pageNumber("page 1")).toBeUndefined();
   });
 });
+
+describe("the sandbox the task writer is told about (ADR 0075)", () => {
+  it("describes each profile's toolchain and registry, and nothing it lacks", () => {
+    expect(systemPrompt([])).toContain("Node.js 22, npm");
+    expect(systemPrompt([])).toContain("No Python or Go");
+    const python = systemPrompt([], "python");
+    expect(python).toContain("Python 3.11");
+    expect(python).toContain("pip install");
+    expect(python).not.toContain("No Python");
+    const go = systemPrompt([], "go");
+    expect(go).toContain("Go 1.27");
+    expect(go).toContain("proxy.golang.org");
+  });
+
+  it("asks for request checks only when a task calls an API, and says frontend code runs headless", () => {
+    const prompt = systemPrompt([]);
+    expect(prompt).toContain(
+      "A task that calls an API also has at least one httpRequestMade check",
+    );
+    expect(prompt).toContain("there is no browser");
+  });
+});

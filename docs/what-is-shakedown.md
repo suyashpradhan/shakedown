@@ -90,7 +90,7 @@ Honest limits, so nobody over-sells it:
 
 - It needs a **container engine** (Docker, or Podman; others that provide the Docker API should work), because the agent is untrusted code and the sandbox is the safety boundary. There is deliberately no "no sandbox" mode.
 - Models can be on **OpenRouter, OpenAI, Anthropic, Ollama or any OpenAI- or Anthropic-format gateway**, all in the same package. A model on your own machine works for the agents too.
-- The sandbox can run **JavaScript and shell** tasks today. Python, Go and React toolchains are planned (Phase 8). React Native can be built and typechecked, but not run on a device.
+- The sandbox runs **JavaScript, Python and Go**, and React code headless (build, type-check, jsdom), chosen per config or per task. A custom image built on Shakedown's adds other tools. React Native can be built and typechecked, but not run on a device.
 - A score depends on the model: strong models already know famous APIs and may pass without reading the docs. Shakedown says so when it sees it.
 
 ## Major decisions
@@ -99,6 +99,7 @@ The architecture choices that shape the product, newest first. Each links to its
 
 | Date | Decision | Why it matters |
 |---|---|---|
+| 2026-12-09 | **Toolchain profiles** ([0075](decisions/0075-toolchain-profiles.md), accepted, built) | Agents get Python, Go or a custom image built on Shakedown's base, which keeps the proxy settings and certificate trust. Each profile's package registry is reachable, read-only, so agents install packages but can't publish |
 | 2026-12-08 | **Configs in YAML or JSON** ([0074](decisions/0074-yaml-and-json-config.md), accepted, built) | A Python or Go repository configures Shakedown without Node tooling. All formats go through one schema with the same errors, and a published JSON Schema gives editors completion |
 | 2026-12-08 | **One package to install** ([0073](decisions/0073-one-public-package.md), accepted, built) | Users install and import `@shakedownhq/shakedown` only. It holds no code: it re-exports the API and runs the command, so the internal packages keep their boundaries. All five ship together, at one version |
 | 2026-12-08 | **An API on your machine, with its key** ([0071](decisions/0071-local-and-private-hosts.md), completed) | A server on `localhost` gets its real key over plain `http`, since the request never leaves the machine, and tasks may point at docs served there. `examples/in-house-api` shows the whole path, writes allowed and read-only |

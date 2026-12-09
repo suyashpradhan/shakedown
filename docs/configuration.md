@@ -62,6 +62,7 @@ YAML and JSON configs are read as data, never run, so they can't compute values.
 | `allowHosts` | `[]` | Extra hosts the sandbox may reach: `api.example.com` for ports 80 and 443, or `host:port`. `localhost:<port>` is your machine. The model's host and each task's target are allowed already. See [Hosts](#hosts) |
 | `judge` | off | Turns on the judge for runs that pass their checks: `{ model, maxUsd }`. See [Judge](#judge) |
 | `secrets` | `[]` | Keys the product under test needs: `{ env, hosts, methods }`. See below |
+| `sandbox` | `{ profile: "node" }` | The toolchain agents get: `node`, `python`, `go`, or `custom` with a `dockerfile`. See [Toolchains](#toolchains) |
 
 Unknown fields are errors, so a typo such as `repeat: 3` fails instead of being ignored. Every problem is reported at once, with its path:
 
@@ -135,6 +136,46 @@ allowHosts: [
 - **A task's `hosts` can't name a port.** For a server on your machine, put `localhost:<port>` in `allowHosts`.
 
 `shakedown doctor` tries each of these hosts from Docker before you spend anything, and says if a name doesn't resolve (often a VPN), a port refuses, or nothing answers ([doctor](cli.md#shakedown-doctor)).
+
+## Toolchains
+
+Every run's sandbox has Node.js 22, curl and git. A profile adds a language and lets the agent install packages from that language's registry ([ADR 0075](decisions/0075-toolchain-profiles.md)):
+
+| `sandbox.profile` | Adds | Registry the agent can read |
+|---|---|---|
+| `node` (default) | npm | `registry.npmjs.org` |
+| `python` | Python 3.11, pip, uv | `pypi.org`, `files.pythonhosted.org` |
+| `go` | Go 1.27 | `proxy.golang.org`, `sum.golang.org` |
+| `custom` | your own Dockerfile | none: list what it needs in `allowHosts` |
+
+```yaml
+sandbox:
+  profile: python
+```
+
+- **A task can choose its own** with `toolchain: go` in its `task.yaml`; otherwise it uses the config's profile. `shakedown generate` writes tasks in the config's profile and records it on each task.
+- **Registries are read-only.** They accept `GET`, `HEAD` and `OPTIONS` only, however they were allowed and whatever a key says, so an agent can install a package but never publish one. A refused request is recorded like any other.
+- **Each profile's image is built once, on first use,** from Shakedown's base image. The first Python or Go run takes a few minutes longer.
+
+### A custom image
+
+For tools no profile has (a database client, a CLI your docs use), build your own image on Shakedown's:
+
+```yaml
+sandbox:
+  profile: custom
+  dockerfile: sandbox/Dockerfile   # relative to the config file
+```
+
+```dockerfile
+ARG SHAKEDOWN_BASE
+FROM ${SHAKEDOWN_BASE}
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client
+USER node
+```
+
+The Dockerfile must start with those two lines. Shakedown passes its base image in `SHAKEDOWN_BASE`, and the base holds what keeps a run safe: the proxy settings, the trust for the run's certificate, and the agent. Shakedown refuses an image built on anything else. The Dockerfile's folder is the build context. The base trusts only the run's certificate, so `RUN` steps that download over HTTPS need their own certificates or a multi-stage build.
 
 ## Judge
 
