@@ -59,12 +59,15 @@ describe("release workflow", () => {
     expect(job("publish").permissions).toEqual({ contents: "write", "id-token": "write" });
   });
 
-  it("asks for an npm token only in the publish job, behind the npm environment", () => {
+  it("can publish to npm only from the publish job, behind the npm environment", () => {
+    // npm's trusted publishers name the npm environment, so an id token from
+    // any other job can't publish. The image job's signs its attestation.
     const withToken = Object.entries(jobs).filter(
       ([, j]) => j.permissions?.["id-token"] !== undefined,
     );
-    expect(withToken.map(([name]) => name)).toEqual(["publish"]);
+    expect(withToken.map(([name]) => name)).toEqual(["publish", "image"]);
     expect(job("publish").environment).toBe("npm");
+    expect(job("image").environment).toBeUndefined();
   });
 
   it("runs the jobs in order, publishing only what pack decided to publish", () => {
@@ -126,6 +129,27 @@ describe("release workflow", () => {
     expect(fetched).toBeGreaterThan(-1);
     expect(checked).toBeGreaterThan(fetched);
     expect(published).toBeGreaterThan(checked);
+  });
+
+  it("publishes the image and moves the Action's tag only after npm, with only what each needs (ADR 0076)", () => {
+    expect(job("image").needs).toBe("publish");
+    expect(job("image").permissions).toEqual({
+      contents: "read",
+      packages: "write",
+      "id-token": "write",
+      attestations: "write",
+    });
+    const image = job("image")
+      .steps.flatMap((s) => (s.run === undefined ? [] : [s.run]))
+      .join("\n");
+    expect(image).toContain("--file container/Dockerfile");
+    expect(image).toContain("--platform linux/amd64,linux/arm64");
+    expect(image).toMatch(/tonistiigi\/binfmt@sha256:[0-9a-f]{64}/);
+    expect(
+      job("image").steps.some((s) => s.uses?.startsWith("actions/attest-build-provenance@")),
+    ).toBe(true);
+    expect(job("action-tag").needs).toBe("publish");
+    expect(job("action-tag").permissions).toEqual({ contents: "write" });
   });
 
   it("never publishes from the version job", () => {

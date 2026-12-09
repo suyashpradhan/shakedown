@@ -1,6 +1,12 @@
 import { ShakedownError } from "@shakedownhq/schemas";
 import { describe, expect, it } from "vitest";
-import { dockerVersion, engineProduct, runDocker } from "./docker.js";
+import {
+  dockerUnavailableHint,
+  dockerVersion,
+  engineProduct,
+  IN_CONTAINER_ENV,
+  runDocker,
+} from "./docker.js";
 
 // Integration tests: these run the real docker CLI against the real engine,
 // so Docker must be running (it is on CI's ubuntu runners).
@@ -127,5 +133,14 @@ describe("engineProduct", () => {
   it("takes a context only named like Colima for what its platform says", () => {
     const engine = server({ Platform: { Name: "Docker Engine - Community" } });
     expect(engineProduct(engine, "colimabuild")).toBe("Docker Engine - Community");
+  });
+});
+
+describe("dockerUnavailableHint", () => {
+  it("says to start Docker on a host, and to mount the socket in Shakedown's image (ADR 0076)", () => {
+    expect(dockerUnavailableHint({})).toMatch(/^Start Docker and retry/);
+    expect(dockerUnavailableHint({ [IN_CONTAINER_ENV]: "1" })).toContain(
+      "-v /var/run/docker.sock:/var/run/docker.sock",
+    );
   });
 });

@@ -142,6 +142,16 @@ export function engineProduct(
   return platform === undefined || platform === "" ? undefined : platform;
 }
 
+/** Set in Shakedown's container image (ADR 0076). */
+export const IN_CONTAINER_ENV = "SHAKEDOWN_IN_CONTAINER";
+
+/** What to do when the engine can't be reached: in our image, it's almost always the missing socket. */
+export function dockerUnavailableHint(env: NodeJS.ProcessEnv = process.env): string {
+  return env[IN_CONTAINER_ENV] === "1"
+    ? 'Shakedown runs in a container here: give it your Docker engine with -v /var/run/docker.sock:/var/run/docker.sock (see getting started, "Without Node").'
+    : "Start Docker and retry. If you have several engines, `docker context ls` shows which one is active.";
+}
+
 /**
  * The CLI and engine versions, and which context (engine) the CLI talks to.
  * This is the cheapest call that proves the engine is reachable.
@@ -167,7 +177,7 @@ export async function dockerVersion(options: DockerCliOptions = {}): Promise<Doc
       "DOCKER_UNAVAILABLE",
       `cannot reach the Docker engine${context}${reason === undefined ? "" : `: ${reason}`}`,
       {
-        hint: "Start Docker and retry. If you have several engines, `docker context ls` shows which one is active.",
+        hint: dockerUnavailableHint(),
       },
     );
   }

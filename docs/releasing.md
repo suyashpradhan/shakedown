@@ -30,6 +30,10 @@ The five published packages always share one version. Users install `@shakedownh
    - publishes them with npm trusted publishing, with provenance and no stored token;
    - pushes a git tag per package, such as `@shakedownhq/shakedown@0.2.0`, and makes the GitHub releases.
 
+6. **After a publish, two more jobs run** ([ADR 0076](decisions/0076-delivery-channels.md)):
+   - `image` builds the container image from the same commit for amd64 and arm64, pushes `ghcr.io/suyashpradhan/shakedown:<version>` and `:latest`, and signs its provenance;
+   - `action-tag` moves the GitHub Action's major tag (`v0`) to the release, so `uses: suyashpradhan/shakedown/action@v0` runs it.
+
 To see what the version pull request would do, run `pnpm exec changeset status --verbose` locally.
 
 ## If something goes wrong
@@ -39,6 +43,7 @@ To see what the version pull request would do, run `pnpm exec changeset status -
 | The publish job fails with `ENEEDAUTH` or a 404 | A package's trusted publisher is missing, expired or doesn't match | Check the trusted publisher settings below, then re-run the job |
 | Some packages published and some didn't | npm accepted some uploads before one failed | Re-run the failed job. Changesets skips versions already on npm |
 | The run never asks for approval | Nothing to publish: every version is already on npm, or the packages are still at 0.0.0 | The "Decide whether there is a release" step says which |
+| The `image` job fails after npm published | The image build or push failed; npm is unaffected | Re-run the `image` job. It builds from the same commit |
 | `release-check` says a tarball changed | The files the publish job downloaded aren't the ones the pack job tested | Don't publish. Re-run the whole workflow and find out what changed them |
 
 A version on npm can't be replaced. To fix a bad release, publish a new patch version. Use `npm deprecate` on the bad one if users should move off it.
@@ -53,6 +58,8 @@ These need the maintainer's own accounts. Nothing in the repo can do them.
 - **Settings → Environments → New environment `npm`:**
   - **Required reviewers:** yourself;
   - **Deployment branches and tags:** selected branches, `main` only.
+
+- **After the first image is pushed,** check that `docker pull ghcr.io/suyashpradhan/shakedown:latest` works signed out. If it asks to sign in, the package is private: open it under your profile's **Packages**, then **Package settings → Change visibility → Public**.
 
 ### 2. npm
 

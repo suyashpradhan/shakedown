@@ -129,6 +129,25 @@ On the example API this wrote 3 tasks, ran an agent on each, and all 3 passed, f
 
 **Limits.** The method rule can't tell a GraphQL query from a mutation, or stop a `GET` that changes data. For an API like that, use a sandbox or a test account.
 
+## Without Node: the container image
+
+If you'd rather not install Node, run Shakedown from its image. You need only Docker:
+
+```bash
+docker run --rm -it \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v "$PWD:/work" \
+  ghcr.io/suyashpradhan/shakedown check https://docs.example.com/
+```
+
+- **`-v "$PWD:/work"`** gives it this folder: your config, `.env` and tasks, and where `.shakedown/` is written. Every command works the same, e.g. `… ghcr.io/suyashpradhan/shakedown init` or `… doctor`.
+- **`-v /var/run/docker.sock:/var/run/docker.sock` hands the container control of your Docker engine.** Shakedown needs it to start its sandboxes and proxy, next to it on your engine, the same way the `docker` command does. Anything with the socket can start any container, mount any folder of the machine, and so act as root on it. That's the same power the `docker` command already has; only give the socket to an image you trust. Ours is built by the release workflow from the tagged commit, and its provenance is signed: `gh attestation verify oci://ghcr.io/suyashpradhan/shakedown:<version> --owner suyashpradhan` checks it.
+- **Pin a version** in scripts, `ghcr.io/suyashpradhan/shakedown:<version>`, rather than the default `latest`. Image versions match the npm package's.
+- **On Linux,** files it writes into your folder belong to root. Add `--user "$(id -u):$(id -g)" --group-add "$(stat -c %g /var/run/docker.sock)"` to keep them yours.
+- **Docs on your own machine** (`localhost:<port>`): inside the container, `localhost` is the container itself. On Linux add `--network host`. With Docker Desktop, the agents still reach `localhost:<port>` on your Mac, but Shakedown's own first read of the docs doesn't, so serve them on another address, or run Shakedown from npm for local docs.
+
+Other CI systems can run the same command wherever a job can reach a Docker engine. So far it's tested on Docker Desktop (macOS) and on GitHub's Ubuntu runners.
+
 ## Container engines
 
 Shakedown runs the `docker` command on your PATH, against whichever engine it points to (the active context, or `DOCKER_HOST`). `doctor` names the engine it found.

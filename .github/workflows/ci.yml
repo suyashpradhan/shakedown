@@ -72,3 +72,39 @@ jobs:
       # only resolves from the repo. Built by the steps above.
       - name: Test the packed packages
         run: node scripts/pack-test.mjs
+
+  image:
+    name: Container image on a Linux engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: docker build --file container/Dockerfile --tag shakedown-ci .
+
+      # Shakedown inside the container drives the runner's engine through the
+      # socket (ADR 0076): it builds the proxy and sandbox images there, as a
+      # first run would, then doctor checks them and starts a container to
+      # test reachability. No model key here, so doctor's key check fails;
+      # the rest must pass.
+      - name: Run it through the mounted Docker socket
+        run: |
+          docker run --rm shakedown-ci --version
+          docker run --rm --entrypoint node \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD/container/build-images.mjs:/build-images.mjs:ro" \
+            shakedown-ci /build-images.mjs
+          mkdir -p "$RUNNER_TEMP/work"
+          printf 'models:\n  - provider: openrouter\n    id: anthropic/claude-haiku-5.5\n' > "$RUNNER_TEMP/work/shakedown.config.yaml"
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$RUNNER_TEMP/work:/work" \
+            shakedown-ci doctor > "$RUNNER_TEMP/doctor.txt" 2>&1 || true
+          cat "$RUNNER_TEMP/doctor.txt"
+          for line in "✓ Docker" "✓ Proxy image" "✓ Sandbox image" "✓ Config shakedown.config.yaml" "✓ Reachable from Docker"; do
+            grep -qF "$line" "$RUNNER_TEMP/doctor.txt" || { echo "::error::doctor in the container didn't report: $line"; exit 1; }
+          done
