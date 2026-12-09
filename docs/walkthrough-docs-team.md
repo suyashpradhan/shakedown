@@ -37,9 +37,14 @@ Two details worth knowing:
 
 ## What it didn't catch
 
-Before #3, [pull request #2](https://github.com/suyashpradhan/shakedown-demo-docs/pull/2) renamed the Badge's `tone` prop to `variant` in the docs, while the library still reads `tone`. It scored **100**. The agent's test printed `tone: neutral`, so it went back, found `tone` in the package's source and passed, with no failed requests along the way.
+Before #3, [pull request #2](https://github.com/suyashpradhan/shakedown-demo-docs/pull/2) renamed the Badge's `tone` prop to `variant` in the docs, while the library still reads `tone`. It scored **100**.
 
-That's the limit of scoring outcomes: an agent that works around wrong docs by reading the code passes. Users' agents often can do the same, so it isn't wrong to pass it, but it's a regression a reviewer still needs to see. Tasks that only the docs can answer (an API, an install path, a config key) catch more.
+The likely reason is in the tasks, not the agent: both prompts already name the prop ("with the danger tone", "a Badge (count 5, tone primary)"). An agent told to set `tone` doesn't need the docs to get it right. The run's transcript wasn't kept, so the report can't show which happened. An earlier version of this page said the agent found `tone` in the package's source, but nothing recorded shows that.
+
+Two lessons:
+
+- **A task's prompt must not give away what the docs should teach.** Write the goal ("a red badge"), not the API ("tone danger"). Otherwise a docs regression in exactly that API can't fail the task.
+- **Tasks that only the docs can answer catch the most:** an install path, an endpoint, a config key.
 
 ## Try it
 
