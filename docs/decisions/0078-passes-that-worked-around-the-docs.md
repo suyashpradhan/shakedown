@@ -58,3 +58,9 @@ It returns the agent's sentence, the package file it read, and the docs page it 
 - **Silent workarounds still pass.** A model reading passing transcripts could catch them later, at a cost. This flag's precision decides whether that's needed.
 - **Scores can drop with no docs change** if a model starts saying "differs" more often. The precision measurement and the break checks guard the wording rule. The finding quotes the agent, so a person can see why.
 - **More evidence in CI:** each Action run's artifact grows by the runs' transcripts, which are redacted and kept 14 days.
+
+## As built (10.1): runs in the Action's artifact
+
+- **How:** after a successful check, `check.sh` runs `shakedown share <checkId> --dry-run --json` with the same config. The bundle it writes (`.shakedown/shares/<checkId>.json`) is added to the `shakedown-report-<attempt>` artifact. No new redaction code: it's the share path, with its leak check (ADR 0058).
+- **If redaction fails** (the share refuses when a known key survives), the step warns and the report is uploaded without runs. A missing transcript is better than a failed check, and far better than a leaked key.
+- **Tests:** the share call and its config; the output path; the warning when it fails; no share call when the check failed. Breaking the call fails 3 tests. The redaction itself is already tested in `share.test.ts` ("redacts the key, emails and paths").
