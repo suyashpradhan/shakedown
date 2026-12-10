@@ -57,6 +57,24 @@ describe("planFix", () => {
     });
   });
 
+  it("points a rejected key at its value, not at Shakedown (ADR 0083)", () => {
+    const plan = planFix(
+      finding({ category: "environment", target: { kind: "setup", rule: "rejected_key" } }),
+    );
+    expect(plan).toEqual({
+      kind: "none",
+      reason: "the API rejected the project's key, not the docs: check its value in .env",
+    });
+    expect(
+      planFix(
+        finding({ category: "environment", target: { kind: "setup", rule: "sandbox_error" } }),
+      ),
+    ).toEqual({
+      kind: "none",
+      reason: "Shakedown's sandbox or network caused it, not the product",
+    });
+  });
+
   it("patches the finding's page when it was read, matched however the URL is written", () => {
     const plan = planFix(finding({ target: { kind: "docs_page", url: `${DEV_URL}/` } }), pageMap());
     expect(plan).toMatchObject({ kind: "docs_patch", page: { url: DEV_URL } });

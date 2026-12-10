@@ -204,7 +204,10 @@ export function describeTarget(finding: Finding): string {
     case "task":
       return `task ${t.taskId}`;
     case "setup":
-      return `Shakedown's setup (${t.rule})`;
+      // A rejected key is the project's own key, not Shakedown's (ADR 0083).
+      return t.rule === "rejected_key"
+        ? "the project's key (rejected_key)"
+        : `Shakedown's setup (${t.rule})`;
   }
 }
 
