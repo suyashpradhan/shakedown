@@ -216,13 +216,19 @@ export function identifierLeaksFromDocs(
   docsPages: readonly string[],
   pages: readonly DocsPageText[],
   key: (url: string) => string = (url) => url,
+  given: readonly string[] = [],
 ): string[] {
   const wanted = new Set(docsPages.map(key));
   const foreign = foreignImports(pages);
+  // Names the task's setup gives the agent, such as a configured secret's
+  // variable: the prompt has to name them, even when the docs do too (ADR 0081).
+  const supplied = new Set(given);
   const taught = pages
     .filter((page) => wanted.has(key(page.url)))
     .flatMap((page) => namesFromDocsPage(page.markdown, page.url))
-    .filter(({ name, source }) => !foreign.has(name) && !isSiteName(name, source));
+    .filter(
+      ({ name, source }) => !foreign.has(name) && !isSiteName(name, source) && !supplied.has(name),
+    );
   return findPromptLeaks(prompt, taught)
     .filter((leak) => leak.kind === "identifier")
     .map((leak) => leak.name);

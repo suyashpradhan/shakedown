@@ -115,6 +115,7 @@ export async function recordCommittedTasks(
     writeAtomic(join(copy, PROMPT_FILE), task.prompt);
     return loadTask(copy);
   });
+  const secretNames = (options.loaded.config.secrets ?? []).map((s) => s.env);
   const generation = GenerationSchema.parse({
     schemaVersion: SCHEMA_VERSION,
     generationId,
@@ -135,7 +136,7 @@ export async function recordCommittedTasks(
       status: "accepted",
       stage: "prove",
       taskId: task.manifest.id,
-      ...promptLeaksOf(task, pageMap.pages),
+      ...promptLeaksOf(task, pageMap.pages, secretNames),
       docsPages: task.manifest.docsPages,
       taskDir: task.dir,
     })),
@@ -147,9 +148,20 @@ export async function recordCommittedTasks(
 /**
  * Code-shaped names the task's prompt gives away that its docs pages define
  * (ADR 0077). A committed task has no whyDocsNeeded, so its pages say what the
- * docs teach. Left out when there are none.
+ * docs teach, but not the config's secret variables (ADR 0081). Left out when
+ * there are none.
  */
-function promptLeaksOf(task: Task, pages: readonly DocsPageText[]): { promptLeaks?: string[] } {
-  const leaks = identifierLeaksFromDocs(task.prompt, task.manifest.docsPages, pages, pageKey);
+function promptLeaksOf(
+  task: Task,
+  pages: readonly DocsPageText[],
+  secretNames: readonly string[],
+): { promptLeaks?: string[] } {
+  const leaks = identifierLeaksFromDocs(
+    task.prompt,
+    task.manifest.docsPages,
+    pages,
+    pageKey,
+    secretNames,
+  );
   return leaks.length === 0 ? {} : { promptLeaks: leaks };
 }
