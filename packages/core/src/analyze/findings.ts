@@ -88,21 +88,16 @@ function toFinding(
   { runsPerTask }: ClusterOptions,
 ): Finding {
   const { category, target, members } = group;
-  const runs: FindingRun[] = members
-    .map((c) => ({
-      runId: c.runId,
-      taskId: c.taskId,
-      confidence: c.confidence,
-      source: c.source,
-      ...(c.rule === undefined ? {} : { rule: c.rule }),
-      rootCause: c.rootCause,
-      ...(c.failureStep === undefined ? {} : { failureStep: c.failureStep }),
-      evidence: c.evidence,
-    }))
-    .sort((a, b) => a.taskId.localeCompare(b.taskId) || a.runId.localeCompare(b.runId));
+  const runs: FindingRun[] = perRun(members).sort(
+    (a, b) => a.taskId.localeCompare(b.taskId) || a.runId.localeCompare(b.runId),
+  );
 
+  // Every cause is kept, from every classification, each with its runs once.
   const causes = new Map<string, string[]>();
-  for (const r of runs) causes.set(r.rootCause, [...(causes.get(r.rootCause) ?? []), r.runId]);
+  for (const c of members) {
+    const ids = causes.get(c.rootCause) ?? [];
+    if (!ids.includes(c.runId)) causes.set(c.rootCause, [...ids, c.runId]);
+  }
   const rootCauses = [...causes.entries()]
     .map(([text, runIds]) => ({ text, runIds }))
     .sort((a, b) => b.runIds.length - a.runIds.length || a.text.localeCompare(b.text));
@@ -117,7 +112,7 @@ function toFinding(
     .sort((a, b) => b.failedRuns - a.failedRuns || a.taskId.localeCompare(b.taskId));
 
   const count = (level: Classified["confidence"]) =>
-    members.filter((c) => c.confidence === level).length;
+    runs.filter((r) => r.confidence === level).length;
 
   return {
     id: `${category.replace(/_/g, "-")}-${sha256Hex(key).slice(0, 8)}`,
@@ -130,6 +125,35 @@ function toFinding(
     confidence: { high: count("high"), medium: count("medium"), low: count("low") },
     costUsd: members.reduce((sum, c) => sum + c.costUsd, 0),
   };
+}
+
+/**
+ * One entry per run (ADR 0080). A passing run can hit several recovered errors
+ * fixed on the same page, so one run can bring several classifications here.
+ * Its earliest one leads, and the others' evidence is kept with it, so counts
+ * ("2/2 runs") stay counts of runs.
+ */
+function perRun(members: readonly Classified[]): FindingRun[] {
+  const byRun = new Map<string, Classified[]>();
+  for (const c of members) byRun.set(c.runId, [...(byRun.get(c.runId) ?? []), c]);
+  return [...byRun.values()].map((own) => {
+    const sorted = [...own].sort(
+      (a, b) => (a.failureStep ?? Infinity) - (b.failureStep ?? Infinity),
+    );
+    const first = sorted[0] as Classified;
+    const evidence =
+      sorted.length === 1 ? first.evidence : [...new Set(sorted.flatMap((c) => c.evidence))];
+    return {
+      runId: first.runId,
+      taskId: first.taskId,
+      confidence: first.confidence,
+      source: first.source,
+      ...(first.rule === undefined ? {} : { rule: first.rule }),
+      rootCause: first.rootCause,
+      ...(first.failureStep === undefined ? {} : { failureStep: first.failureStep }),
+      evidence,
+    };
+  });
 }
 
 /**
