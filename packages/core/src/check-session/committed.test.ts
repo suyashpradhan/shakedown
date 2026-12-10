@@ -13,11 +13,14 @@ import { COMMITTED_TASKS_MODEL, rebaseTask, recordCommittedTasks } from "./commi
 let work: string;
 afterEach(() => rmSync(work, { recursive: true, force: true }));
 
-function project(): LoadedConfig {
+function project(extra: Record<string, unknown> = {}): LoadedConfig {
   work = mkdtempSync(join(tmpdir(), "shakedown-committed-"));
   return {
     path: join(work, "shakedown.config.yaml"),
-    config: ShakedownConfigSchema.parse({ models: [{ provider: "openrouter", id: "a/b" }] }),
+    config: ShakedownConfigSchema.parse({
+      models: [{ provider: "openrouter", id: "a/b" }],
+      ...extra,
+    }),
     paths: { tasksDir: join(work, "tasks"), outDir: join(work, ".shakedown") },
     hash: "0".repeat(64),
   };
@@ -154,6 +157,38 @@ describe("recordCommittedTasks", () => {
       readDocs: async () => pages,
     });
     expect(result.generation.tasks[0]?.promptLeaks).toEqual(["showZero"]);
+  });
+
+  it("never counts a configured secret's variable as a leak: the prompt must name it (ADR 0081)", async () => {
+    const loaded = project({ secrets: [{ env: "ACME_API_KEY", hosts: ["api.example.test"] }] });
+    const committed = loadTask(
+      writeTaskFolder(loaded.paths.tasksDir, {
+        manifest: manifest({
+          id: "pay-order",
+          target: { docsUrl: "https://ui.example.test/docs/" },
+          docsPages: ["https://ui.example.test/docs/payments"],
+        }),
+        prompt: "Our key is in the ACME_API_KEY environment variable. Pay with amountMinor.\n",
+      }),
+    );
+    const pages = {
+      ...pageMap,
+      pages: [
+        {
+          url: `${PREVIEW}payments`,
+          markdown:
+            '# Payments\n\n```sh\ncurl https://api.example.test/payments \\\n  -H "Authorization: Bearer $ACME_API_KEY" \\\n  -d amountMinor=1999\n```\n\nSend `amountMinor`. Put your key in `ACME_API_KEY`.',
+        },
+      ],
+    } as unknown as PageMap;
+    const result = await recordCommittedTasks({
+      startUrl: PREVIEW,
+      loaded,
+      tasksDir: join(work, "check", "tasks"),
+      tasks: [committed],
+      readDocs: async () => pages,
+    });
+    expect(result.generation.tasks[0]?.promptLeaks).toEqual(["amountMinor"]);
   });
 
   it("refuses an empty tasks folder before reading anything", async () => {

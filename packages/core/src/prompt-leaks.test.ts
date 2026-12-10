@@ -234,6 +234,21 @@ const html = renderToStaticMarkup(createElement(Badge, { count: 1 }));
     expect(leaks).toEqual(["eSIMAdvice.plans"]);
   });
 
+  it("skips names the task's setup gives the agent, such as a key's variable", () => {
+    const page = {
+      url: "https://api.example.test/docs",
+      markdown: "Put your key in `ACME_API_KEY`, then send `amountMinor`.",
+    };
+    const leaks = identifierLeaksFromDocs(
+      "The key is in ACME_API_KEY. Send amountMinor.",
+      [page.url],
+      [page],
+      undefined,
+      ["ACME_API_KEY"],
+    );
+    expect(leaks).toEqual(["amountMinor"]);
+  });
+
   it("matches pages by the key it's given", () => {
     const key = (url: string) => url.replace(/\.html$/, "");
     const leaks = identifierLeaksFromDocs(prompt, ["http://localhost:4000/badge"], pages, key);

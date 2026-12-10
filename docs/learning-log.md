@@ -6764,3 +6764,24 @@ I installed the published 0.2.0-rc.1 in ACME and ran the check again. The new fe
 - **I fixed it at the source.** Clustering now merges a run's entries into one (the earliest error leads, evidence is kept) and keeps every root cause in the cause list. So every consumer is right, not only the line I saw.
 - **A test pins the case down:** one run, two errors, one page, counted once. I also broke the fix on purpose to confirm the test fails.
 - **The second wrong count was the lesson.** A plausible number ("2/2") had the same bug. When a count is wrong somewhere, check every count built the same way.
+
+## Pilot: hand-written tasks, and a warning that was always on (ADR 0081)
+
+I wrote one task per planted ACME mistake, and proved each one first. A correct solution passes it, and a solution that follows the wrong docs fails it. All 8 runs passed. The missing-header mistake and the missing-If-Match mistake were reported as findings. The dollars-not-cents and `page=N` mistakes didn't hurt the agents: they used the total and the `next_cursor` the API returned. And every task was flagged for "leaking" `ACME_API_KEY`.
+
+### What I learned
+
+- **Prove a hand-written task both ways before you trust it.** A check that passes a correct solution is half the proof. It must also fail a solution that follows the wrong docs, or a pass tells you nothing about the docs.
+- **A docs mistake that hurts nobody isn't a finding.** Agents sent the right amounts because they reused the API's own total, not the docs' unit. The tool reported what happened, not what was planted. That's right, though it makes "4 of 4 caught" the wrong goal.
+- **An always-on warning is a bug, even when each instance is "technically true".** The docs did show `ACME_API_KEY`. But the prompt has to name the key's variable, so the warning could never be acted on, and people learn to skip it.
+- **Silence the exact thing, not a shape.** Ignoring all `UPPER_SNAKE` names would also hide variables the docs really teach. The config's `secrets` list is exactly the set of names the setup provides.
+- **`run` isn't `check`.** `shakedown run` gives pass/fail. Running committed tasks with an analysis is `shakedown check <url> --tasks-dir`. A pilot user wouldn't guess that.
+
+### Interview question
+
+**Q: Your linter flags something on every input. The flag is accurate by its own rule. Do you change it?**
+
+**Model answer:**
+- **Yes, if no one can act on it.** Every prompt must name the key's environment variable, so "this prompt names `ACME_API_KEY`" can't be fixed. A warning nobody can fix trains people to ignore the whole section, including the real leaks.
+- **Narrow it with information you already have.** The config lists the secrets' variable names. Those are given to the agent by design, so they're excluded. Nothing else is.
+- **Keep the true positives.** A test has a prompt with both the key variable and a real taught field (`amountMinor`), and only the field is reported.
