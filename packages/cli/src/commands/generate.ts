@@ -93,6 +93,7 @@ export function registerGenerate(program: Command, ctx: CliContext): void {
         loaded.config,
         process.env,
         deps.readEnvFile(dirname(loaded.path)),
+        dirname(loaded.path),
       );
       const helper = resolveHelper(loaded.config, secrets);
       const model = helperModelId(helper, options.model, DEFAULT_GENERATOR_MODEL);

@@ -77,9 +77,11 @@ export const ExperimentRecordSchema = z.discriminatedUnion("status", [
      * What a run must do to count as a success. `pass` (or absent, before it
      * existed): pass its checks. `pass_without_workaround`: pass without
      * working around the docs, for a `docs_contradict_code` finding, whose
-     * runs already passed (ADR 0078).
+     * runs already passed (ADR 0078). `pass_without_recovered_error`: pass
+     * without hitting the API errors the finding's passing runs recovered
+     * from (ADR 0079).
      */
-    measure: z.enum(["pass", "pass_without_workaround"]).optional(),
+    measure: z.enum(["pass", "pass_without_workaround", "pass_without_recovered_error"]).optional(),
     tasks: z.array(
       z.strictObject({ taskId: SlugSchema, baseline: ArmTallySchema, fix: ArmTallySchema }),
     ),

@@ -11,6 +11,7 @@ import {
   type Model,
   SCHEMA_VERSION,
   ShakedownError,
+  type UnprovedTask,
 } from "@shakedownhq/schemas";
 import { throwIfAborted } from "../abort.js";
 import { type AnalysisEvent, analyzeCheck, type CheckAnalysisResult } from "../analyze/analysis.js";
@@ -46,6 +47,7 @@ import type { ResolvedSecret } from "../secrets.js";
 import { loadTask, type Task } from "../tasks.js";
 import { type RecordCommittedTasksOptions, recordCommittedTasks } from "./committed.js";
 import { docsPagesRead } from "./docs-reads.js";
+import { unprovedTasks } from "./unproved.js";
 
 // `shakedown check <url>` (ADR 0034): write tasks from the docs, run agents on
 // them, sum up the verdicts, analyse the failures (ADR 0040), propose fixes
@@ -328,6 +330,7 @@ export async function runCheckSession(
     generationId: generation.generationId,
     tasksRequested: generation.requested,
     tasksAccepted: tasks.length,
+    ...unprovedField(committed === undefined ? unprovedTasks(generation, loaded.paths.outDir) : []),
     models: options.models.map(publicModel),
     repeats: options.repeats,
     judge: options.judge,
@@ -490,4 +493,9 @@ function summarizeTask(
     ...summarize(mine),
     ...(leaks.length === 0 ? {} : { promptLeaks: leaks }),
   };
+}
+
+/** `unproved` when there is any: absent otherwise, as in checks from before it existed. */
+function unprovedField(unproved: UnprovedTask[]): { unproved?: UnprovedTask[] } {
+  return unproved.length > 0 ? { unproved } : {};
 }

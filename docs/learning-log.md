@@ -6721,3 +6721,25 @@ The `tone` → `variant` regression that scored 100 twice now scores 50. The PR 
 - **Check the data before trusting the category.** I was sure registry traffic was `other`. It was `target`, and the docs server was `other`. The "obvious" fix would have deleted the evidence the detector needs and kept the noise. One look at the bundle grouped by host showed it.
 - **A break that survives points at a weak test.** "Extend past 300 characters" passed because no test had a name after the limit. The fix was to the test, not the code.
 - **Agents announce, then list.** "Two things differ from the docs:" is the common shape. Following the sentence into its list is cheap and makes the quote useful.
+
+## Pilot: a Next.js company tries 0.2.0-rc.0 (ADR 0079)
+
+I built "ACME", a Next.js app with a fintech-ish JSON API behind a key, wrote docs with four planted mistakes, and ran the release candidate as a pilot user would. It scored 65 and reported none of the four. Now the two payment mistakes show as "tasks the docs couldn't support" with the API's `422`, and the missing `If-Match` shows as a docs-gap finding on the orders page.
+
+### What I learned
+
+- **Plant the bugs, then count what you catch.** "It ran, it scored 65" felt like success. Only the list of four planted mistakes showed 0 of 4 were reported. Without that list, the release would have shipped blind to it.
+- **The worst evidence was being thrown away.** When the docs were wrong enough to break the task writer's own solution, the task was dropped as "not proved". That's the strongest signal a check gets, and it was the one the report never showed.
+- **A habit isn't a mistake.** 9 of 10 passes were marked "after wrong requests", mostly `/openapi.json` and `/health` probes. Counting them made the score punish agents for being thorough, not the docs for being wrong.
+- **A test fixture can encode the old belief.** The summary fixture's "wrong guesses" were `/api` and `/api-docs`, exactly the probes the new rule ignores. I renamed them to real wrong endpoints so the tests still check what they meant to.
+- **Pilot as the user, not as the author.** I knew Shakedown reads only `.env`. A Next.js developer keeps keys in `.env.local`, and the doctor hint didn't help them. They'd have been stuck on step one.
+
+### Interview question
+
+**Q: Your tool's check passed on docs with four known bugs. How did you find out, and what did you change?**
+
+**Model answer:**
+- **I planted the bugs on purpose,** in a realistic app (Next.js, Bearer key, payments, ETags), and compared the report with the list. 0 of 4 were reported, though the run had hit three of them.
+- **Two were hidden by dropping tasks the docs broke.** Now they're reported with the API's error and the page, outside the score, since no agent ran them.
+- **One was hidden in a pass.** The agent learned `If-Match` from a `428`. A pass that recovers from a request error the docs should have prevented now becomes a docs-gap finding, and its fix is measured on passes that avoid the error.
+- **The score also stopped counting spec probes as wrong requests,** which had made the docs look worse than they were.

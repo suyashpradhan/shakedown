@@ -261,6 +261,13 @@ export const RunSummarySchema = z.object({
      * summaries saved before it existed.
      */
     blockedBeforeFirstHit: Count.nullable().optional(),
+    /**
+     * Refused GETs to well-known discovery paths (`/openapi.json`,
+     * `/api-docs`, a bare `/api/v1`) that agents try before reading the docs
+     * (ADR 0079). Not in `failed` or `failedBeforeFirstHit`, so they don't
+     * lower the score. Absent from summaries saved before it existed.
+     */
+    specProbes: Count.optional(),
   }),
   docs: z.object({ pagesRead: Count, llmsTxt: z.boolean(), openApi: z.boolean() }),
   events: z.array(SummaryEventSchema),
@@ -272,6 +279,27 @@ export const RunSummarySchema = z.object({
    * For `pass` runs that worked around wrong docs (ADR 0078): the agent's
    * words, the package source it read, and the docs page it most likely means.
    */
+  /**
+   * For `pass` runs (ADR 0079): errors the API answered (400, 422, 428…)
+   * before a later request to the same endpoint succeeded. The agent learned
+   * from the error what the docs didn't say. Absent when none.
+   */
+  recoveredErrors: z
+    .array(
+      z.object({
+        method: z.string().min(1),
+        /** The path with ids as `{id}`. */
+        endpoint: z.string().min(1),
+        status: z.int().min(400).max(499),
+        code: z.string().min(1).optional(),
+        message: z.string(),
+        /** The step that made the request, when it was placed. */
+        step: Count.optional(),
+        /** The docs page's full URL that most likely covers the endpoint. */
+        page: z.string().min(1).optional(),
+      }),
+    )
+    .optional(),
   workedAround: z
     .object({
       quote: z.string().min(1),

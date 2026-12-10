@@ -126,7 +126,7 @@ describe("classifierPrompt", () => {
       "- prints-price (commandOutputMatches, outcome check): It prints prices → passed",
     );
     expect(prompt).toContain('Where it went wrong: S9, chosen by the rule "wrong_request"');
-    expect(prompt).toContain("[S2] request_failed: GET esim.test/api → 404");
+    expect(prompt).toContain("[S2] request_failed: GET esim.test/rates → 404");
     expect(prompt).toMatch(
       /<page id="P1" url="https:\/\/esim.test\/developers" title="Developers" notes="the task was written from this page; the agent read it">/,
     );

@@ -47,6 +47,34 @@ export const CheckTaskSummarySchema = z.strictObject({
 });
 export type CheckTaskSummary = z.infer<typeof CheckTaskSummarySchema>;
 
+/**
+ * A task idea rejected because its reference solution, written from the docs,
+ * failed when it ran (ADR 0079). Agents never ran it, so it isn't in the score;
+ * when the product refused the solution's requests, the docs most likely
+ * taught something the product doesn't do.
+ */
+export const UnprovedTaskSchema = z.strictObject({
+  /** Absent for an idea that never got an id. */
+  taskId: SlugSchema.optional(),
+  title: z.string(),
+  /** The docs pages the task was written from. */
+  docsPages: z.array(HttpUrlSchema),
+  /** The fact from the docs the task hinged on, in the writer's words. */
+  whyDocsNeeded: z.string().optional(),
+  /** The first request the product refused in its last proof run. Absent when none was. */
+  refused: z
+    .strictObject({
+      method: z.string().min(1),
+      /** The path with ids as `{id}`. */
+      endpoint: z.string().min(1),
+      status: z.int().min(400).max(499),
+      code: z.string().min(1).optional(),
+      message: z.string(),
+    })
+    .optional(),
+});
+export type UnprovedTask = z.infer<typeof UnprovedTaskSchema>;
+
 export const CheckSessionSchema = z.strictObject({
   schemaVersion: SchemaVersionField,
   checkId: PathSafeIdSchema,
@@ -58,6 +86,11 @@ export const CheckSessionSchema = z.strictObject({
   /** Task ideas the generator wrote, and how many survived. */
   tasksRequested: z.int().positive(),
   tasksAccepted: z.int().nonnegative(),
+  /**
+   * Ideas rejected when their reference solution ran (ADR 0079). Absent when
+   * none were, in committed-task checks, and in checks saved before it existed.
+   */
+  unproved: z.array(UnprovedTaskSchema).optional(),
   models: z.array(ModelSchema).min(1),
   repeats: z.int().positive(),
   judge: z.boolean(),

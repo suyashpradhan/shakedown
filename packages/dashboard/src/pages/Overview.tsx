@@ -56,6 +56,12 @@ export function OverviewPage({
         <Found bundle={bundle} />
       </Panel>
 
+      {(check.unproved?.length ?? 0) > 0 ? (
+        <Panel title="Tasks the docs couldn't support">
+          <Unproved unproved={check.unproved ?? []} />
+        </Panel>
+      ) : null}
+
       <Panel title="Pass rate by task">
         {tasks.length === 0 ? (
           <p className="text-sm text-dim">No task ran.</p>
@@ -174,6 +180,48 @@ export function OverviewPage({
 }
 
 /** The top findings, the fixes, the best measured lift, and what to run next. */
+/**
+ * Tasks the writer couldn't prove from the docs (ADR 0079): agents never ran
+ * them, so they're not in the score, but the API's refusal is the finding.
+ */
+function Unproved({ unproved }: { unproved: NonNullable<ReportBundle["check"]["unproved"]> }) {
+  return (
+    <div className="space-y-2" data-testid="unproved">
+      <p className="text-sm text-dim">
+        The task writer followed the docs and its own solution failed, so agents never ran these and
+        they aren't in the score. Where the API refused, the docs likely say something it doesn't
+        do.
+      </p>
+      <ul className="space-y-2 text-sm">
+        {unproved.map((t) => (
+          <li key={t.taskId ?? t.title}>
+            <p>
+              {t.title}
+              {t.docsPages.map((page) => (
+                <a
+                  key={page}
+                  href={page}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="ml-2 font-mono text-xs text-dim hover:text-accent"
+                >
+                  {new URL(page).pathname}
+                </a>
+              ))}
+            </p>
+            {t.refused ? (
+              <p className="font-mono text-xs text-accent">
+                {t.refused.method} {t.refused.endpoint} → {t.refused.status}
+                {t.refused.code ? ` ${t.refused.code}` : ""}: “{t.refused.message}”
+              </p>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function Found({ bundle }: { bundle: ReportBundle }) {
   const s = foundSummary(bundle);
   const checkId = bundle.checkId;
@@ -304,7 +352,8 @@ function Score({ bundle }: { bundle: ReportBundle }) {
       </p>
       <p className="text-sm text-dim">
         How often agents succeeded, averaged over tasks. A pass that needed wrong requests first
-        counts three quarters, and one that had to work around wrong docs counts half.
+        counts three quarters, and one that had to work around wrong docs counts half. Looking for
+        an OpenAPI spec that isn't there doesn't count as a wrong request.
       </p>
       <dl className="grid grid-cols-[1fr_auto] gap-x-4 font-mono text-xs">
         <dt className="text-dim">Runs counted</dt>

@@ -121,7 +121,9 @@ function liftText(/** @type {any} */ experiment) {
   const what =
     experiment.measure === "pass_without_workaround"
       ? "passed without working around the docs"
-      : "passed";
+      : experiment.measure === "pass_without_recovered_error"
+        ? "passed without hitting the API's error first"
+        : "passed";
   return `${percent(baselineRate)} → ${percent(fixRate)} of runs ${what} (${points(lift)} points, 95% interval ${points(low)} to ${points(high)}): ${verdict}`;
 }
 
@@ -247,7 +249,42 @@ export function renderComment({ result, sha, baseline, previous, runUrl, failure
   const contradicted = findings.filter(
     (/** @type {any} */ f) => f.category === "docs_contradict_code",
   );
-  const failed = findings.filter((/** @type {any} */ f) => f.category !== "docs_contradict_code");
+  // Findings whose runs all passed, after recovering from an API error (ADR 0079).
+  const passed = new Set(
+    check.runs
+      .filter((/** @type {any} */ r) => r.status === "pass")
+      .map((/** @type {any} */ r) => r.runId),
+  );
+  const recovered = findings.filter(
+    (/** @type {any} */ f) =>
+      f.category !== "docs_contradict_code" &&
+      (f.runs ?? []).length > 0 &&
+      f.runs.every((/** @type {any} */ r) => typeof r.runId === "string" && passed.has(r.runId)),
+  );
+  const failed = findings.filter(
+    (/** @type {any} */ f) => f.category !== "docs_contradict_code" && !recovered.includes(f),
+  );
+  const unproved = check.unproved ?? [];
+  if (unproved.length > 0) {
+    parts.push(
+      "### Tasks the docs couldn't support",
+      "",
+      "The task writer followed the docs and its own solution failed, so agents never ran these. Where the API refused, the docs likely say something it doesn't do:",
+      "",
+      ...unproved.map((/** @type {any} */ t) => {
+        const pages = t.docsPages
+          .map((/** @type {string} */ p) => `\`${new URL(p).pathname}\``)
+          .join(", ");
+        const r = t.refused;
+        const why =
+          r === undefined
+            ? "its solution failed"
+            : `\`${r.method} ${r.endpoint}\` → ${r.status}${r.code ? ` ${r.code}` : ""}: "${escapeMarkdown(r.message)}"`;
+        return `- **${escapeMarkdown(t.title)}**${pages ? ` · ${pages}` : ""}: ${why}`;
+      }),
+      "",
+    );
+  }
   if (contradicted.length > 0) {
     parts.push(
       "### Docs that contradict the code",
@@ -258,6 +295,19 @@ export function renderComment({ result, sha, baseline, previous, runUrl, failure
     parts.push(...contradicted.slice(0, MAX_FINDINGS).map(findingLine));
     if (contradicted.length > MAX_FINDINGS) {
       parts.push(`\n…and ${contradicted.length - MAX_FINDINGS} more in the full report.`);
+    }
+    parts.push("");
+  }
+  if (recovered.length > 0) {
+    parts.push(
+      "### Errors agents had to recover from",
+      "",
+      "Agents passed, but only after the API refused a request these pages should have prevented:",
+      "",
+    );
+    parts.push(...recovered.slice(0, MAX_FINDINGS).map(findingLine));
+    if (recovered.length > MAX_FINDINGS) {
+      parts.push(`\n…and ${recovered.length - MAX_FINDINGS} more in the full report.`);
     }
     parts.push("");
   }

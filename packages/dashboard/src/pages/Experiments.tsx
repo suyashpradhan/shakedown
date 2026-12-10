@@ -211,7 +211,7 @@ function Arm({
 }: {
   label: string;
   tally: ArmTally;
-  measure?: "pass" | "pass_without_workaround" | undefined;
+  measure?: "pass" | "pass_without_workaround" | "pass_without_recovered_error" | undefined;
 }) {
   const rate = tally.counted > 0 ? tally.passed / tally.counted : null;
   return (
@@ -222,7 +222,9 @@ function Arm({
         <span className="text-sm text-dim">
           {measure === "pass_without_workaround"
             ? "passed without working around the docs"
-            : "passed"}
+            : measure === "pass_without_recovered_error"
+              ? "passed without hitting the API's error first"
+              : "passed"}
         </span>
       </p>
       <RateBar rate={rate} />

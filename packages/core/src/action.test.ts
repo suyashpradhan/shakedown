@@ -154,6 +154,72 @@ describe("the pull request comment", () => {
     expect(body).toContain("1. **The theming example imports a removed export**");
   });
 
+  it("lists tasks the docs couldn't support, with the API's refusal (ADR 0079)", () => {
+    const r = result(75, 1);
+    Object.assign(r.check, {
+      unproved: [
+        {
+          taskId: "pay-an-order",
+          title: "Pay an <Order>",
+          docsPages: ["https://pr-3.preview.example.test/payments"],
+          refused: {
+            method: "POST",
+            endpoint: "/api/v1/payments",
+            status: 422,
+            code: "invalid_amount",
+            message: "amount must be in cents",
+          },
+        },
+        { title: "Refund", docsPages: [] },
+      ],
+    });
+    const body = mod.renderComment({ result: r });
+    expect(body).toContain("### Tasks the docs couldn't support");
+    expect(body).toContain(
+      '- **Pay an &lt;Order&gt;** · `/payments`: `POST /api/v1/payments` → 422 invalid_amount: "amount must be in cents"',
+    );
+    expect(body).toContain("- **Refund**: its solution failed");
+    expect(body.indexOf("### Tasks the docs couldn't support")).toBeLessThan(
+      body.indexOf("### Why agents failed"),
+    );
+    expect(mod.renderComment({ result: result(75, 1) })).not.toContain("couldn't support");
+  });
+
+  it("puts findings whose runs all passed after an API error in their own section (ADR 0079)", () => {
+    const r = result(75, 1);
+    Object.assign(r.check, {
+      runs: [
+        { runId: "r0", status: "pass" },
+        { runId: "r1", status: "pass" },
+        { runId: "r2", status: "fail" },
+      ],
+    });
+    r.analysis.findings.unshift(
+      {
+        title: "PUT /orders/{id} needs If-Match",
+        category: "docs_gap",
+        target: { kind: "docs_page", url: PAGE },
+        runs: [{ runId: "r0" }, { runId: "r1" }],
+      } as never,
+      {
+        title: "Mixed",
+        category: "docs_gap",
+        target: { kind: "docs_page", url: PAGE },
+        runs: [{ runId: "r1" }, { runId: "r2" }],
+      } as never,
+    );
+    (r.experiments[0] as Record<string, unknown>).measure = "pass_without_recovered_error";
+    const body = mod.renderComment({ result: r });
+    const recovered = body.indexOf("### Errors agents had to recover from");
+    const failed = body.indexOf("### Why agents failed");
+    expect(recovered).toBeGreaterThan(-1);
+    expect(failed).toBeGreaterThan(recovered);
+    expect(body.slice(recovered, failed)).toContain("PUT /orders/{id} needs If-Match");
+    expect(body.slice(recovered, failed)).not.toContain("Mixed");
+    expect(body.slice(failed)).toContain("Mixed");
+    expect(body).toContain("of runs passed without hitting the API's error first");
+  });
+
   it("says when there's no base branch result yet, and shows the previous commit when there is one", () => {
     const body = mod.renderComment({
       result: result(70),

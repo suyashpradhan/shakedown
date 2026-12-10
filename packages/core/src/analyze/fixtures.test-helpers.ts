@@ -132,29 +132,29 @@ export function exploringRun(): Run {
   const steps = trajectory(
     { t: 0, kind: "message", role: "user", text: "Write index.js." },
     { t: 1, kind: "message", role: "assistant", text: "I'll look up the API." },
-    fetchCall(2, "https://esim.test/api"), // S2
+    fetchCall(2, "https://esim.test/rates"), // S2
     {
       t: 2.5,
       kind: "tool_result",
-      callId: "https://esim.test/api",
+      callId: "https://esim.test/rates",
       output: preview("404"),
       isError: true,
     },
     { t: 3, kind: "usage", inputTokens: 1000, outputTokens: 50, costUsd: 0.001 },
     // Two fetches in parallel: S5 and S6 start together.
-    fetchCall(4, "https://esim.test/api-docs"), // S5
-    fetchCall(4, "https://esim.test/docs"), // S6
+    fetchCall(4, "https://esim.test/rate-card"), // S5
+    fetchCall(4, "https://esim.test/pricing"), // S6
     {
       t: 4.6,
       kind: "tool_result",
-      callId: "https://esim.test/api-docs",
+      callId: "https://esim.test/rate-card",
       output: preview("404"),
       isError: true,
     },
     {
       t: 4.6,
       kind: "tool_result",
-      callId: "https://esim.test/docs",
+      callId: "https://esim.test/pricing",
       output: preview("404"),
       isError: true,
     },
@@ -179,10 +179,10 @@ export function exploringRun(): Run {
   );
   const http = [
     request("llm1", 1, "https://openrouter.test/api/v1/chat", 200, { category: "llm" }),
-    request("h1", 2.1, "https://esim.test/api", 404),
+    request("h1", 2.1, "https://esim.test/rates", 404),
     // Recorded in the opposite order to the calls: placement must use the URL.
-    request("h3", 4.2, "https://esim.test/docs", 404),
-    request("h2", 4.21, "https://esim.test/api-docs", 404),
+    request("h3", 4.2, "https://esim.test/pricing", 404),
+    request("h2", 4.21, "https://esim.test/rate-card", 404),
     request("h4", 6.1, "https://esim.test/developers"),
     request("h5", 9.2, "https://esim.test/price-index.json", 200, {
       response: { status: 200, headers: { "content-type": "application/json" } },
@@ -205,4 +205,29 @@ export function workedAroundRun(): Run {
   );
   const steps = [...run.steps, ...more].map((s, index) => ({ ...s, index }));
   return { ...run, steps };
+}
+
+/**
+ * The exploring run, where the API first refused the right call with a 406
+ * that said what to send, and the agent then got it right (ADR 0079).
+ */
+export function recoveredRun(): Run {
+  const run = exploringRun();
+  const docs = run.http.find((h) => h.id === "h4");
+  if (docs?.response === undefined) throw new Error("fixture changed");
+  docs.response.body = { text: "GET /price-index.json", totalBytes: 21, truncated: false };
+  run.http.push(
+    request("e1", 9.1, "https://esim.test/price-index.json", 406, {
+      response: {
+        status: 406,
+        headers: { "content-type": "application/json" },
+        body: {
+          text: '{"error":{"code":"not_acceptable","message":"Send Accept: application/json"}}',
+          totalBytes: 80,
+          truncated: false,
+        },
+      },
+    }),
+  );
+  return run;
 }

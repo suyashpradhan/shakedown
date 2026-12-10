@@ -206,7 +206,7 @@ None of these runs read the docs: no docs page, no llms.txt, no OpenAPI document
 The finding doesn't say which page the fix belongs on. Pick the page shown in full where a reader would look for it, and set page to its label. If no page shown is the right place, set page to null and write an AGENTS.md instead: a short file an agent reads before it starts work (at most ${FIXER_LIMITS.agentsFileChars} characters), such as where the docs and API reference are and how to call the API. Then edits is empty.`
         : `
 The fix goes on page P1: set page to "P1". Don't write an AGENTS.md: agentsFile is null.`;
-  return `You fix documentation so that coding agents, and the developers they work for, succeed with a product. You get a finding: runs where an agent failed for the same cause, with its root cause, the steps where it went wrong, and the docs. A finding of category docs_contradict_code is different: its runs passed, but only because the agent read the library's installed source, found that the docs contradict it, and followed the code. Then make the page agree with the code, using the names and behaviour the source shows.
+  return `You fix documentation so that coding agents, and the developers they work for, succeed with a product. You get a finding: runs where an agent failed for the same cause, with its root cause, the steps where it went wrong, and the docs. A finding of category docs_contradict_code is different: its runs passed, but only because the agent read the library's installed source, found that the docs contradict it, and followed the code. Then make the page agree with the code, using the names and behaviour the source shows. Some docs_gap runs passed too, but only after the API refused a request (a missing header, a wrong field, an amount in the wrong unit) and the agent learned from the error: then make the page state up front what the API's error message taught.
 
 Write the smallest docs change that removes the cause:
 ${FACTS_RULE}
@@ -331,9 +331,18 @@ export function fixerPrompt(
               ? ""
               : `\nWhat the source showed (the start):\n<source>\n${worked.sourceExcerpt}\n</source>`
           }`
-        : summary.failure
-          ? `It went wrong at ${label(summary.failure.step)}: ${summary.failure.why}`
-          : "Where it went wrong wasn't located.";
+        : summary.status === "pass" && (summary.recoveredErrors?.length ?? 0) > 0
+          ? `It passed, but only after the API refused requests the docs should have prevented:\n${(
+              summary.recoveredErrors ?? []
+            )
+              .map(
+                (e) =>
+                  `- ${e.step === undefined ? "" : `[${label(e.step)}] `}${e.method} ${e.endpoint} → ${e.status}${e.code === undefined ? "" : ` ${e.code}`}: "${e.message}"`,
+              )
+              .join("\n")}`
+          : summary.failure
+            ? `It went wrong at ${label(summary.failure.step)}: ${summary.failure.why}`
+            : "Where it went wrong wasn't located.";
     return [
       `Run ${r} (task ${taskLabel.get(summary.taskId) ?? summary.taskId}, ${summary.status}):
 Failed checks:

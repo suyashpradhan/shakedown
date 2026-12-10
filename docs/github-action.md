@@ -4,6 +4,7 @@ Shakedown's GitHub Action runs your committed tasks against a pull request's doc
 
 - **the Shakedown Score**, and its change from the base branch;
 - **why agents failed**, grouped into findings with the page to fix;
+- **errors agents had to recover from**: passes where the API refused a request first (a missing header, an amount in the wrong unit) and the agent learned from the error what the page should have said ([ADR 0079](decisions/0079-pilot-findings.md));
 - **fixes it wrote and tested**: each with its diff and how much it raised the pass rate;
 - **tasks that may not catch a docs change**, collapsed: committed tasks whose prompts name what their docs pages teach ([ADR 0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md)).
 

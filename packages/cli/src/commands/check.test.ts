@@ -189,6 +189,46 @@ describe("formatCheckSummary", () => {
     expect(formatCheckSummary(base, DIR, false)).not.toContain("should teach");
   });
 
+  it("lists the tasks the docs couldn't support, with what the API said (ADR 0079)", () => {
+    const text = formatCheckSummary(
+      session({
+        tasksRequested: 5,
+        unproved: [
+          {
+            taskId: "pay-an-order",
+            title: "Pay an order",
+            docsPages: ["https://open-meteo.test/en/docs/payments"],
+            refused: {
+              method: "POST",
+              endpoint: "/api/v1/payments",
+              status: 422,
+              code: "invalid_amount",
+              message: "amount must be an integer number of cents",
+            },
+          },
+          { title: "Refund a payment", docsPages: [] },
+        ],
+      }),
+      DIR,
+      false,
+    );
+    expect(text).toContain(
+      "· 3 of 5 tasks written, 2 couldn't be proved from the docs · anthropic/claude-haiku-5.5",
+    );
+    expect(text).toContain(
+      [
+        "6 runs: 3 pass, 2 fail, 1 error · pass rate 60% · 1.4 docs pages a run",
+        "2 tasks couldn't be proved from the docs. For 1, the writer followed the docs and the API refused: the docs likely say something the API doesn't do.",
+        "  ! pay-an-order · /en/docs/payments",
+        '    POST /api/v1/payments → 422 invalid_amount: "amount must be an integer number of cents"',
+        "  ! Refund a payment",
+        "  Not in the score: agents never ran these. The generation record has each solution's runs.",
+        "1 pass read no docs:",
+      ].join("\n"),
+    );
+    expect(formatCheckSummary(session(), DIR, false)).not.toContain("couldn't be proved");
+  });
+
   it("names committed tasks as such, and doesn't tell you to copy them anywhere", () => {
     const text = formatCheckSummary(session(), DIR, false, { committed: true });
     expect(text).toMatch(/Checked \S+ · \d+ committed tasks? · /);
@@ -663,7 +703,7 @@ describe("shakedown check", () => {
       durationMs: 754_000,
     });
     const lines = text.split("\n");
-    expect(lines[2]).toBe("Shakedown Score 56/100 · 9 runs counted, 5 passed");
+    expect(lines[2]).toBe("Shakedown Score 56/100 · 9 runs counted · 5 passed");
     expect(lines[3]).toBe("  ✓ current-temperature  2/2 pass · 1.0 docs page a run");
     // The analysis's own score and record line aren't repeated.
     expect(text.match(/Shakedown Score/g)).toHaveLength(1);

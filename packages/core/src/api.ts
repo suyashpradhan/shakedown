@@ -196,6 +196,7 @@ export function createShakedownWith(
         loaded.config,
         options.env ?? process.env,
         readEnvFile(dirname(loaded.path)),
+        dirname(loaded.path),
       );
       const helper = resolveHelper(loaded.config, secrets);
       const models =
