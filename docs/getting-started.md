@@ -24,6 +24,8 @@ Agents get Node.js by default. If your docs are for Python or Go, set `sandbox: 
 
 Then copy `.env.example` to `.env` and put your key after `OPENROUTER_API_KEY=`. `.env` stays on your machine. The agent never sees the key: it gets a placeholder, and the recording proxy swaps in the real value only on requests to OpenRouter.
 
+**In a Next.js or Vite project,** keys usually live in `.env.local`. Shakedown reads only `.env` (and your shell), so copy the lines it needs into `.env`; `shakedown doctor` says so when it finds a key in `.env.local`. A `.gitignore` with `.env*` already covers `.env`.
+
 **To type `shakedown` instead of `npx @shakedownhq/shakedown`,** install it in the project:
 
 ```bash
