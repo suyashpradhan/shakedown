@@ -72,6 +72,34 @@ export type SecretStatus = { name: string; hosts: readonly string[]; methods: Se
 export const MISSING_SECRET_HINT =
   "Add it to .env next to your Shakedown config (see .env.example), or export it in your shell.";
 
+/** Env files frameworks read (Next.js, Vite) that Shakedown doesn't. */
+const OTHER_ENV_FILES = [".env.local", ".env.development.local", ".env.development"];
+
+/**
+ * The hint for missing keys. When `dir` has one of them in a framework's env
+ * file, say so: Next.js loads `.env.local`, so a key there works for the app
+ * but not for Shakedown, which reads only `.env` (ADR 0079). The value is
+ * never read out.
+ */
+export function missingSecretHint(names: readonly string[], dir?: string): string {
+  if (dir === undefined) return MISSING_SECRET_HINT;
+  for (const file of OTHER_ENV_FILES) {
+    const path = join(dir, file);
+    if (!existsSync(path)) continue;
+    let values: Record<string, string | undefined>;
+    try {
+      values = parseEnv(readFileSync(path, "utf8"));
+    } catch {
+      continue;
+    }
+    const found = names.filter((n) => values[n]);
+    if (found.length > 0) {
+      return `${found.join(", ")} ${found.length === 1 ? "is" : "are"} in ${file}, which Shakedown doesn't read (your framework does). Copy the line into .env next to your Shakedown config, or export it in your shell; keep .env out of git.`;
+    }
+  }
+  return MISSING_SECRET_HINT;
+}
+
 /**
  * Checks every secret the config needs, without throwing: the key for each
  * model in use (agents' and Shakedown's own), plus `config.secrets`. `shakedown doctor` reports
@@ -185,6 +213,8 @@ export function resolveSecrets(
   config: ShakedownConfig,
   env: Readonly<Record<string, string | undefined>>,
   envFile: Readonly<Record<string, string | undefined>> = {},
+  /** The config's folder, to point at a key left in `.env.local`. */
+  dir?: string,
 ): ResolvedSecret[] {
   const statuses = inspectSecrets(config, env, envFile);
   const resolved: ResolvedSecret[] = [];
@@ -207,7 +237,7 @@ export function resolveSecrets(
   }
   if (missing.length > 0) {
     throw new ShakedownError("MISSING_SECRET", `not set: ${missing.join(", ")}`, {
-      hint: MISSING_SECRET_HINT,
+      hint: missingSecretHint(missing, dir),
     });
   }
   return resolved;

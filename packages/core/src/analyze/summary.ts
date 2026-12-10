@@ -19,6 +19,7 @@ import { matchesHttpCheck } from "../checks.js";
 import { looksLikeSpec } from "../docs/discover.js";
 import { stepLine } from "../judge/evidence.js";
 import type { RunStore } from "../run-store.js";
+import { isSpecProbe, recoveredErrors } from "./recovered.js";
 import { workedAround } from "./worked-around.js";
 
 // A run, summarized for analysis (ADR 0037). Computed in code from the run's
@@ -121,6 +122,7 @@ export function summarizeRun(input: SummarizeInput): RunSummary {
       failed: target.filter(failedRequest).length,
       blocked: target.filter((h) => h.blocked !== undefined).length,
       ...beforeFirstHit(target, manifest.checks),
+      specProbes: target.filter(isSpecProbe).length,
     },
     docs: { pagesRead: docsPages.size, llmsTxt, openApi },
     events: kept.events,
@@ -131,6 +133,21 @@ export function summarizeRun(input: SummarizeInput): RunSummary {
   }
   if (verdict.status === "pass") {
     const docsUrl = manifest.target.docsUrl;
+    const recovered = recoveredErrors(target, docsUrl);
+    if (recovered.length > 0) {
+      summary.recoveredErrors = recovered.map((r) => {
+        const step = stepOf.get(r.exchangeId);
+        return {
+          method: r.method,
+          endpoint: r.endpoint,
+          status: r.status,
+          ...(r.code === undefined ? {} : { code: r.code }),
+          message: r.message,
+          ...(step === undefined ? {} : { step }),
+          ...(r.page === undefined ? {} : { page: new URL(r.page, docsUrl).href }),
+        };
+      });
+    }
     const found = workedAround({ trajectory: steps, http: input.http, docsUrl });
     if (found !== undefined) {
       summary.workedAround = {
@@ -231,7 +248,12 @@ function urlPattern(url: string): RegExp | undefined {
   }
 }
 
+/**
+ * A request the product refused, or that got no answer. A spec probe isn't
+ * one: looking for `/openapi.json` is a habit, not a wrong call (ADR 0079).
+ */
 function failedRequest(h: HttpExchange): boolean {
+  if (isSpecProbe(h)) return false;
   return h.blocked !== undefined || h.response === undefined || h.response.status >= 400;
 }
 

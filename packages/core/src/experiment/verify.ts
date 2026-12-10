@@ -14,10 +14,12 @@ import {
   type PageMap,
   PageMapSchema,
   parseOrThrow,
+  type RunSummary,
   SCHEMA_VERSION,
   ShakedownError,
   type TrajectoryStep,
 } from "@shakedownhq/schemas";
+import { recoveredErrors } from "../analyze/recovered.js";
 import { workedAround } from "../analyze/worked-around.js";
 import { writeAtomic } from "../atomic-write.js";
 import type { LoadedConfig } from "../config.js";
@@ -176,9 +178,19 @@ export async function verifyCheck(options: VerifyCheckOptions): Promise<CheckExp
         costUsd += result.totalCostUsd;
         // A docs_contradict_code finding's runs already passed: what the fix
         // must change is whether agents still have to work around the page (ADR 0078).
-        const contradicted =
-          analysis.findings.find((f) => f.id === fix.findingId)?.category ===
-          "docs_contradict_code";
+        const finding = analysis.findings.find((f) => f.id === fix.findingId);
+        const contradicted = finding?.category === "docs_contradict_code";
+        // Likewise for passes that recovered from an API error (ADR 0079): the
+        // fix must spare agents those errors.
+        const errorKeys = recoveredKeys(
+          analysis.summaries,
+          finding?.runs.map((r) => r.runId) ?? [],
+        );
+        const measure = contradicted
+          ? "pass_without_workaround"
+          : errorKeys.size > 0
+            ? "pass_without_recovered_error"
+            : "pass";
         record = measured({
           ...base,
           experimentId,
@@ -186,14 +198,24 @@ export async function verifyCheck(options: VerifyCheckOptions): Promise<CheckExp
           repeats,
           tasks,
           result,
-          measure: contradicted ? "pass_without_workaround" : "pass",
-          succeeded: (runId, docsUrl) =>
-            !contradicted ||
-            workedAround({
-              trajectory: readTrajectory(store, runId),
-              http: readHttp(store, runId),
-              docsUrl,
-            }) === undefined,
+          measure,
+          succeeded: (runId, docsUrl) => {
+            if (measure === "pass_without_workaround") {
+              return (
+                workedAround({
+                  trajectory: readTrajectory(store, runId),
+                  http: readHttp(store, runId),
+                  docsUrl,
+                }) === undefined
+              );
+            }
+            if (measure === "pass_without_recovered_error") {
+              return !recoveredErrors(readHttp(store, runId), docsUrl).some((r) =>
+                errorKeys.has(`${r.method} ${r.endpoint}`),
+              );
+            }
+            return true;
+          },
           reached: (runId, arm) => plan.reached(readHttp(store, runId), arm),
           startedAt,
           endedAt: now(),
@@ -371,7 +393,7 @@ function measured(input: {
   repeats: number;
   tasks: readonly Task[];
   result: RunAllResult;
-  measure: "pass" | "pass_without_workaround";
+  measure: "pass" | "pass_without_workaround" | "pass_without_recovered_error";
   /** For a run that passed its checks: does it count as a success under `measure`? */
   succeeded: (runId: string, docsUrl: string) => boolean;
   reached: (runId: string, arm: "baseline" | "fix") => boolean;
@@ -467,4 +489,15 @@ export function readExperiments(checkDir: string): CheckExperiments | undefined 
     code: "RUN_UNREADABLE",
     source: path,
   });
+}
+
+/** `METHOD endpoint` of every error a finding's passing runs recovered from (ADR 0079). */
+function recoveredKeys(summaries: readonly RunSummary[], runIds: readonly string[]): Set<string> {
+  const wanted = new Set(runIds);
+  const keys = new Set<string>();
+  for (const s of summaries) {
+    if (!wanted.has(s.runId) || s.status !== "pass" || s.workedAround !== undefined) continue;
+    for (const r of s.recoveredErrors ?? []) keys.add(`${r.method} ${r.endpoint}`);
+  }
+  return keys;
 }

@@ -63,6 +63,7 @@ export function registerRun(program: Command, ctx: CliContext): void {
         loaded.config,
         process.env,
         deps.readEnvFile(dirname(loaded.path)),
+        dirname(loaded.path),
       );
 
       const judge =

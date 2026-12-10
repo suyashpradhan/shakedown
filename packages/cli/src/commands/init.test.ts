@@ -8,6 +8,7 @@ import { run } from "../program.js";
 import {
   CONFIG_FORMATS,
   configTemplate,
+  ignores,
   initProject,
   jsonConfigTemplate,
   yamlConfigTemplate,
@@ -86,6 +87,27 @@ describe("initProject", () => {
     const other = temp();
     writeFileSync(join(other, ".gitignore"), ".env\n.shakedown\n");
     expect(initProject(other).files[2]).toMatchObject({ action: "unchanged" });
+  });
+
+  it("knows Next.js's .env* already ignores .env, unless a later line un-ignores it (ADR 0079)", () => {
+    const next = temp();
+    writeFileSync(join(next, ".gitignore"), "# env files\n.env*\n!.env.example\n");
+    expect(initProject(next).files[2]).toMatchObject({
+      action: "updated",
+      note: "ignores .shakedown/",
+    });
+    expect(
+      read(next, ".gitignore")
+        .split("\n")
+        .filter((l) => l === ".env"),
+    ).toEqual([]);
+
+    expect(ignores("/.env*", ".env")).toBe(true);
+    expect(ignores(".shakedown*/", ".shakedown/")).toBe(true);
+    expect(ignores(".env*\n!.env", ".env")).toBe(false);
+    expect(ignores(".env.local", ".env")).toBe(false);
+    expect(ignores("*", ".env")).toBe(false);
+    expect(ignores("# .env", ".env")).toBe(false);
   });
 
   it("adds the key to an .env.example that lacks it, and leaves one that has it", () => {

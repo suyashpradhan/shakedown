@@ -16,9 +16,10 @@ import {
   type Verdict,
 } from "@shakedownhq/schemas";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { manifest } from "../analyze/fixtures.test-helpers.js";
+import { manifest, recoveredRun } from "../analyze/fixtures.test-helpers.js";
+import { summarizeRun } from "../analyze/summary.js";
 import type { LoadedConfig } from "../config.js";
-import { DEV_PAGE_TEXT, DEV_URL, finding, pageMap } from "../fix/fixtures.test-helpers.js";
+import { DEV_PAGE_TEXT, DEV_URL, finding, pageMap, RUN } from "../fix/fixtures.test-helpers.js";
 import { writeTaskFolder } from "../generate/prove.js";
 import { sha256Hex } from "../hash.js";
 import {
@@ -163,7 +164,13 @@ function fixes(records: FixRecord[] = [PATCH, AGENTS_FIX, ERROR_FIX]): CheckFixe
 }
 
 /** `workedAround`: the run reads the docs, then the package source, and says they differ (ADR 0078). */
-type Outcome = { status: Verdict["status"]; reached?: boolean; workedAround?: boolean };
+/** `recovered`: the API refused GET /price-index.json with a 406 before it succeeded (ADR 0079). */
+type Outcome = {
+  status: Verdict["status"];
+  reached?: boolean;
+  workedAround?: boolean;
+  recovered?: boolean;
+};
 type Script = (arm: "baseline" | "fix", repeat: number) => Outcome;
 
 /** Saves a run folder per planned run, as runAll would, and returns the scripted verdicts. */
@@ -174,7 +181,12 @@ function fakeRunAll(script: Script, calls: RunAllOptions[] = [], costPerRun = 0.
     const plan = planRuns(options.tasks, options.loaded.config, options.arms);
     const runs = plan.map((run): FinishedRun => {
       const arm = run.arm?.experiment.arm ?? "baseline";
-      const { status, reached = true, workedAround = false } = script(arm, run.repeatIndex);
+      const {
+        status,
+        reached = true,
+        workedAround = false,
+        recovered = false,
+      } = script(arm, run.repeatIndex);
       const runId = newRunId(run.task.manifest.id, run.repeatIndex, new Date(), arm);
       const writer = store.create({
         schemaVersion: SCHEMA_VERSION,
@@ -224,6 +236,20 @@ function fakeRunAll(script: Script, calls: RunAllOptions[] = [], costPerRun = 0.
       );
       if (reached && run.arm?.serve !== undefined) {
         http.push(record({ served: { label: arm } }));
+      }
+      if (recovered) {
+        const index = "https://esim.test/price-index.json";
+        http.push(
+          record({
+            startedAt: "2026-12-04T14:00:01.600Z",
+            request: { method: "GET", url: index, host: "esim.test", headers: {} },
+            response: { status: 406, headers: {} },
+          }),
+          record({
+            startedAt: "2026-12-04T14:00:01.700Z",
+            request: { method: "GET", url: index, host: "esim.test", headers: {} },
+          }),
+        );
       }
       if (workedAround) {
         http.push(record({ startedAt: "2026-12-04T14:00:01.500Z" })); // the docs page
@@ -374,6 +400,24 @@ describe("verifyCheck", () => {
     const record = only(result.records[0], "measured");
     expect(record).toMatchObject({
       measure: "pass_without_workaround",
+      baseline: { passed: 0, counted: 5 },
+      fix: { passed: 5, counted: 5 },
+      outcome: "improved",
+    });
+  });
+
+  it("for errors passes recovered from, counts only passes that didn't hit them (ADR 0079)", async () => {
+    const summary = { ...summarizeRun(recoveredRun()), runId: RUN };
+    const result = await verifyCheck(
+      options({
+        analysis: { ...analysis([GAP]), summaries: [summary] },
+        fixes: fixes([PATCH]),
+        // Every run passes; only the baseline's hit the 406 first.
+        runAll: fakeRunAll((arm) => ({ status: "pass", recovered: arm === "baseline" })),
+      }),
+    );
+    expect(only(result.records[0], "measured")).toMatchObject({
+      measure: "pass_without_recovered_error",
       baseline: { passed: 0, counted: 5 },
       fix: { passed: 5, counted: 5 },
       outcome: "improved",

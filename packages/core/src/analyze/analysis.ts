@@ -140,11 +140,13 @@ export async function analyzeCheck(options: AnalyzeCheckOptions): Promise<CheckA
 
   const runsPerTask: Record<string, number> = {};
   for (const s of summaries) runsPerTask[s.taskId] = (runsPerTask[s.taskId] ?? 0) + 1;
-  // Worked-around passes become findings by rule (ADR 0078). They stay out of
-  // `classifications`, which is the failed runs'.
-  const { findings } = clusterFindings([...classifications, ...summaries.flatMap(workaround)], {
-    runsPerTask,
-  });
+  // Passes that worked around wrong docs (ADR 0078), or recovered from an API
+  // error the docs should have prevented (ADR 0079), become findings by rule.
+  // They stay out of `classifications`, which is the failed runs'.
+  const { findings } = clusterFindings(
+    [...classifications, ...summaries.flatMap(workaround), ...summaries.flatMap(recovered)],
+    { runsPerTask },
+  );
 
   const analysis = CheckAnalysisSchema.parse({
     schemaVersion: SCHEMA_VERSION,
@@ -190,6 +192,33 @@ function workaround(summary: RunSummary): RunClassification[] {
       cached: false,
     },
   ];
+}
+
+/**
+ * A pass's recovered errors as docs-gap classifications, one per endpoint, so
+ * they group by the page that covers the endpoint (ADR 0079). A pass that
+ * worked around wrong docs has a stronger finding already, so it adds none.
+ */
+export function recovered(summary: RunSummary): RunClassification[] {
+  if (summary.status !== "pass" || summary.workedAround !== undefined) return [];
+  return (summary.recoveredErrors ?? []).map((r) => ({
+    status: "classified",
+    runId: summary.runId,
+    taskId: summary.taskId,
+    category: "docs_gap",
+    confidence: "medium",
+    source: "rule",
+    rule: "recovered_error",
+    rootCause: `${r.method} ${r.endpoint} answered ${r.status}${r.code === undefined ? "" : ` ${r.code}`} before agents got it right: "${r.message}"`,
+    explanation:
+      "The agent passed only after the API's error told it what the docs didn't: the docs page should say it up front.",
+    evidence: r.step === undefined ? [] : [`S${r.step}`],
+    ...(r.page === undefined ? {} : { docsPage: r.page }),
+    ...(r.step === undefined ? {} : { failureStep: r.step }),
+    unknownCitations: [],
+    costUsd: 0,
+    cached: false,
+  }));
 }
 
 function readPageMap(path: string): PageMap | undefined {

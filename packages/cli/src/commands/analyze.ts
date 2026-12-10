@@ -73,6 +73,7 @@ export function registerAnalyze(program: Command, ctx: CliContext): void {
         loaded.config,
         process.env,
         deps.readEnvFile(dirname(loaded.path)),
+        dirname(loaded.path),
       );
       const keyName = resolveModel(helperModelOf(loaded.config).model).keyEnv;
       let helper: HelperModel | undefined;
@@ -150,13 +151,18 @@ export function scoreLines(score: CheckAnalysis["score"], color: boolean): strin
   if (score === null)
     return [paint(color, "yellow", "Shakedown Score n/a: no run could be counted")];
   const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  // "10 passed: 1 cleanly, 9 after a wrong request first (each counts 3/4)".
+  const worked = score.workedAround ?? 0;
+  const clean = score.passed - score.guessed - worked;
+  const kinds = [
+    clean > 0 && clean < score.passed ? `${clean} cleanly` : "",
+    score.guessed > 0 ? `${score.guessed} after a wrong request first (each counts 3/4)` : "",
+    worked > 0 ? `${worked} by working around wrong docs (each counts 1/2)` : "",
+  ].filter((k) => k !== "");
   const lines = [
     `${paint(color, "bold", `Shakedown Score ${score.value}/100`)} · ` +
-      `${plural(score.counted, "run")} counted, ${score.passed} passed` +
-      (score.guessed > 0 ? `, ${score.guessed} after wrong requests (counted 3/4)` : "") +
-      ((score.workedAround ?? 0) > 0
-        ? `, ${score.workedAround} worked around wrong docs (counted 1/2)`
-        : ""),
+      `${plural(score.counted, "run")} counted · ${score.passed} passed` +
+      (kinds.length > 0 ? `: ${kinds.join(", ")}` : ""),
   ];
   const out = score.leftOut;
   const parts = [
@@ -237,6 +243,17 @@ export function formatAnalysis(
       ` · $${analysis.costUsd.toFixed(4)}` +
       (analysis.docsShown ? "" : " · no docs page map, so the model couldn't read the docs"),
   );
+  const probed = analysis.summaries.filter((s) => (s.http.specProbes ?? 0) > 0).length;
+  if (probed > 0) {
+    lines.push(
+      paint(
+        color,
+        "dim",
+        `Tip: in ${probed} of ${analysis.summaries.length} runs agents first looked for an OpenAPI spec or API index (/openapi.json, /api-docs…) and found none. ` +
+          "Publishing one, or linking it from the docs, saves them the search. Those requests don't lower the score.",
+      ),
+    );
+  }
   if (analysis.findings.length === 0) {
     lines.push(analysis.classifications.length === 0 ? "No run failed." : "No findings.");
   } else {

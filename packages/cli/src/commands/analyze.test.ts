@@ -95,6 +95,27 @@ describe("formatAnalysis", () => {
     );
   });
 
+  it("tips off a missing OpenAPI spec when agents probed for one (ADR 0079)", () => {
+    // Only `http.specProbes` is read: the rest of each summary doesn't matter here.
+    const summary = (specProbes: number | undefined) =>
+      ({
+        http: { requests: 1, failed: 0, blocked: 0, failedBeforeFirstHit: null, specProbes },
+      }) as unknown as CheckAnalysis["summaries"][number];
+    const text = formatAnalysis(
+      analysis([], { summaries: [summary(3), summary(0), summary(undefined)] }),
+      { path: join(DIR, "analysis.json"), color: false },
+    );
+    expect(text).toContain(
+      "Tip: in 1 of 3 runs agents first looked for an OpenAPI spec or API index (/openapi.json, /api-docs…) and found none.",
+    );
+    expect(
+      formatAnalysis(analysis([], { summaries: [summary(0)] }), {
+        path: join(DIR, "analysis.json"),
+        color: false,
+      }),
+    ).not.toContain("Tip:");
+  });
+
   it("shows only the top few when asked, and says how many there are", () => {
     const text = formatAnalysis(
       analysis([
@@ -154,7 +175,7 @@ describe("formatAnalysis", () => {
     };
     const text = formatAnalysis(analysis([], { score }), { path: "a", color: false });
     expect(text.split("\n").slice(1, 5)).toEqual([
-      "Shakedown Score 72/100 · 9 runs counted, 7 passed, 2 after wrong requests (counted 3/4)",
+      "Shakedown Score 72/100 · 9 runs counted · 7 passed: 5 cleanly, 2 after a wrong request first (each counts 3/4)",
       "  Left out: 1 infrastructure error, 2 blamed on the task, 1 blamed on Shakedown's sandbox",
       "  1 failed run not classified, so counted against the score",
       "  By model: test/big 90 · test/small 50",
@@ -212,10 +233,10 @@ describe("formatAnalysis", () => {
       models: [{ model: "test/big", value: 75, counted: 2 }],
     };
     expect(scoreLines(score, false)).toEqual([
-      "Shakedown Score 75/100 · 2 runs counted, 2 passed, 1 worked around wrong docs (counted 1/2)",
+      "Shakedown Score 75/100 · 2 runs counted · 2 passed: 1 cleanly, 1 by working around wrong docs (each counts 1/2)",
     ]);
     expect(scoreLines({ ...score, workedAround: undefined }, false)[0]).toBe(
-      "Shakedown Score 75/100 · 2 runs counted, 2 passed",
+      "Shakedown Score 75/100 · 2 runs counted · 2 passed",
     );
   });
 

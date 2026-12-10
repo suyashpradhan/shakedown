@@ -64,7 +64,12 @@ export function registerFix(program: Command, ctx: CliContext): void {
 
       const helper = resolveHelper(
         loaded.config,
-        deps.resolveSecrets(loaded.config, process.env, deps.readEnvFile(dirname(loaded.path))),
+        deps.resolveSecrets(
+          loaded.config,
+          process.env,
+          deps.readEnvFile(dirname(loaded.path)),
+          dirname(loaded.path),
+        ),
       );
       const model = helperModelId(helper, options.model, DEFAULT_FIXER_MODEL);
       io.stderr(

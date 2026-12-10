@@ -430,6 +430,35 @@ describe("runCheckSession", () => {
     expect(events.filter((e) => e.type === "run")).toHaveLength(4);
   });
 
+  it("lists the tasks its writer couldn't prove from the docs in check.json (ADR 0079)", async () => {
+    const loaded = project();
+    const base = fakeGeneration(["alpha"], 0.5);
+    const { check } = await runCheckSession(
+      options(loaded, {
+        runGeneration: async (o) => {
+          const result = await base(o);
+          result.generation.tasks.push({
+            title: "Pay an order",
+            status: "rejected",
+            stage: "prove",
+            taskId: "pay-an-order",
+            docsPages: [DOCS],
+            repaired: true,
+            runIds: [],
+            problems: ["- the reference solution failed"],
+          });
+          return result;
+        },
+        runAll: fakeRunAll(() => ({ status: "pass", pages: [] })),
+      }),
+    );
+    expect(check.tasksAccepted).toBe(1);
+    // The idea dropped before it was written isn't one: nothing ran.
+    expect(check.unproved).toEqual([
+      { taskId: "pay-an-order", title: "Pay an order", docsPages: [DOCS] },
+    ]);
+  });
+
   it("gives the judge its own share of what's left, from the config's judge model", async () => {
     const loaded = project({ judge: { model: "m/judge", maxUsd: 0.5 } });
     const runCalls: RunAllOptions[] = [];

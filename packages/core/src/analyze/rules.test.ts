@@ -104,10 +104,10 @@ describe("classifyByRules", () => {
     const run = exploringRun();
     run.verdict = verdict(["fetched-index", "prints-price"]);
     run.http = [
-      request("d1", 2.1, "https://esim.test/api", null, {
+      request("d1", 2.1, "https://esim.test/rates", null, {
         error: "getaddrinfo ENOTFOUND esim.test",
       }),
-      request("d2", 4.2, "https://esim.test/docs", null, {
+      request("d2", 4.2, "https://esim.test/pricing", null, {
         error: "getaddrinfo ENOTFOUND esim.test",
       }),
     ];
@@ -124,8 +124,8 @@ describe("classifyByRules", () => {
     const run = exploringRun();
     run.verdict = verdict(["fetched-index"]);
     run.http = [
-      request("d1", 2.1, "https://esim.test/api", null, { error: "connection reset" }),
-      request("d2", 4.2, "https://esim.test/docs", 404),
+      request("d1", 2.1, "https://esim.test/rates", null, { error: "connection reset" }),
+      request("d2", 4.2, "https://esim.test/pricing", 404),
     ];
     expect(rulesFor(run)).toBeUndefined();
   });
@@ -134,7 +134,7 @@ describe("classifyByRules", () => {
     const run = exploringRun();
     run.verdict = verdict(["fetched-index"]);
     run.http = [
-      request("b", 2.1, "https://esim.test/api", null, {
+      request("b", 2.1, "https://esim.test/rates", null, {
         blocked: { rule: "allowlist", reason: "no" },
       }),
     ];

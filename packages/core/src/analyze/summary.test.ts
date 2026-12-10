@@ -55,16 +55,16 @@ describe("requestSteps", () => {
 
   it("doesn't take /api for the start of /api-docs", () => {
     const steps = trajectory(
-      fetchCall(0, "https://esim.test/api-docs"),
-      fetchCall(0, "https://esim.test/api"),
+      fetchCall(0, "https://esim.test/rate-card"),
+      fetchCall(0, "https://esim.test/rates"),
     );
     // Ties go to the later call, so the /api-docs call coming second is where
     // a match without a path boundary would wrongly land.
     const reversed = trajectory(
-      fetchCall(0, "https://esim.test/api"),
-      fetchCall(0, "https://esim.test/api-docs"),
+      fetchCall(0, "https://esim.test/rates"),
+      fetchCall(0, "https://esim.test/rate-card"),
     );
-    const h = request("h", 0.1, "https://esim.test/api", 404);
+    const h = request("h", 0.1, "https://esim.test/rates", 404);
     expect(requestSteps(steps, [h]).get("h")).toBe(1);
     expect(requestSteps(reversed, [h]).get("h")).toBe(0);
   });
@@ -159,7 +159,7 @@ describe("summarizeRun", () => {
       [12, "first_hit"],
       [14, "finished"],
     ]);
-    expect(s.events[0]?.text).toBe("GET esim.test/api → 404");
+    expect(s.events[0]?.text).toBe("GET esim.test/rates → 404");
     expect(s.events.find((e) => e.kind === "first_hit")?.text).toBe(
       "GET esim.test/price-index.json → 200 (satisfies fetched-index)",
     );
@@ -216,6 +216,60 @@ describe("summarizeRun", () => {
     expect(s.events.map((e) => e.kind)).toContain("request_blocked");
   });
 
+  it("doesn't count spec probes as failed requests or guesses, but counts them (ADR 0079)", () => {
+    const run = exploringRun();
+    run.http.splice(
+      1,
+      0,
+      request("p1", 2.01, "https://esim.test/openapi.json", 404),
+      request("p2", 2.02, "https://esim.test/api/v1", 404),
+    );
+    const s = summarizeRun(run);
+    expect(s.http).toMatchObject({
+      requests: 7,
+      failed: 3,
+      failedBeforeFirstHit: 3,
+      specProbes: 2,
+    });
+  });
+
+  it("records the errors a pass recovered from, with the step and the page's full URL (ADR 0079)", () => {
+    const run = exploringRun();
+    const docs = run.http.find((h) => h.id === "h4");
+    if (docs?.response === undefined) throw new Error("fixture changed");
+    docs.response.body = { text: "GET /price-index.json", totalBytes: 21, truncated: false };
+    run.http.push(
+      request("e1", 9.1, "https://esim.test/price-index.json", 406, {
+        response: {
+          status: 406,
+          headers: { "content-type": "application/json" },
+          body: {
+            text: '{"error":{"code":"not_acceptable","message":"Send Accept: application/json"}}',
+            totalBytes: 80,
+            truncated: false,
+          },
+        },
+      }),
+    );
+    const s = summarizeRun(run);
+    expect(s.recoveredErrors).toEqual([
+      {
+        method: "GET",
+        endpoint: "/price-index.json",
+        status: 406,
+        code: "not_acceptable",
+        message: "Send Accept: application/json",
+        step: 12,
+        page: "https://esim.test/developers",
+      },
+    ]);
+    // A failed run has a failure step instead.
+    const failed = exploringRun();
+    failed.http.push(...run.http.slice(-1));
+    failed.verdict = verdict(["prints-price"]);
+    expect(summarizeRun(failed).recoveredErrors).toBeUndefined();
+  });
+
   it("keeps the first quarter and the last three quarters of a long timeline", () => {
     const drafts: Draft[] = Array.from({ length: 60 }, (_, i) => ({
       t: i,
@@ -263,12 +317,12 @@ describe("the failure step", () => {
     expect(s.failure).toMatchObject({
       step: 2,
       rule: "process_only",
-      why: "only no-errors failed: GET esim.test/api → 404",
+      why: "only no-errors failed: GET esim.test/rates → 404",
       firstTrouble: 2,
     });
     expect(s.failure?.context[0]).toBe("[S1] assistant: I'll look up the API.");
     expect(s.failure?.context).toContain(
-      '[S2] tool webfetch: {"url":"https://esim.test/api","format":"text"}',
+      '[S2] tool webfetch: {"url":"https://esim.test/rates","format":"text"}',
     );
   });
 

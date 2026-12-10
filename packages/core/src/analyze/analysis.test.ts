@@ -18,6 +18,7 @@ import {
   manifest,
   meta,
   type Run,
+  recoveredRun,
   verdict,
   workedAroundRun,
 } from "./fixtures.test-helpers.js";
@@ -222,6 +223,52 @@ describe("analyzeCheck", () => {
       costUsd: 0,
     });
     expect(analysis.score).toMatchObject({ passed: 1, workedAround: 1, guessed: 0, value: 25 });
+  });
+
+  it("makes a docs-gap finding of an error a pass recovered from, without classifying it (ADR 0079)", async () => {
+    saveRun(PASS, recoveredRun());
+    saveRun(FAIL, failing());
+    writeGeneration(true);
+    const seen: ClassifyInput[] = [];
+    const { analysis } = await analyzeCheck({
+      outDir: out,
+      checkDir,
+      check: check([PASS, FAIL]),
+      classify: recording(seen),
+      classifierModel: "test/classifier",
+    });
+    expect(seen.map((s) => s.summary.runId)).toEqual([FAIL]);
+    expect(analysis.classifications.map((c) => c.runId)).toEqual([FAIL]);
+    // It joins the failed run's docs-gap finding on the same page.
+    const gap = analysis.findings.find((f) => f.runs.some((r) => r.runId === PASS));
+    expect(gap).toMatchObject({
+      category: "docs_gap",
+      target: { kind: "docs_page", url: "https://esim.test/developers" },
+    });
+    expect(gap?.runs.find((r) => r.runId === PASS)).toMatchObject({
+      source: "rule",
+      rule: "recovered_error",
+      confidence: "medium",
+      failureStep: 12,
+      evidence: ["S12"],
+      rootCause:
+        'GET /price-index.json answered 406 not_acceptable before agents got it right: "Send Accept: application/json"',
+    });
+  });
+
+  it("adds no recovered-error finding to a pass that worked around wrong docs", async () => {
+    const run = workedAroundRun();
+    run.http.push(...recoveredRun().http.filter((h) => h.id === "e1"));
+    saveRun(PASS, run);
+    writeGeneration(true);
+    const { analysis } = await analyzeCheck({
+      outDir: out,
+      checkDir,
+      check: check([PASS]),
+      classify: recording([]),
+      classifierModel: "test/classifier",
+    });
+    expect(analysis.findings.map((f) => f.category)).toEqual(["docs_contradict_code"]);
   });
 
   it("says when there was no page map, and classifies without one", async () => {

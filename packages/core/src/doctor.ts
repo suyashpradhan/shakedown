@@ -21,7 +21,7 @@ import {
 import { type LoadedConfig, loadConfig } from "./config.js";
 import { helperModelOf, isLoopback, resolveModel } from "./model-providers.js";
 import { hostTargets, reachabilityChecks, tasksIfAny } from "./reachability.js";
-import { inspectSecrets, liveKeyHint, MISSING_SECRET_HINT, readEnvFile } from "./secrets.js";
+import { inspectSecrets, liveKeyHint, missingSecretHint, readEnvFile } from "./secrets.js";
 
 /** The lowest Node version Shakedown supports (`engines` in package.json, ADR 0015). */
 export const MIN_NODE_VERSION = "22.18.0";
@@ -235,7 +235,7 @@ function checkSecrets(
       return {
         status: "fail",
         summary: `${status.name} is not set`,
-        hint: MISSING_SECRET_HINT,
+        hint: missingSecretHint([status.name], dirname(loaded.path)),
         category: "environment",
       };
     }

@@ -78,6 +78,7 @@ export function registerVerify(program: Command, ctx: CliContext): void {
         loaded.config,
         process.env,
         deps.readEnvFile(dirname(loaded.path)),
+        dirname(loaded.path),
       );
       for (const keyName of modelKeys(loaded.config).keys()) {
         if (!secrets.some((s) => s.secret.name === keyName)) {

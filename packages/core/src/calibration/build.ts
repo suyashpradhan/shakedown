@@ -114,7 +114,7 @@ export async function buildCalibrationSet(options: BuildOptions): Promise<Calibr
     loaded.paths.outDir = join(work, name);
     const tasks = loadTasks(loaded.paths.tasksDir);
     allTasks.push(...tasks);
-    const secrets = resolveSecrets(loaded.config, process.env, readEnvFile(repo));
+    const secrets = resolveSecrets(loaded.config, process.env, readEnvFile(repo), repo);
     // Scripted runs call no model: they get only the product's keys.
     const productSecrets = productKeys(loaded.config, secrets);
     const keep = (

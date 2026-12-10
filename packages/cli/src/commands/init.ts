@@ -218,11 +218,29 @@ function configFileName(dir: string, format: ConfigFormat): string {
   }
 }
 
-/** Whether a .gitignore already ignores `entry` (".env" or ".shakedown/"), written the usual ways. */
-function ignores(text: string, entry: string): boolean {
+/**
+ * Whether a .gitignore already ignores `entry` (".env" or ".shakedown/"):
+ * written plainly (`.env`, `/.env`, `.shakedown/`) or as a prefix pattern
+ * such as Next.js's `.env*`. The last line that matches wins, so a later
+ * `!.env` un-ignores it, as in git (ADR 0079).
+ */
+export function ignores(text: string, entry: string): boolean {
   const bare = entry.replace(/\/$/, "");
-  const forms = new Set([bare, `${bare}/`, `/${bare}`, `/${bare}/`]);
-  return text.split(/\r?\n/).some((line) => forms.has(line.trim()));
+  let ignored = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    const negated = line.startsWith("!");
+    const pattern = (negated ? line.slice(1) : line).replace(/^\//, "").replace(/\/$/, "");
+    const matches =
+      pattern === bare ||
+      (pattern.endsWith("*") &&
+        !pattern.slice(0, -1).includes("*") &&
+        pattern.length > 1 &&
+        bare.startsWith(pattern.slice(0, -1)));
+    if (matches) ignored = !negated;
+  }
+  return ignored;
 }
 
 function withNewline(text: string): string {

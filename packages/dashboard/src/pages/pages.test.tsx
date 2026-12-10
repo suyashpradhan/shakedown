@@ -4,6 +4,8 @@ import {
   bundle,
   CHECK_ID,
   CLASSIFICATION,
+  check,
+  experiments,
   FIX_ID,
   fixes,
   judgedRun,
@@ -138,6 +140,39 @@ describe("Overview", () => {
     expect(weak).toContain('class="font-mono text-5xl text-accent"');
     const healthy = await renderPage(<OverviewPage bundle={bundle()} />);
     expect(healthy).toContain('class="font-mono text-5xl"');
+  });
+
+  it("lists the tasks the docs couldn't support, with the API's refusal (ADR 0079)", async () => {
+    const html = await renderPage(
+      <OverviewPage
+        bundle={bundle({
+          check: check({
+            unproved: [
+              {
+                taskId: "pay-an-order",
+                title: "Pay an order",
+                docsPages: ["https://open-meteo.test/en/docs/payments"],
+                refused: {
+                  method: "POST",
+                  endpoint: "/api/v1/payments",
+                  status: 422,
+                  code: "invalid_amount",
+                  message: "amount must be in cents",
+                },
+              },
+            ],
+          }),
+        })}
+      />,
+    );
+    const page = text(html);
+    expect(page).toContain("Tasks the docs couldn't support");
+    expect(page).toContain("they aren't in the score");
+    expect(page).toContain("Pay an order /en/docs/payments");
+    expect(page).toContain("POST /api/v1/payments → 422 invalid_amount: “amount must be in cents”");
+    expect(html).toContain('href="https://open-meteo.test/en/docs/payments"');
+    const none = text(await renderPage(<OverviewPage bundle={bundle()} />));
+    expect(none).not.toContain("couldn't support");
   });
 
   it("renders from a bundle alone, as a share page will: no trend, nothing fetched", async () => {
@@ -662,6 +697,25 @@ describe("Experiments", () => {
     expect(html).toContain(`href="${CHECK_URL}/runs/exp-fix-1"`);
     expect(html).toContain(`href="${CHECK_URL}/fixes#${FIX_ID}"`);
     expect(page).not.toContain("earlier version");
+  });
+
+  it("says when it counted only passes that didn't hit the API's error first (ADR 0079)", async () => {
+    const saved = experiments();
+    const [first] = saved.experiments;
+    if (first?.status !== "measured") throw new Error("fixture");
+    const page = text(
+      await renderPage(
+        <ExperimentsPage
+          bundle={bundle({
+            experiments: {
+              ...saved,
+              experiments: [{ ...first, measure: "pass_without_recovered_error" }],
+            },
+          })}
+        />,
+      ),
+    );
+    expect(page).toContain("With the fix 4 / 4 passed without hitting the API's error first");
   });
 
   it("warns when it measured an earlier version of the fix", async () => {

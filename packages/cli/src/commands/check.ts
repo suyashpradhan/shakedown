@@ -161,6 +161,7 @@ export function registerCheck(program: Command, ctx: CliContext): void {
         loaded.config,
         process.env,
         deps.readEnvFile(dirname(loaded.path)),
+        dirname(loaded.path),
       );
       const helper = resolveHelper(loaded.config, secrets);
       // Proving tasks and running agents need Docker. Find out before paying for any model calls.
@@ -311,7 +312,10 @@ export function formatCheckSummary(
     `Checked ${check.startUrl} · ` +
       (extras.committed
         ? `${check.tasksAccepted} committed ${check.tasksAccepted === 1 ? "task" : "tasks"} · `
-        : `${check.tasksAccepted} of ${check.tasksRequested} tasks written · `) +
+        : `${check.tasksAccepted} of ${check.tasksRequested} tasks written` +
+          ((check.unproved?.length ?? 0) > 0
+            ? `, ${check.unproved?.length} couldn't be proved from the docs · `
+            : " · ")) +
       `${models} · ${check.repeats} ${check.repeats === 1 ? "repeat" : "repeats"}` +
       (check.judge ? " · judged" : ""),
   ];
@@ -345,6 +349,7 @@ export function formatCheckSummary(
         `pass rate ${percent(check.passRate)} · ${pages(check.docsPagesRead)}`,
     );
   }
+  lines.push(...unprovedLines(check, paint));
   if (check.passedWithoutDocs > 0) {
     lines.push(
       paint(
@@ -435,6 +440,47 @@ export function formatCheckSummary(
     );
   }
   return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Tasks the writer couldn't prove from the docs (ADR 0079). Agents never ran
+ * them, so without these lines the docs mistakes behind them would show only
+ * as "6 of 8 tasks written".
+ */
+export function unprovedLines(
+  check: Pick<CheckSession, "unproved">,
+  paint: (style: Parameters<typeof styleText>[0], text: string) => string,
+): string[] {
+  const unproved = check.unproved ?? [];
+  if (unproved.length === 0) return [];
+  const refused = unproved.filter((t) => t.refused !== undefined);
+  const lines = [
+    paint(
+      "yellow",
+      refused.length > 0
+        ? `${plural(unproved.length, "task")} couldn't be proved from the docs. ${refused.length === unproved.length ? "For each" : `For ${refused.length}`}, the writer followed the docs and the API refused: the docs likely say something the API doesn't do.`
+        : `${plural(unproved.length, "task")} couldn't be proved from the docs: the reference solution written from them failed.`,
+    ),
+  ];
+  for (const t of unproved) {
+    const where = t.docsPages.map((p) => new URL(p).pathname).join(", ");
+    lines.push(
+      `  ${paint("yellow", "!")} ${t.taskId ?? t.title}${where === "" ? "" : ` · ${where}`}`,
+    );
+    if (t.refused !== undefined) {
+      const r = t.refused;
+      lines.push(
+        `    ${r.method} ${r.endpoint} → ${r.status}${r.code === undefined ? "" : ` ${r.code}`}: "${r.message}"`,
+      );
+    }
+  }
+  lines.push(
+    paint(
+      "dim",
+      "  Not in the score: agents never ran these. The generation record has each solution's runs.",
+    ),
+  );
+  return lines;
 }
 
 /** `45s`, `3m 05s`, `1h 02m`. */

@@ -4,7 +4,15 @@ import { join } from "node:path";
 import { format, inspect } from "node:util";
 import { ShakedownConfigSchema, ShakedownError } from "@shakedownhq/schemas";
 import { afterAll, describe, expect, it } from "vitest";
-import { isPlainAddress, knownSecrets, readEnvFile, resolveSecrets, Secret } from "./secrets.js";
+import {
+  isPlainAddress,
+  knownSecrets,
+  MISSING_SECRET_HINT,
+  missingSecretHint,
+  readEnvFile,
+  resolveSecrets,
+  Secret,
+} from "./secrets.js";
 
 // Obviously fake values in the formats the code checks for.
 const FAKE_OPENROUTER = "sk-or-v1-fake-for-tests";
@@ -98,6 +106,25 @@ describe("resolveSecrets", () => {
     const error = thrown(() => resolveSecrets(config, env));
     expect(`${error.message} ${error.hint}`).not.toContain(FAKE_STRIPE_LIVE);
     expect(error.message).toContain("STRIPE_SECRET_KEY");
+  });
+});
+
+describe("missingSecretHint", () => {
+  const dir = mkdtempSync(join(tmpdir(), "shakedown-envlocal-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("says when a missing key is in a framework's .env.local, without its value (ADR 0079)", () => {
+    expect(missingSecretHint(["STRIPE_SECRET_KEY"], dir)).toBe(MISSING_SECRET_HINT);
+    writeFileSync(join(dir, ".env.local"), `STRIPE_SECRET_KEY=${FAKE_STRIPE_TEST}\nOTHER=\n`);
+    const hint = missingSecretHint(["OPENROUTER_API_KEY", "STRIPE_SECRET_KEY", "OTHER"], dir);
+    expect(hint).toBe(
+      "STRIPE_SECRET_KEY is in .env.local, which Shakedown doesn't read (your framework does). Copy the line into .env next to your Shakedown config, or export it in your shell; keep .env out of git.",
+    );
+    expect(hint).not.toContain(FAKE_STRIPE_TEST);
+    expect(missingSecretHint(["STRIPE_SECRET_KEY"])).toBe(MISSING_SECRET_HINT);
+    const error = thrown(() => resolveSecrets(config, {}, {}, dir));
+    expect(error.hint).toContain("STRIPE_SECRET_KEY is in .env.local");
+    expect(`${error.message} ${error.hint}`).not.toContain(FAKE_STRIPE_TEST);
   });
 });
 
