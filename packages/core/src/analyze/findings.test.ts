@@ -167,6 +167,51 @@ describe("clusterFindings", () => {
     expect(known?.costUsd).toBeCloseTo(0.03);
   });
 
+  it("counts a run once when it hit two errors fixed on the same page (ADR 0080)", () => {
+    const recovered = (rootCause: string, failureStep: number, evidence: string[]) =>
+      classified({
+        runId: "r1",
+        taskId: "cancel-order",
+        source: "rule",
+        rule: "recovered_error",
+        confidence: "medium",
+        costUsd: 0,
+        rootCause,
+        failureStep,
+        evidence,
+        docsPage: "https://acme.test/docs/orders",
+      });
+    const [f] = clusterFindings(
+      [
+        recovered("PUT /orders/{id} answered 428 precondition_required", 39, ["S39"]),
+        recovered("POST /orders answered 422 validation_failed", 12, ["S12"]),
+        classified({
+          runId: "r2",
+          taskId: "cancel-order",
+          docsPage: "https://acme.test/docs/orders",
+        }),
+      ],
+      { runsPerTask: { "cancel-order": 2 } },
+    ).findings;
+    expect(f?.tasks).toEqual([{ taskId: "cancel-order", failedRuns: 2, totalRuns: 2 }]);
+    expect(f?.runs.map((r) => r.runId)).toEqual(["r1", "r2"]);
+    // The run's first error leads; the later one's evidence stays with it.
+    expect(f?.runs[0]).toMatchObject({
+      rootCause: "POST /orders answered 422 validation_failed",
+      failureStep: 12,
+      evidence: ["S12", "S39"],
+    });
+    expect(f?.confidence).toEqual({ high: 1, medium: 1, low: 0 });
+    // Every cause is still listed, each with the run that hit it.
+    expect(f?.rootCauses.map((c) => [c.text, c.runIds])).toEqual(
+      expect.arrayContaining([
+        ["PUT /orders/{id} answered 428 precondition_required", ["r1"]],
+        ["POST /orders answered 422 validation_failed", ["r1"]],
+      ]),
+    );
+    expect(FindingSchema.safeParse(f).success).toBe(true);
+  });
+
   it("keeps each run's link into the run: its failure step, evidence and who decided", () => {
     const [f] = clusterFindings([
       classified({

@@ -6743,3 +6743,24 @@ I built "ACME", a Next.js app with a fintech-ish JSON API behind a key, wrote do
 - **Two were hidden by dropping tasks the docs broke.** Now they're reported with the API's error and the page, outside the score, since no agent ran them.
 - **One was hidden in a pass.** The agent learned `If-Match` from a `428`. A pass that recovers from a request error the docs should have prevented now becomes a docs-gap finding, and its fix is measured on passes that avoid the error.
 - **The score also stopped counting spec probes as wrong requests,** which had made the docs look worse than they were.
+
+## Pilot re-check on rc.1: "3/2 runs" (ADR 0080)
+
+I installed the published 0.2.0-rc.1 in ACME and ran the check again. The new features showed up. One finding said "3/2 runs of cancel-order-list-cancelled", which can't be true.
+
+### What I learned
+
+- **A new feature can break an old rule that nothing enforced.** Every count assumed one classification per run. That was true until recovered errors gave a run one classification per error. The schema didn't say it, and no test checked it, so it broke without anyone noticing.
+- **Fix where the rule lives, not where it shows.** The bug showed in a CLI line, but the CLI, the Action, the dashboard and the sort order all count `finding.runs`. Deduplicating in `clusterFindings` fixed all of them at once.
+- **One visible bug can hide a second.** "3/2" was obviously wrong. "2/2 runs of list-enterprise-customers" looked fine and had the same cause: it was really 1/2.
+- **A dead dependency looks like a docs failure.** The dev server's terminal closed mid-check. Every experiment run then failed at both arms and was reported as "inconclusive: could be luck". The HTTP log showed `Connect call failed` on every request. Read the HTTP log before trusting an experiment result.
+
+### Interview question
+
+**Q: You added a feature and a count started showing "3 of 2". How did you fix it, and how do you stop that class of bug?**
+
+**Model answer:**
+- **The cause was a broken invariant.** Findings assumed one entry per run. The new feature added one entry per recovered error, and two errors in one run can point to the same page.
+- **I fixed it at the source.** Clustering now merges a run's entries into one (the earliest error leads, evidence is kept) and keeps every root cause in the cause list. So every consumer is right, not only the line I saw.
+- **A test pins the case down:** one run, two errors, one page, counted once. I also broke the fix on purpose to confirm the test fails.
+- **The second wrong count was the lesson.** A plausible number ("2/2") had the same bug. When a count is wrong somewhere, check every count built the same way.
