@@ -6829,3 +6829,22 @@ I opened `shakedown view` on ACME's three checks and read every page as ACME wou
 - **The meaning of a "finding" widened.** It used to be "why runs failed". Later it also covered runs that passed after hitting the API's errors, and the UI copy wasn't updated with it.
 - **The fix reads each run's real status from the check** and describes the runs by how they ended: failed, passed after wrong requests, or worked around the docs. Counts use distinct run ids, because one run can be in several findings.
 - **To prevent it:** when a change widens a concept, grep its old words across every surface (CLI, dashboard, PR comment), and add a test fixture with the new case. Here that's a finding whose runs passed, so the old wording fails a test.
+
+## Pilot on rc.2: the budget stop message (ADR 0085)
+
+After rc.2 reached npm, I installed it in ACME and ran the free checks (doctor, missing key, rejected key, run counts, dashboard). Then I ran one paid check to test the budget fix live: `--budget 0.05` spent $0.05003. The spending was right, but the message wasn't: "Not starting more runs: the total budget of $0.045 is spent".
+
+### What I learned
+
+- **A layer that gets a share of a limit shouldn't describe it as the whole.** The orchestrator only knew its own `maxUsdTotal`, which the check had cut down for analysis. Passing down the user's number lets the message speak in the user's terms.
+- **An event should fire only if something happened.** "Stop" fired on the last run's finish, when no run was waiting. Checking that a run is still waiting makes the event, the stored `stopReason`, and `skipped` agree.
+- **Test the release itself, not only the branch.** Unit tests already covered the in-flight budget. Only a real run on the published package showed how the message reads to a user.
+
+### Interview question
+
+**Q: Your tool printed "Not starting more runs: the total budget of $0.045 is spent" for a user who set $0.05, after all runs had already run. What was wrong?**
+
+**Model answer:**
+- **The wrong number:** the check gives agents a share of the budget and keeps the rest for analysis. The run loop only saw its share and called it "the total". It now gets the user's budget too and says "the agents' $0.045 share of the $0.05 budget".
+- **The wrong moment:** the budget check ran after every finished run, including the last. It now stops only while a planned run is still waiting, so `stopReason` always means some runs were held back.
+- **Spend was unaffected:** both were wording bugs, found by running the published package against a real API.

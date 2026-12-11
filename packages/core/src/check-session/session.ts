@@ -308,6 +308,7 @@ export async function runCheckSession(
       loaded: forRuns,
       tasks,
       secrets: options.secrets,
+      wholeBudgetUsd: budgetUsd,
       ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
       ...(judge === undefined ? {} : { judge }),
       onEvent: (event) => emit({ type: "run", event }),
