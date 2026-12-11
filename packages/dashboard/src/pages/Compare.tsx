@@ -101,26 +101,32 @@ export function ComparePage({ a, b }: { a: ReportBundle; b: ReportBundle }) {
         <Tasks matches={tasks} a={a} b={b} />
       </Panel>
 
-      <Panel title="Failed runs by cause">
+      <Panel title="Runs by cause">
         {categories.length === 0 ? (
           <p className="text-sm text-dim">
             {a.analysis === null || b.analysis === null
               ? "Shown once both checks are analysed."
-              : "No failed run in either check."}
+              : "No finding in either check."}
           </p>
         ) : (
-          <Table head={["Cause", "A", "B", "Change"]}>
-            {categories.map((c) => (
-              <Row
-                key={c.category}
-                label={categoryLabel(c.category)}
-                pair={{ a: c.runs.a, b: c.runs.b, change: c.runs.b - c.runs.a }}
-                show={String}
-                change={signed}
-                better="down"
-              />
-            ))}
-          </Table>
+          <>
+            <p className="mb-2 text-sm text-dim">
+              Runs each cause explains, counted once: runs that failed, and runs that passed only
+              after wrong requests.
+            </p>
+            <Table head={["Cause", "A", "B", "Change"]}>
+              {categories.map((c) => (
+                <Row
+                  key={c.category}
+                  label={categoryLabel(c.category)}
+                  pair={{ a: c.runs.a, b: c.runs.b, change: c.runs.b - c.runs.a }}
+                  show={String}
+                  change={signed}
+                  better="down"
+                />
+              ))}
+            </Table>
+          </>
         )}
       </Panel>
     </div>

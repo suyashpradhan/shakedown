@@ -208,3 +208,55 @@ function measuredText(bundle: ReportBundle, fix: ProposedFix): string {
   const result = record.lift === null ? "no lift could be computed" : liftText(record.lift);
   return `Agents passed ${baseline.passed} of ${baseline.counted} runs without the change and ${withFix.passed} of ${withFix.counted} with it: ${result}, ${record.outcome}. Measured on the tasks the fix was written from, so it's an optimistic estimate.`;
 }
+
+/**
+ * How a finding's runs of one task ended, in words (ADR 0084). A finding can
+ * explain passes too: a run that hit the API's error and then got it right, or
+ * one that worked around wrong docs. Calling those "failed" contradicts the
+ * pass rate on the same page.
+ */
+export function taskRunsText(
+  bundle: ReportBundle,
+  finding: Finding,
+  task: Finding["tasks"][number],
+): string {
+  const status = new Map(bundle.check.runs.map((r) => [r.runId, r.status]));
+  const runs = finding.runs.filter((r) => r.taskId === task.taskId);
+  const failed = runs.filter((r) => status.get(r.runId) !== "pass").length;
+  const passed = runs.length - failed;
+  const of = task.totalRuns === undefined ? "" : ` of ${task.totalRuns}`;
+  const runsWord = (n: number) => (n === 1 && of === "" ? "run" : "runs");
+  const passedHow =
+    finding.category === "docs_contradict_code"
+      ? "passed by working around the docs"
+      : "passed after wrong requests";
+  if (failed === 0) return `${passed}${of} ${runsWord(passed)} ${passedHow}`;
+  if (passed === 0) return `${failed}${of} ${runsWord(failed)} failed`;
+  return `${failed}${of} ${runsWord(failed)} failed, ${passed} ${passedHow}`;
+}
+
+/** The distinct runs a set of findings explains, split by how they ended (ADR 0084). */
+export function explainedRuns(
+  bundle: ReportBundle,
+  findings: readonly Finding[],
+): { failed: number; passed: number } {
+  const status = new Map(bundle.check.runs.map((r) => [r.runId, r.status]));
+  const ids = new Set(findings.flatMap((f) => f.runs.map((r) => r.runId)));
+  let failed = 0;
+  for (const id of ids) if (status.get(id) !== "pass") failed++;
+  return { failed, passed: ids.size - failed };
+}
+
+/** The Findings page's first line: how many findings, explaining which runs (ADR 0084). */
+export function introText(bundle: ReportBundle): string {
+  const findings = bundle.analysis?.findings ?? [];
+  const { failed, passed } = explainedRuns(bundle, findings);
+  const n = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+  const parts = [
+    ...(failed > 0 || passed === 0 ? [n(failed, "failed run", "failed runs")] : []),
+    ...(passed > 0
+      ? [n(passed, "run that passed", "runs that passed") + " after wrong requests"]
+      : []),
+  ];
+  return `${n(findings.length, "finding", "findings")} explaining ${parts.join(" and ")}, ranked by how many runs each explains.`;
+}

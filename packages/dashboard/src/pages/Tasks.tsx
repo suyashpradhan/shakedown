@@ -92,7 +92,10 @@ function TaskCard({ row, runs, checkId }: { row: TaskRow; runs: CheckRun[]; chec
             {row.passedWithoutDocs > 0 ? (
               <>
                 <dt className="text-dim">Passed without docs</dt>
-                <dd>{row.passedWithoutDocs}: the model may already know this API</dd>
+                <dd>
+                  {row.passedWithoutDocs}: it may know this API, or worked it out from the API's
+                  answers
+                </dd>
               </>
             ) : null}
             {manifest ? (

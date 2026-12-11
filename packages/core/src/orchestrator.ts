@@ -304,7 +304,7 @@ async function runPlan(
       totalJudgeCostUsd += finished.judgeCostUsd;
       if (totalCostUsd >= loaded.config.budget.maxUsdTotal) {
         stop(
-          `the total budget of $${loaded.config.budget.maxUsdTotal} is spent ($${totalCostUsd.toFixed(4)})`,
+          `the total budget of $${usd(loaded.config.budget.maxUsdTotal)} is spent ($${totalCostUsd.toFixed(4)})`,
         );
       }
       const refusal = providerRefusal(finished);
@@ -701,4 +701,13 @@ async function copyRecords(env: RunEnvironment): Promise<string> {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * A dollar amount for a message: at most four decimals, without trailing
+ * zeros. Budgets can be computed shares, such as an experiment's part of the
+ * total, and printed whole they read like $0.029166666666666664 (ADR 0084).
+ */
+function usd(amount: number): string {
+  return String(Number(amount.toFixed(4)));
 }
