@@ -363,6 +363,25 @@ describe("runAll", () => {
     expect(events.filter((e) => e.type === "stopping")).toHaveLength(1);
   }, 300_000);
 
+  it("says a computed budget in four decimals at most (ADR 0084)", async () => {
+    const { loaded, tasks } = project(["greet"], {
+      repeats: 2,
+      budget: { maxUsdTotal: 0.035 / 1.2, maxUsdPerRun: 0.02 },
+    });
+    const expensive: AgentRunner = async () =>
+      result({ usage: { inputTokens: 1, outputTokens: 1, costUsd: 0.6, modelCalls: 1 } });
+    const outcome = await runAll({
+      loaded,
+      tasks,
+      secrets,
+      labels,
+      concurrency: 1,
+      agent: expensive,
+      onEvent: () => {},
+    });
+    expect(outcome.stopReason).toBe("the total budget of $0.0292 is spent ($0.6000)");
+  }, 300_000);
+
   it("stops when the model provider refuses the key: every later run would fail the same way", async () => {
     const { loaded, tasks } = project(["greet"], { repeats: 2 });
     const refused: AgentRunner = async () =>

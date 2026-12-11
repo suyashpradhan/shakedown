@@ -6808,3 +6808,24 @@ I ran the broken setups a pilot company would hit: a missing key, a wrong key, a
 - **Calls in flight now hold their estimated cost.** The estimate is the highest price per token seen, times the prompt and the output limit. A call that doesn't fit beside them waits; a call alone may start under the limit, as before. So the overshoot is at most one call, whatever the concurrency.
 - **Parallelism is kept where the budget has room,** and a test proves three calls are in flight together on an ample limit.
 - **The worker pool now settles before it throws,** so the error states the whole spend and nothing prints after it.
+
+## Pilot dashboard walkthrough: passes called "failed" (ADR 0084)
+
+I opened `shakedown view` on ACME's three checks and read every page as ACME would. Navigation, run pages, patches and experiments all worked. The bugs were all in wording and counting, and one of them contradicted the page's own pass rate.
+
+### What I learned
+
+- **When a concept widens, grep for the old word.** Findings used to explain failures only. ADRs 0078 and 0079 let them explain passes too, but the word "failed" stayed in three places on the dashboard. Each was right when it was written. The CLI had been worded neutrally ("2/2 runs of task"), so it was fine.
+- **Count identities, not lengths.** Compare added up `f.runs.length` across findings. That's right only if no run is in two findings, and since ADR 0079 one run can be. A `Set` of run ids is the honest count.
+- **Derive labels from the source of truth.** Each run's status lives in `check.runs`. Reading it there, instead of from a field named `failedRuns`, also fixes old analyses with no re-run.
+- **Computed money needs formatting at the edge.** A budget that's a share of another budget is a float like 0.0291666…. Interpolated raw into a message, it shows. Round where the text is made.
+- **Copy can assume things the user's case breaks.** "The model may already know this API" is reasonable for a public API. For a private one it's wrong, and the run page showed the real reason: the agent probed the API.
+
+### Interview question
+
+**Q: Your dashboard said "2 of 2 runs failed" on a page whose pass rate was 100%. How did that happen, and how do you stop it happening again?**
+
+**Model answer:**
+- **The meaning of a "finding" widened.** It used to be "why runs failed". Later it also covered runs that passed after hitting the API's errors, and the UI copy wasn't updated with it.
+- **The fix reads each run's real status from the check** and describes the runs by how they ended: failed, passed after wrong requests, or worked around the docs. Counts use distinct run ids, because one run can be in several findings.
+- **To prevent it:** when a change widens a concept, grep its old words across every surface (CLI, dashboard, PR comment), and add a test fixture with the new case. Here that's a finding whose runs passed, so the old wording fails a test.

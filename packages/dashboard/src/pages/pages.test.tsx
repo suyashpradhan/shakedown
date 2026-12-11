@@ -6,6 +6,7 @@ import {
   CLASSIFICATION,
   check,
   experiments,
+  FINDING,
   FIX_ID,
   fixes,
   judgedRun,
@@ -222,7 +223,9 @@ describe("Tasks", () => {
       "api-called · request to GET api.open-meteo.com /^/v1/forecast/ answered 200",
     );
     expect(page).toContain("Temperatures are printed in °C.");
-    expect(page).toContain("Passed without docs 1: the model may already know this API");
+    expect(page).toContain(
+      "Passed without docs 1: it may know this API, or worked it out from the API's answers",
+    );
   });
 
   it("lists each task's runs, linking to each one", async () => {
@@ -519,7 +522,7 @@ describe("Findings", () => {
   it("groups findings by cause, with what isn't about the docs apart", async () => {
     const page = text(await renderPage(<FindingsPage bundle={bundle()} />));
     expect(page).toContain(
-      "2 findings from 1 classified failed run, ranked by how many runs each explains.",
+      "2 findings explaining 3 failed runs, ranked by how many runs each explains.",
     );
     expect(page).not.toContain("weren't classified");
     expect(page.indexOf("Docs gap (1)")).toBeLessThan(page.indexOf("Not about the docs"));
@@ -527,6 +530,36 @@ describe("Findings", () => {
     expect(page).toContain("Where the fix goes https://open-meteo.com/en/docs");
     expect(page).toContain("Show today's air quality index (2 of 4 runs failed)");
     expect(page).toContain("The air quality page isn't linked from the forecast docs. (1 run)");
+  });
+
+  it("doesn't call runs failed that passed after wrong requests (ADR 0084)", async () => {
+    const recovered = {
+      ...FINDING,
+      runs: FINDING.runs.map((r) =>
+        r.runId === "run-7"
+          ? { ...r, runId: "run-5", source: "rule" as const, rule: "recovered_error" }
+          : r,
+      ),
+    };
+    const passesOnly = {
+      ...FINDING,
+      id: "docs-gap-00000001",
+      runs: FINDING.runs.slice(1).map((r) => ({ ...r, runId: "run-5" })),
+      tasks: [{ taskId: "air-quality", failedRuns: 1, totalRuns: 4 }],
+    };
+    const mixed = { ...analysis(SCORE), findings: [recovered, passesOnly] };
+    const page = text(await renderPage(<FindingsPage bundle={bundle({ analysis: mixed })} />));
+    // run-5 is in both findings, but it's one run.
+    expect(page).toContain(
+      "2 findings explaining 1 failed run and 1 run that passed after wrong requests, ranked by how many runs each explains.",
+    );
+    expect(page).toContain(
+      "Show today's air quality index (1 of 4 runs failed, 1 passed after wrong requests)",
+    );
+    expect(page).toContain(
+      "Show today's air quality index (1 of 4 runs passed after wrong requests)",
+    );
+    expect(page).not.toContain("runs failed)");
   });
 
   it("says how many failed runs weren't classified, why, and how to try again", async () => {
@@ -542,7 +575,7 @@ describe("Findings", () => {
       classifications: [CLASSIFICATION, skipped, { ...skipped, runId: "run-8" }],
     };
     const page = text(await renderPage(<FindingsPage bundle={bundle({ analysis: partial })} />));
-    expect(page).toContain("2 findings from 1 classified failed run");
+    expect(page).toContain("2 findings explaining 3 failed runs");
     expect(page).toContain(
       `2 more failed runs weren't classified, so no finding covers them : the classifier's $0.30 limit was reached. To try again with a bigger budget, run shakedown analyze ${CHECK_ID} --budget 2`,
     );

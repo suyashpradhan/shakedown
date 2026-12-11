@@ -127,18 +127,23 @@ function canonical(value: unknown): string {
 
 export interface CategoryPair {
   category: FindingCategory;
-  /** Failed runs the category explains in each check. */
+  /**
+   * Runs the category's findings explain in each check, each run once. They
+   * include passes that hit the API's error first (ADR 0084).
+   */
   runs: { a: number; b: number };
 }
 
-/** Failed runs by cause in each check, for categories either has. */
+/** Runs by cause in each check, for categories either has. */
 export function categoryPairs(a: ReportBundle, b: ReportBundle): CategoryPair[] {
   const count = (bundle: ReportBundle) => {
-    const counts = new Map<FindingCategory, number>();
+    const runs = new Map<FindingCategory, Set<string>>();
     for (const f of bundle.analysis?.findings ?? []) {
-      counts.set(f.category, (counts.get(f.category) ?? 0) + f.runs.length);
+      const ids = runs.get(f.category) ?? new Set<string>();
+      for (const r of f.runs) ids.add(r.runId);
+      runs.set(f.category, ids);
     }
-    return counts;
+    return new Map([...runs].map(([category, ids]) => [category, ids.size]));
   };
   const left = count(a);
   const right = count(b);

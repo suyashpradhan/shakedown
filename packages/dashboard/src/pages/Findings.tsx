@@ -4,7 +4,14 @@ import { useState } from "react";
 import { Filter } from "../components/Filter.js";
 import { Command, LocalOnly, Panel, Problems } from "../components/ui.js";
 import { findingText } from "../model/filter.js";
-import { fixAnchor, fixForFinding, groupFindings, targetText } from "../model/findings.js";
+import {
+  fixAnchor,
+  fixForFinding,
+  groupFindings,
+  introText,
+  targetText,
+  taskRunsText,
+} from "../model/findings.js";
 import { webHref } from "../model/format.js";
 import { matchesFilter } from "../model/keys.js";
 import { categoryLabel } from "../model/run.js";
@@ -41,7 +48,7 @@ export function FindingsPage({ bundle }: { bundle: ReportBundle }) {
         </Panel>
       ) : (
         <>
-          <Intro bundle={bundle} findings={analysis.findings.length} />
+          <Intro bundle={bundle} />
           {all.length > 1 ? (
             <Filter
               value={query}
@@ -141,14 +148,7 @@ function FindingCard(props: {
                 >
                   {titles.get(t.taskId) ?? t.taskId}
                 </Link>{" "}
-                <span className="text-dim">
-                  ({t.failedRuns}
-                  {t.totalRuns ? ` of ${t.totalRuns}` : ""} runs{" "}
-                  {finding.category === "docs_contradict_code"
-                    ? "passed by working around the docs"
-                    : "failed"}
-                  )
-                </span>
+                <span className="text-dim">({taskRunsText(bundle, finding, t)})</span>
               </span>
             ))}
           </dd>
@@ -270,9 +270,9 @@ function FixLine(props: { checkId: string; finding: Finding; fix: FixRecord | un
 }
 
 /** How many findings, from how many runs, and the failed runs no finding covers. */
-function Intro({ bundle, findings }: { bundle: ReportBundle; findings: number }) {
+function Intro({ bundle }: { bundle: ReportBundle }) {
   if (bundle.analysis === null) return null;
-  const { classified, skipped } = classifiedCounts(bundle.analysis);
+  const { skipped } = classifiedCounts(bundle.analysis);
   const reasons = [
     ...new Set(
       bundle.analysis.classifications.flatMap((c) => (c.status === "skipped" ? [c.reason] : [])),
@@ -280,10 +280,7 @@ function Intro({ bundle, findings }: { bundle: ReportBundle; findings: number })
   ];
   return (
     <div className="space-y-1 text-sm text-dim">
-      <p>
-        {findings} {findings === 1 ? "finding" : "findings"} from {classified} classified failed{" "}
-        {classified === 1 ? "run" : "runs"}, ranked by how many runs each explains.
-      </p>
+      <p>{introText(bundle)}</p>
       {skipped > 0 ? (
         <p>
           <span className="text-accent">

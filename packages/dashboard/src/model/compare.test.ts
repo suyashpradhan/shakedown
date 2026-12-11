@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { bundle, LATER_ID, laterBundle, listing, task } from "../testing/fixtures.js";
+import {
+  analysis,
+  bundle,
+  LATER_ID,
+  laterBundle,
+  listing,
+  SCORE,
+  task,
+} from "../testing/fixtures.js";
 import {
   categoryPairs,
   defaultPair,
@@ -75,8 +83,21 @@ describe("compare", () => {
     expect(sameTask(x, { ...x, prompt: `${x.prompt} ` })).toBe(false);
   });
 
-  it("counts failed runs by cause in each check", () => {
+  it("counts runs by cause in each check", () => {
     expect(categoryPairs(bundle(), laterBundle())).toEqual([
+      { category: "docs_gap", runs: { a: 2, b: 0 } },
+      { category: "task_defect", runs: { a: 1, b: 0 } },
+    ]);
+  });
+
+  it("counts a run once per cause, even when two findings explain it (ADR 0084)", () => {
+    const base = bundle();
+    const twice = analysis(SCORE);
+    const docsGap = twice.findings.find((f) => f.category === "docs_gap");
+    if (docsGap === undefined) throw new Error("fixture has no docs gap");
+    const again = { ...docsGap, id: "docs-gap-00000002" };
+    const withRepeat = { ...base, analysis: { ...twice, findings: [...twice.findings, again] } };
+    expect(categoryPairs(withRepeat, laterBundle())).toEqual([
       { category: "docs_gap", runs: { a: 2, b: 0 } },
       { category: "task_defect", runs: { a: 1, b: 0 } },
     ]);
