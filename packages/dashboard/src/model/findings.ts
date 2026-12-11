@@ -255,7 +255,7 @@ export function introText(bundle: ReportBundle): string {
   const parts = [
     ...(failed > 0 || passed === 0 ? [n(failed, "failed run", "failed runs")] : []),
     ...(passed > 0
-      ? [n(passed, "run that passed", "runs that passed") + " after wrong requests"]
+      ? [`${n(passed, "run that passed", "runs that passed")} after wrong requests`]
       : []),
   ];
   return `${n(findings.length, "finding", "findings")} explaining ${parts.join(" and ")}, ranked by how many runs each explains.`;
