@@ -361,6 +361,8 @@ describe("runCheckSession", () => {
     expect(runOptions?.loaded.config.models).toEqual([{ provider: "openrouter", id: "m/agent" }]);
     expect(runOptions?.loaded.config.repeats).toBe(2);
     expect(runOptions?.loaded.config.budget).toEqual({ maxUsdTotal: 4.5, maxUsdPerRun: 2 });
+    // So a stop names the $5 the user set, not only the agents' $4.5 (ADR 0085).
+    expect(runOptions?.wholeBudgetUsd).toBe(5);
     expect(runOptions?.judge).toBeUndefined();
     expect(runOptions?.secrets).toEqual(secrets);
     expect(runOptions?.concurrency).toBe(3);

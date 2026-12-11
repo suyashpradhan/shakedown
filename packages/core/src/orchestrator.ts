@@ -188,6 +188,12 @@ export interface RunAllOptions {
   signal?: AbortSignal;
   /** Notices the computer sleeping (ADR 0043). Default: one started for this call. Tests pass their own. */
   hostPause?: HostPauseWatch;
+  /**
+   * The whole budget the user set, when the agents get only a share of it
+   * (a check keeps some for analysis and fixes). The stop message then names
+   * both, so a $0.05 check doesn't say its budget was $0.045 (ADR 0085).
+   */
+  wholeBudgetUsd?: number;
 }
 
 export interface RunAllResult {
@@ -262,8 +268,10 @@ async function runPlan(
   let totalCostUsd = 0;
   let totalJudgeCostUsd = 0;
   let stopReason: string | undefined;
+  // Only when a planned run is still waiting: after the last one has started
+  // there is nothing to stop, and "not starting more runs" would be wrong (ADR 0085).
   const stop = (reason: string) => {
-    if (stopReason !== undefined) return;
+    if (stopReason !== undefined || next >= plan.length) return;
     stopReason = reason;
     onEvent({ type: "stopping", reason });
   };
@@ -304,7 +312,7 @@ async function runPlan(
       totalJudgeCostUsd += finished.judgeCostUsd;
       if (totalCostUsd >= loaded.config.budget.maxUsdTotal) {
         stop(
-          `the total budget of $${usd(loaded.config.budget.maxUsdTotal)} is spent ($${totalCostUsd.toFixed(4)})`,
+          `${budgetName(loaded.config.budget.maxUsdTotal, options.wholeBudgetUsd)} is spent ($${totalCostUsd.toFixed(4)})`,
         );
       }
       const refusal = providerRefusal(finished);
@@ -708,6 +716,13 @@ async function copyRecords(env: RunEnvironment): Promise<string> {
  * zeros. Budgets can be computed shares, such as an experiment's part of the
  * total, and printed whole they read like $0.029166666666666664 (ADR 0084).
  */
+/** "the total budget of $0.05", or "the agents' $0.045 share of the $0.05 budget". */
+function budgetName(agentsUsd: number, wholeUsd: number | undefined): string {
+  if (wholeUsd === undefined || wholeUsd <= agentsUsd)
+    return `the total budget of $${usd(agentsUsd)}`;
+  return `the agents' $${usd(agentsUsd)} share of the $${usd(wholeUsd)} budget`;
+}
+
 function usd(amount: number): string {
   return String(Number(amount.toFixed(4)));
 }

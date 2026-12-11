@@ -382,6 +382,60 @@ describe("runAll", () => {
     expect(outcome.stopReason).toBe("the total budget of $0.0292 is spent ($0.6000)");
   }, 300_000);
 
+  it("names the agents' share and the whole budget when a check keeps some back (ADR 0085)", async () => {
+    const { loaded, tasks } = project(["greet"], {
+      repeats: 2,
+      budget: { maxUsdTotal: 0.045, maxUsdPerRun: 0.045 },
+    });
+    const expensive: AgentRunner = async () =>
+      result({ usage: { inputTokens: 1, outputTokens: 1, costUsd: 0.05, modelCalls: 1 } });
+    const outcome = await runAll({
+      loaded,
+      tasks,
+      secrets,
+      labels,
+      concurrency: 1,
+      agent: expensive,
+      wholeBudgetUsd: 0.05,
+      onEvent: () => {},
+    });
+    expect(outcome.stopReason).toBe(
+      "the agents' $0.045 share of the $0.05 budget is spent ($0.0500)",
+    );
+  }, 300_000);
+
+  it("doesn't say it stops runs when the budget runs out on the last one (ADR 0085)", async () => {
+    const { loaded, tasks } = project(["greet"], {
+      repeats: 2,
+      budget: { maxUsdTotal: 0.5, maxUsdPerRun: 0.5 },
+    });
+    // The first run spends little, the last one spends past the budget.
+    let calls = 0;
+    const lateSpender: AgentRunner = async () =>
+      result({
+        usage: {
+          inputTokens: 1,
+          outputTokens: 1,
+          costUsd: ++calls === 1 ? 0.1 : 0.6,
+          modelCalls: 1,
+        },
+      });
+    const events: RunEvent[] = [];
+    const outcome = await runAll({
+      loaded,
+      tasks,
+      secrets,
+      labels,
+      concurrency: 1,
+      agent: lateSpender,
+      onEvent: (e) => events.push(e),
+    });
+    expect(outcome.runs).toHaveLength(2);
+    expect(outcome.skipped).toBe(0);
+    expect(outcome.stopReason).toBeUndefined();
+    expect(events.filter((e) => e.type === "stopping")).toHaveLength(0);
+  }, 300_000);
+
   it("stops when the model provider refuses the key: every later run would fail the same way", async () => {
     const { loaded, tasks } = project(["greet"], { repeats: 2 });
     const refused: AgentRunner = async () =>
