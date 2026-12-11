@@ -77,6 +77,10 @@ describe("text", () => {
     expect(targetText({ ...FINDING, target: { kind: "setup", rule: "sandbox_error" } })).toBe(
       "Shakedown's setup (rule sandbox_error)",
     );
+    // A rejected key is the project's, not Shakedown's (ADR 0083).
+    expect(targetText({ ...FINDING, target: { kind: "setup", rule: "rejected_key" } })).toBe(
+      "the project's key (rule rejected_key)",
+    );
   });
 
   it("copies the patch as the diff, the file or the message", () => {

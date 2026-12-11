@@ -123,6 +123,11 @@ export class LlmGateway {
   readonly #maxRetries: number;
   readonly #signal: AbortSignal | undefined;
   #spentUsd = 0;
+  /** What each call in flight was estimated to cost; Infinity before any price is known. */
+  readonly #inFlight = new Set<{ estimateUsd: number }>();
+  /** Highest cost per token seen so far, from calls that finished. */
+  #usdPerToken: number | undefined;
+  #waiters: Array<() => void> = [];
 
   constructor(options: LlmGatewayOptions) {
     if (!(options.maxUsd > 0)) {
@@ -153,10 +158,10 @@ export class LlmGateway {
   /**
    * Asks the model for one answer of the given shape.
    *
-   * The limit is checked before each call, against what earlier calls cost.
-   * Calls already in flight can each still add their own cost, so the total
-   * can pass the limit by at most one call per concurrent caller;
-   * `maxOutputTokens` bounds how much that is.
+   * The limit is checked before each call, and calls in flight count toward
+   * it at their estimated cost (ADR 0082). A call that wouldn't fit beside
+   * them waits for them instead. So concurrent callers spend no more than one
+   * caller would: the total can pass the limit by at most one call.
    *
    * @throws ShakedownError `BUDGET_EXCEEDED` before calling, once the limit is reached
    * @throws ShakedownError `LLM_FAILED` if the call fails or the answer doesn't fit the schema
@@ -192,17 +197,7 @@ export class LlmGateway {
       };
     }
 
-    if (this.#signal?.aborted) throw abortedError();
-    if (this.#spentUsd >= this.maxUsd) {
-      throw new ShakedownError(
-        "BUDGET_EXCEEDED",
-        `${request.purpose}: model calls have cost $${this.#spentUsd.toFixed(4)}, ` +
-          `which reached the limit of $${this.maxUsd.toFixed(2)}`,
-        {
-          hint: "Raise the limit, or rerun: answers already received are cached and cost nothing.",
-        },
-      );
-    }
+    const slot = await this.#admit(request);
 
     let result: Awaited<ReturnType<typeof generateText>>;
     let object: T;
@@ -223,6 +218,7 @@ export class LlmGateway {
       result = response;
       object = response.output;
     } catch (error) {
+      this.#release(slot);
       if (this.#signal?.aborted) throw abortedError();
       throw this.#failure(request, error);
     }
@@ -231,15 +227,78 @@ export class LlmGateway {
       inputTokens: result.usage.inputTokens ?? 0,
       outputTokens: result.usage.outputTokens ?? 0,
     };
-    const usage: LlmUsage = {
-      ...tokens,
-      costUsd:
-        costFromPrice(this.#connection.price, tokens) ??
-        this.#reportedCost(request, result.providerMetadata),
-    };
-    this.#spentUsd += usage.costUsd;
+    let usage: LlmUsage;
+    try {
+      usage = {
+        ...tokens,
+        costUsd:
+          costFromPrice(this.#connection.price, tokens) ??
+          this.#reportedCost(request, result.providerMetadata),
+      };
+      this.#spentUsd += usage.costUsd;
+      const used = tokens.inputTokens + tokens.outputTokens;
+      if (used > 0) this.#usdPerToken = Math.max(this.#usdPerToken ?? 0, usage.costUsd / used);
+    } finally {
+      this.#release(slot);
+    }
     this.#writeCache(key, request.model, object, usage);
     return { object, usage, cached: false };
+  }
+
+  /**
+   * Waits until the call may start, and holds its estimated cost while it
+   * runs (ADR 0082). Alone, a call may start while the spend is under the
+   * limit, as before. Beside calls in flight, it must fit with theirs: its
+   * estimate is the highest price per token seen, times its prompt and
+   * `maxOutputTokens`. Before any call has finished there's no price, so it
+   * waits. Once the limit is reached it waits for the calls in flight, so the
+   * error states the whole spend.
+   *
+   * @throws ShakedownError `BUDGET_EXCEEDED`, `ABORTED`
+   */
+  async #admit(request: StructuredRequest<unknown>): Promise<{ estimateUsd: number }> {
+    for (;;) {
+      if (this.#signal?.aborted) throw abortedError();
+      const reached = this.#spentUsd >= this.maxUsd;
+      if (this.#inFlight.size === 0) {
+        if (reached) {
+          throw new ShakedownError(
+            "BUDGET_EXCEEDED",
+            `${request.purpose}: model calls have cost $${this.#spentUsd.toFixed(4)}, ` +
+              `which reached the limit of $${this.maxUsd.toFixed(2)}`,
+            {
+              hint: "Raise the limit, or rerun: answers already received are cached and cost nothing.",
+            },
+          );
+        }
+        break;
+      }
+      if (!reached) {
+        let held = 0;
+        for (const call of this.#inFlight) held += call.estimateUsd;
+        if (this.#spentUsd + held + this.#estimate(request) <= this.maxUsd) break;
+      }
+      await new Promise<void>((resolve) => this.#waiters.push(resolve));
+    }
+    const slot = { estimateUsd: this.#estimate(request) };
+    this.#inFlight.add(slot);
+    return slot;
+  }
+
+  /** The most this call should cost, at the highest price per token seen so far. */
+  #estimate(request: StructuredRequest<unknown>): number {
+    if (this.#usdPerToken === undefined) return Number.POSITIVE_INFINITY;
+    // About 3 characters a token, rounded up: a high estimate is the safe one.
+    const promptChars = (request.system?.length ?? 0) + request.prompt.length;
+    return this.#usdPerToken * (Math.ceil(promptChars / 3) + request.maxOutputTokens);
+  }
+
+  /** Ends a call's hold and lets every waiting call look again. */
+  #release(slot: { estimateUsd: number }): void {
+    this.#inFlight.delete(slot);
+    const waiters = this.#waiters;
+    this.#waiters = [];
+    for (const resolve of waiters) resolve();
   }
 
   /** The connection's price, for showing next to costs. */

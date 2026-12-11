@@ -6785,3 +6785,26 @@ I wrote one task per planted ACME mistake, and proved each one first. A correct 
 - **Yes, if no one can act on it.** Every prompt must name the key's environment variable, so "this prompt names `ACME_API_KEY`" can't be fixed. A warning nobody can fix trains people to ignore the whole section, including the real leaks.
 - **Narrow it with information you already have.** The config lists the secrets' variable names. Those are given to the agent by design, so they're excluded. Nothing else is.
 - **Keep the true positives.** A test has a prompt with both the key variable and a real taught field (`amountMinor`), and only the field is reported.
+
+## Pilot edge scenarios: a budget that wasn't, and a key blamed on the wrong thing (ADRs 0082, 0083)
+
+I ran the broken setups a pilot company would hit: a missing key, a wrong key, a read-only key, the server down, a docs URL that's a 404, a tiny budget. I also scanned all run files for the real keys. The keys never appeared anywhere, and every broken setup was stopped before spending, except two.
+
+### What I learned
+
+- **Read the ledger, not the error.** The budget error said $0.0575 on a $0.03 cap, which sounds like "a bit over". The model-call cache said $0.148: two more calls finished after the error was raised. The number in an error is only the number at the moment it was raised.
+- **"At most one call per caller" is a design note, not a bound.** The code's comment admitted the overshoot. With four writers in parallel, "one call each" is four calls. The fix makes concurrency invisible to the budget: calls in flight hold their estimate, and a call that doesn't fit waits rather than failing.
+- **Wait, don't refuse.** Refusing a call that doesn't fit *now* would make what a budget buys depend on timing. Waiting gives the same result as running one at a time, and the parallel test proves a roomy budget is still parallel.
+- **`Promise.all` abandons, it doesn't cancel.** The first rejection returns, and the other promises keep running with nobody watching. That's where the unreported spend and the late "written:" lines came from.
+- **A model explains what it sees.** The classifier saw a placeholder key and blamed it, because nothing told it placeholders are by design. When the code knows the fact (`secrets.swapped`), let the code say it, and tell the model the fact too.
+- **Keep a rule narrow.** "401 means a wrong key" would also hide docs that show the wrong header. Requiring the API to say "invalid", not "missing", and no success with that key, leaves the doubtful cases to the model.
+
+### Interview question
+
+**Q: Your tool takes a spend limit, and a user set $0.03 and was charged $0.15. What went wrong, and how did you fix it without making everything sequential?**
+
+**Model answer:**
+- **The check ran only against finished calls.** Four task-writing calls started together, and each saw the same spend. A second bug, `Promise.all` rethrowing early, let the others finish unreported. So the error said $0.06.
+- **Calls in flight now hold their estimated cost.** The estimate is the highest price per token seen, times the prompt and the output limit. A call that doesn't fit beside them waits; a call alone may start under the limit, as before. So the overshoot is at most one call, whatever the concurrency.
+- **Parallelism is kept where the budget has room,** and a test proves three calls are in flight together on an ample limit.
+- **The worker pool now settles before it throws,** so the error states the whole spend and nothing prints after it.

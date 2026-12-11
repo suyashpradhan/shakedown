@@ -6,6 +6,7 @@ import {
   exploringRun,
   manifest,
   meta,
+  preview,
   type Run,
   request,
   verdict,
@@ -139,6 +140,73 @@ describe("classifyByRules", () => {
       }),
     ];
     expect(rulesFor(run)).toBeUndefined();
+  });
+
+  describe("rejected_key (ADR 0083)", () => {
+    const keyed = (status: number, body: unknown) => ({
+      secrets: { swapped: ["ESIM_API_KEY"], withheld: [] },
+      response: {
+        status,
+        headers: { "Content-Type": "application/json" },
+        body: preview(JSON.stringify(body)),
+      },
+    });
+    const invalid = { error: { code: "invalid_api_key", message: "The API key is not valid." } };
+
+    it("blames the key's value when the API rejected the real key on every request", () => {
+      const run = exploringRun();
+      run.verdict = verdict(["fetched-index", "prints-price"]);
+      run.http = [
+        request("a", 2.1, "https://esim.test/rates", 401, keyed(401, invalid)),
+        request("b", 4.2, "https://esim.test/plans", 404, keyed(404, { error: "no route" })),
+        request("c", 5.0, "https://esim.test/rates", 401, keyed(401, invalid)),
+      ];
+      const match = rulesFor(run);
+      expect(match).toMatchObject({
+        rule: "rejected_key",
+        category: "environment",
+        rootCause:
+          'esim.test rejected the real ESIM_API_KEY: 2 requests that carried it got 401 invalid_api_key: "The API key is not valid."',
+      });
+      // Not the placeholder: the agent is meant to see that.
+      expect(match?.explanation).toContain("placeholder by design");
+      expect(match?.explanation).toContain("Check the value of ESIM_API_KEY");
+    });
+
+    it("leaves it to the model when the key worked on some request: it isn't the key", () => {
+      const run = exploringRun();
+      run.verdict = verdict(["prints-price"]);
+      run.http = [
+        request("a", 2.1, "https://esim.test/rates", 401, keyed(401, invalid)),
+        request("b", 4.2, "https://esim.test/rates", 200, keyed(200, { price: 1 })),
+      ];
+      expect(rulesFor(run)).toBeUndefined();
+    });
+
+    it("leaves it to the model when the API says the key is missing or malformed: the docs may show the wrong header", () => {
+      const run = exploringRun();
+      run.verdict = verdict(["prints-price"]);
+      const missing = {
+        error: {
+          code: "missing_api_key",
+          message: "Send your key as: Authorization: Bearer <key>.",
+        },
+      };
+      run.http = [request("a", 2.1, "https://esim.test/rates", 401, keyed(401, missing))];
+      expect(rulesFor(run)).toBeUndefined();
+    });
+
+    it("leaves it to the model when the 401 came with only a placeholder: the key wasn't sent", () => {
+      const run = exploringRun();
+      run.verdict = verdict(["prints-price"]);
+      run.http = [
+        request("a", 2.1, "https://esim.test/rates", 401, {
+          ...keyed(401, invalid),
+          secrets: { swapped: [], withheld: ["ESIM_API_KEY"] },
+        }),
+      ];
+      expect(rulesFor(run)).toBeUndefined();
+    });
   });
 
   it("checks the sandbox first: its error explains whatever else went wrong", () => {

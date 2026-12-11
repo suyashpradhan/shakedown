@@ -91,7 +91,10 @@ export function targetText(finding: Finding): string {
     case "task":
       return `the task ${finding.target.taskId}`;
     case "setup":
-      return `Shakedown's setup (rule ${finding.target.rule})`;
+      // A rejected key is the project's own key, not Shakedown's (ADR 0083).
+      return finding.target.rule === "rejected_key"
+        ? "the project's key (rule rejected_key)"
+        : `Shakedown's setup (rule ${finding.target.rule})`;
   }
 }
 

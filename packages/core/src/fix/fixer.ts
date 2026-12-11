@@ -133,6 +133,12 @@ export function planFix(
   ) {
     return { kind: "agents_file" };
   }
+  if (finding.target.kind === "setup" && finding.target.rule === "rejected_key") {
+    return {
+      kind: "none",
+      reason: "the API rejected the project's key, not the docs: check its value in .env",
+    };
+  }
   const reason = NOT_FIXABLE[finding.category];
   if (reason !== undefined) return { kind: "none", reason };
   if (finding.category === "misleading_error") return { kind: "error_message" };

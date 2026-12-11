@@ -29,7 +29,7 @@ type Reply = { status: number; body: unknown };
 let server: Server;
 let baseURL: string;
 let received: Received[] = [];
-let replies: Array<(request: Received) => Reply> = [];
+let replies: Array<(request: Received) => Reply | Promise<Reply>> = [];
 
 /** A successful completion whose content is `content`, costing `cost` (left out if null). */
 function completion(content: string, cost: number | null = 0.0012): Reply {
@@ -66,7 +66,9 @@ beforeAll(async () => {
     };
     received.push(got);
     const next = replies.shift();
-    const reply = next ? next(got) : { status: 500, body: { error: { message: "no reply set" } } };
+    const reply = next
+      ? await next(got)
+      : { status: 500, body: { error: { message: "no reply set" } } };
     response.writeHead(reply.status, { "content-type": "application/json" });
     response.end(JSON.stringify(reply.body));
   });
@@ -242,6 +244,51 @@ describe("LlmGateway", () => {
       expect(error.category).toBe("config");
       expect(error.message).toContain("$0.0030");
       expect(received).toHaveLength(2);
+    });
+
+    it("doesn't let calls in flight together pass the limit more than one call would (ADR 0082)", async () => {
+      // Each call costs 0.0015 on a 0.002 limit. One at a time, the second
+      // call starts (0.0015 < 0.002) and the third is refused. Started
+      // together, all five used to pass the check before any had cost anything.
+      const llm = gateway({ maxUsd: 0.002 });
+      for (const city of ["A", "B", "C", "D", "E"]) {
+        replies.push(() => completion(JSON.stringify({ city, pm25: 1 }), 0.0015));
+      }
+      const results = await Promise.allSettled(
+        ["a", "b", "c", "d", "e"].map((prompt) => llm.generateObject(request({ prompt }))),
+      );
+      expect(received).toHaveLength(2);
+      expect(llm.spentUsd).toBeCloseTo(0.003);
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(2);
+      const refused = results.filter((r) => r.status === "rejected");
+      expect(refused).toHaveLength(3);
+      for (const r of refused) {
+        const error = (r as PromiseRejectedResult).reason as ShakedownError;
+        expect(error.code).toBe("BUDGET_EXCEEDED");
+        // The whole spend, not what had arrived when the check ran.
+        expect(error.message).toContain("$0.0030");
+      }
+    });
+
+    it("still runs calls together when the limit has room for them", async () => {
+      const llm = gateway({ maxUsd: 1 });
+      replies.push(goodAnswer);
+      await llm.generateObject(request({ prompt: "learn the price" }));
+      // The server answers none of the next three until all three have arrived,
+      // so this only finishes if they're in flight at the same time.
+      let release!: () => void;
+      const allIn = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      for (let i = 0; i < 3; i++) {
+        replies.push(async () => {
+          if (received.length === 4) release();
+          await allIn;
+          return goodAnswer();
+        });
+      }
+      await Promise.all(["x", "y", "z"].map((prompt) => llm.generateObject(request({ prompt }))));
+      expect(received).toHaveLength(4);
     });
 
     it("still answers from the cache once the limit is reached", async () => {

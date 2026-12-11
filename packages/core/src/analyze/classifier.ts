@@ -131,6 +131,7 @@ How to decide:
 - Start from the failed checks and the failure step, then look at what the agent did before it.
 - Read the docs pages shown. If a page holds exactly what the agent needed, it isn't a docs_gap: if the agent didn't read it or misread it, that's agent_limitation, unless nothing in the docs led to that page.
 - If no docs text is shown, you can't tell docs_gap from agent_limitation: say so, and use low confidence.
+- Keys: the agent always sees a placeholder for each key (it contains "shakedownPlaceholder"). That's by design, never the cause: Shakedown's proxy puts the real key on requests to the key's hosts. If the API rejects a request that carried the real key, either the key's value is wrong (environment) or the docs show how to send it wrongly.
 - Confidence: high when the evidence shows the cause directly, medium when it's the likeliest reading, low when it's a guess.
 - Cite labels exactly as shown: S12 for a step, P2 for a docs page. Only cite labels that appear below. Name the docs page where the cause lies (where a fix would go) in docsPage, or null.
 
