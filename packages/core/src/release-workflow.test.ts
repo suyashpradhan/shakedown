@@ -205,6 +205,46 @@ ${action.steps[guard]?.run}`;
     expect(readFileSync(output, "utf8").trim()).toBe(tag);
   });
 
+  it("pulls each platform by child digest and refuses missing or ambiguous manifests", () => {
+    const verify = job("image").steps.find((s) => s.run?.includes("imagetools inspect"));
+    expect(verify?.run).toBeDefined();
+    const amd = {
+      platform: { os: "linux", architecture: "amd64" },
+      digest: `sha256:${"a".repeat(64)}`,
+    };
+    const arm = {
+      platform: { os: "linux", architecture: "arm64" },
+      digest: `sha256:${"b".repeat(64)}`,
+    };
+    const script = `docker() {
+      if [[ "$1" == buildx ]]; then echo "$MANIFEST"; return; fi
+      local args=" $* "
+      case "$args" in
+        *" --platform linux/amd64 ghcr.io/example@${amd.digest} "*) ;;
+        *" --platform linux/arm64 ghcr.io/example@${arm.digest} "*) ;;
+        *) return 1;;
+      esac
+      if [[ "$args" == *" --version "* ]]; then echo "0.2.0"; else echo '{"ok":true,"recorded":true,"check":{"passed":4}}'; fi
+    }
+    ${verify?.run}`;
+    const run = (manifests: unknown[]) =>
+      spawnSync("bash", ["-ec", script], {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          MANIFEST: JSON.stringify({ manifests }),
+          VERSION: "0.2.0",
+          INDEX: `ghcr.io/example@sha256:${"c".repeat(64)}`,
+        },
+      });
+    const result = run([arm, { platform: { os: "unknown", architecture: "unknown" } }, amd]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(amd.digest);
+    expect(result.stdout).toContain(arm.digest);
+    expect(run([amd]).status).not.toBe(0);
+    expect(run([amd, arm, arm]).status).not.toBe(0);
+  });
+
   it("accepts only a reachable stable tag at npm latest for manual image recovery", () => {
     const image = job("image");
     const commit = stepIndex(image, (s) => s.run?.includes("git merge-base") === true);
