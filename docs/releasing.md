@@ -34,7 +34,7 @@ The five published packages always share one version. Users install `@shakedownh
    - `image` builds the container image from the same commit for amd64 and arm64, pushes `ghcr.io/suyashpradhan/shakedown:<version>` and `:latest`, and signs its provenance;
    - `action-tag` checks that the public package version is stable and matches npm's `latest` before moving the Action's major tag (`v0`). If the registry lags, confirm `npm view @shakedownhq/shakedown@latest version` and rerun only the failed job. Leave the tag alone for a prerelease or an older workflow run.
 
-7. **Refresh the copyable examples after publication.** Confirm that `npm view @shakedownhq/shakedown dist-tags` and `git ls-remote origin refs/tags/v0` point at the intended version and commit. Update the CLI pins in the README, getting-started and Action guides, scheduled workflow and examples together. Update the Action SHA too. The README test checks that the pins agree. Once the demo and preview ship, put the scoped npm commands from the [package README](../packages/shakedown/README.md) first.
+7. **Refresh the copyable examples after publication.** Confirm that `npm view @shakedownhq/shakedown dist-tags` and `git ls-remote origin refs/tags/v0` point at the intended version and commit. Update the CLI pins in the README, getting-started and Action guides, scheduled workflow and examples together. Update the Action SHA too. The README test checks that the pins agree. Try the [package README](../packages/shakedown/README.md) commands from an empty directory with a new npm cache.
 
 To see what the version pull request would do, run `pnpm exec changeset status --verbose` locally.
 

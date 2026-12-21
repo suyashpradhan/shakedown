@@ -177,19 +177,7 @@ Reads a docs site, has a model write tasks from it, and keeps each task only if 
 | `--tasks-dir <path>` | Where to write tasks. Default: the config's `tasksDir`, or `./tasks` |
 | `-j, --concurrency <n>` | Sandbox runs at the same time, 1–8. Default 2 |
 
-**Preview first.** The [checkout quick start](../README.md#try-the-recorded-demo) explains how to try these flags before release.
-
-```bash
-shakedown check https://docs.example.com --dry-run
-shakedown check https://docs.example.com --smoke --dry-run --json
-shakedown check https://docs.example.com --smoke
-```
-
-A preview loads the local config (including executable TypeScript), `.env` and any requested task directory. It reports key names and status only. Missing keys do not block a preview. Bad flags, invalid URLs and malformed config or tasks still fail. A plan lists known docs, model, configuration and task hosts in `destinations`. Redirects, package registries and generated tasks can add others. The run counts are upper bounds. It cannot predict token use or guarantee a cost. The last command makes real calls and can spend money.
-
-**One attempt.** With `--smoke`, Shakedown asks for one generated task or selects the first committed task by ID with `--tasks-dir`. It uses the first configured model unless you supply one with `--models`. An explicit `--budget` overrides $1. Multiple models, more than one task or repeat, and `--judge` conflict with smoke mode and exit 2. Task generation and proving the reference solution can still take time and use the budget before an agent runs. Use `--min-pass-rate 1` to require a pass. A counted task verdict means the setup worked, even if the task failed. The suggested full check preserves your options and budget. For URLs with credentials, queries or fragments, the CLI omits the suggested command. Drop `--smoke` for a reliability measurement.
-
-A real check needs the models' keys (`OPENROUTER_API_KEY` by default) and Docker, and checks Docker before the first model call.
+It needs the models' keys (`OPENROUTER_API_KEY` by default) and Docker, and checks Docker before the first model call.
 
 ```
 $ shakedown generate https://open-meteo.com/en/docs -n 3
@@ -302,7 +290,19 @@ Docs URL in, verdicts out: writes tasks from the docs (as `generate` does, each 
 | `-j, --concurrency <n>` | Sandbox runs at the same time, 1–8. Default 2 |
 | `--min-pass-rate <rate>` | Exit 1 if fewer runs than this pass, 0–1. Default 0 (off) |
 
-It needs the models' keys (`OPENROUTER_API_KEY` by default) and Docker, and checks Docker before the first model call.
+**Preview first.** A dry run works without a model key or Docker.
+
+```bash
+shakedown check https://docs.example.com --dry-run
+shakedown check https://docs.example.com --smoke --dry-run --json
+shakedown check https://docs.example.com --smoke
+```
+
+A preview loads the local config (including executable TypeScript), `.env` and any requested task directory. It reports key names and status only. Missing keys do not block a preview. Bad flags, invalid URLs and malformed config or tasks still fail. A plan lists known docs, model, configuration and task hosts in `destinations`. Redirects, package registries and generated tasks can add others. The run counts are upper bounds. It cannot predict token use or guarantee a cost. The last command makes real calls and can spend money.
+
+**One attempt.** With `--smoke`, Shakedown asks for one generated task or selects the first committed task by ID with `--tasks-dir`. It uses the first configured model unless you supply one with `--models`. An explicit `--budget` overrides $1. Multiple models, more than one task or repeat, and `--judge` conflict with smoke mode and exit 2. Task generation and proving the reference solution can still take time and use the budget before an agent runs. Use `--min-pass-rate 1` to require a pass. A counted task verdict means the setup worked, even if the task failed. The suggested full check preserves your options and budget. For URLs with credentials, queries or fragments, the CLI omits the suggested command. Drop `--smoke` for a reliability measurement.
+
+A real check needs the models' keys (`OPENROUTER_API_KEY` by default) and Docker, and checks Docker before the first model call.
 
 **Where things go.** Tasks are written to `.shakedown/checks/<checkId>/tasks/`, not to `./tasks`: a check never changes your project. Copy a task into `tasks/` to keep running it with `shakedown run`. The record is `check.json` beside them ([report-format.md](report-format.md)); the generation record and the runs are where `generate` and `run` keep theirs.
 

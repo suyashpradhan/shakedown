@@ -28,7 +28,9 @@ describe("README", () => {
 
   it("offers the demo and free plan before the first paid smoke check", () => {
     const commands = shellBlocks(read("README.md")).join("\n");
-    expect(commands).toMatch(/pnpm shakedown demo[\s\S]*check .* --dry-run[\s\S]*check .* --smoke/);
+    expect(commands).toMatch(
+      /npx @shakedownhq\/shakedown@\S+ demo[\s\S]*check .* --dry-run[\s\S]*check .* --smoke/,
+    );
   });
 
   it("uses the same published version in the npm guide and in CI", () => {
@@ -55,7 +57,7 @@ describe("README", () => {
     }
     const commands = shellBlocks(read("README.md")).join("\n");
     const order = ["init", "doctor", "check", "view"].map((command) =>
-      commands.indexOf(`${cli} ${command}`),
+      commands.indexOf(`${cli} ${command}`, commands.indexOf(`${cli} init`)),
     );
     expect(order.every((index) => index >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);

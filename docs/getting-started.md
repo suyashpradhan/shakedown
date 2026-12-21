@@ -1,8 +1,15 @@
 # Getting started
 
-This guide uses the published release candidate `0.2.0-rc.2`. For the new `demo`, `check --dry-run` and `check --smoke` commands, use the [checkout instructions](../README.md#try-the-recorded-demo) until the next npm release. You can explore the demo and preview a plan before setting up Docker or paying for models.
+## Try it without a key
 
-## What you need
+Node.js 22.18+ is enough for the recorded demo and a preview of your own check. Open the [interactive example](../README.md#try-the-recorded-demo), then press Ctrl+C to stop it before running the second command.
+
+```bash
+npx @shakedownhq/shakedown@0.2.0 demo
+npx @shakedownhq/shakedown@0.2.0 check https://docs.example.com --dry-run
+```
+
+## What you need for a real check
 
 - **Node.js 22.18 or newer.** `node --version` shows yours.
 - **Docker, or an engine that works like it, running.** Agents run in a throwaway Linux container behind a recording proxy. See [container engines](#container-engines) for the ones we've tested.
@@ -15,7 +22,7 @@ This guide uses the published release candidate `0.2.0-rc.2`. For the new `demo`
 In an empty folder, or the repository that holds your docs:
 
 ```bash
-npx @shakedownhq/shakedown@0.2.0-rc.2 init
+npx @shakedownhq/shakedown@0.2.0 init
 ```
 
 It writes a commented config, an `.env.example`, and `.gitignore` lines for `.env` and `.shakedown/`. Nothing is overwritten ([cli.md](cli.md#shakedown-init-dir)). The config is `shakedown.config.ts` in a JavaScript project (one with a `package.json`) and `shakedown.config.yaml` anywhere else; `--format ts|yaml|json` chooses ([configuration.md](configuration.md)).
@@ -26,18 +33,18 @@ Then copy `.env.example` to `.env` and put your key after `OPENROUTER_API_KEY=`.
 
 **In a Next.js or Vite project,** keys usually live in `.env.local`. Shakedown reads only `.env` (and your shell), so copy the lines it needs into `.env`; `shakedown doctor` says so when it finds a key in `.env.local`. A `.gitignore` with `.env*` already covers `.env`.
 
-**To type `shakedown` instead of `npx @shakedownhq/shakedown@0.2.0-rc.2`,** install it in the project:
+**To type `shakedown` instead of `npx @shakedownhq/shakedown@0.2.0`,** install it in the project:
 
 ```bash
-npm install --save-dev --save-exact @shakedownhq/shakedown@0.2.0-rc.2
+npm install --save-dev --save-exact @shakedownhq/shakedown@0.2.0
 ```
 
-Then `npx shakedown` runs the installed one. Without installing, always use the full name: `npx shakedown` alone would fetch a different package of that name from npm. Shakedown's own messages write commands as `shakedown <command>`, for example `Run a check first: shakedown check <url>`; without installing, type them as `npx @shakedownhq/shakedown@0.2.0-rc.2 <command>`.
+Then `npx shakedown` runs the installed one. Without installing, always use the full name: `npx shakedown` alone would fetch a different package of that name from npm. Shakedown's own messages write commands as `shakedown <command>`, for example `Run a check first: shakedown check <url>`; without installing, type them as `npx @shakedownhq/shakedown@0.2.0 <command>`.
 
 ## 2. Check your machine
 
 ```bash
-npx @shakedownhq/shakedown@0.2.0-rc.2 doctor
+npx @shakedownhq/shakedown@0.2.0 doctor
 ```
 
 It checks Node, Docker, the config and the key, and prints a fix for anything that fails. The first run of anything that uses the sandbox builds two Docker images, which takes a few minutes; `doctor` warns if they aren't built yet. That's expected.
@@ -45,7 +52,7 @@ It checks Node, Docker, the config and the key, and prints a fix for anything th
 ## 3. Check your docs
 
 ```bash
-npx @shakedownhq/shakedown@0.2.0-rc.2 check https://docs.example.com --budget 1
+npx @shakedownhq/shakedown@0.2.0 check https://docs.example.com --budget 1
 ```
 
 Use the root of your docs site, not one page of it: only pages at or under the URL you give are read, and only they count as docs an agent read. If very few pages are read, the output says so and names the URL to start from instead. Shakedown then:
@@ -62,7 +69,7 @@ The terminal shows each run as it goes and ends with a summary: the Shakedown Sc
 ## 4. Look at the results
 
 ```bash
-npx @shakedownhq/shakedown@0.2.0-rc.2 view
+npx @shakedownhq/shakedown@0.2.0 view
 ```
 
 It opens a local dashboard on `127.0.0.1`. You'll see:
@@ -122,7 +129,7 @@ The sandbox reaches that port on your machine and no other. Plain `http` is fine
 **5. Check the docs,** wherever they're served, including your machine:
 
 ```bash
-npx @shakedownhq/shakedown@0.2.0-rc.2 check http://localhost:4010/docs -n 3 -r 1 --budget 1
+npx @shakedownhq/shakedown@0.2.0 check http://localhost:4010/docs -n 3 -r 1 --budget 1
 ```
 
 On the example API this wrote 3 tasks, ran an agent on each, and all 3 passed, for $0.12 in about a minute. Your API's server log shows every call the agents made.
@@ -170,7 +177,7 @@ Shakedown runs the `docker` command on your PATH, against whichever engine it po
 
 ## When something goes wrong
 
-- Run `npx @shakedownhq/shakedown@0.2.0-rc.2 doctor`. It covers most setup problems.
+- Run `npx @shakedownhq/shakedown@0.2.0 doctor`. It covers most setup problems.
 - Every error has a code and a hint. The codes are listed in [cli.md](cli.md#errors).
 - Ctrl+C stops a check; the runs' containers are removed.
 - Still stuck? [Open an issue](https://github.com/suyashpradhan/shakedown/issues/new/choose) with the output of `doctor --json`.
