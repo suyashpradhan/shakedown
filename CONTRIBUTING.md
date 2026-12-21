@@ -43,6 +43,8 @@ Run the CLI from source with `pnpm shakedown <command>`. For example, `pnpm shak
 | `pnpm check` | Lint, format check and import order (Biome), read-only |
 | `pnpm check:fix` | Apply safe fixes |
 | `pnpm shakedown --help` | Build and run the CLI from source |
+| `pnpm shakedown demo` | Explore a recorded docs fix locally without Docker or keys |
+| `pnpm shakedown check <url> --dry-run` | Inspect the plan and required keys. Add `--smoke` to preview just one attempt |
 | `pnpm shakedown doctor` | Check Node, Docker, config and keys |
 | `pnpm shakedown run` | Run the tasks in `tasks/` and save results to `.shakedown/runs/` ([task format](docs/tasks.md)) |
 | `pnpm shakedown generate <url>` | Write tasks from a docs site into `tasks/`, keeping only those whose reference solution passes in the sandbox ([cli.md](docs/cli.md)) |

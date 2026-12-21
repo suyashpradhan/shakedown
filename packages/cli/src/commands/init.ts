@@ -279,7 +279,8 @@ export function registerInit(program: Command, ctx: CliContext): void {
         "Next:",
         `  1. ${inDir}copy .env.example to .env and put your OpenRouter key in it.`,
         `  2. ${CLI} doctor            checks Node, Docker, the config and the key`,
-        `  3. ${CLI} check <docs URL>  tests your docs; --budget caps the spend (default $5)`,
+        `  3. ${CLI} check <docs URL> --dry-run  previews the plan at no cost`,
+        `  4. ${CLI} check <docs URL> --smoke    tries one task once ($1 default budget)`,
         "",
         `Getting started: ${DOCS}/getting-started.md`,
       );

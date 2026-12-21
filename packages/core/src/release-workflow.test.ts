@@ -152,6 +152,37 @@ describe("release workflow", () => {
     expect(job("action-tag").permissions).toEqual({ contents: "write" });
   });
 
+  it.each([
+    ["0.2.0", "0.2.0", "tag=v0"],
+    ["1.0.0", "1.0.0", "tag=v1"],
+    ["0.2.0-rc.2", "0.2.0-rc.2", ""],
+    ["0.2.0", "0.1.1", ""],
+    ["0.2.0", "0.2.1", ""],
+    ["0.2.0", "", ""],
+  ])("guards the Action tag for %s with npm latest %s", (version, latest, tag) => {
+    const action = job("action-tag");
+    const guard = stepIndex(
+      action,
+      (s) => s.run?.includes("npm view @shakedownhq/shakedown@latest") === true,
+    );
+    expect(guard).toBeGreaterThanOrEqual(0);
+    expect(stepIndex(action, (s) => s.run?.includes("git push") === true)).toBeGreaterThan(guard);
+    const dir = mkdtempSync(join(tmpdir(), "action-tag-"));
+    temps.push(dir);
+    const output = join(dir, "output");
+    writeFileSync(output, "");
+    // Run only the guard. Stub the manifest and registry, with no network or real tags.
+    const script = `node() { echo "$VERSION"; }
+npm() { [[ -n "$LATEST" ]] && echo "$LATEST"; }
+sleep() { true; }
+${action.steps[guard]?.run}`;
+    const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
+      env: { VERSION: version, LATEST: latest, GITHUB_OUTPUT: output },
+    });
+    expect(result.status).toBe(tag ? 0 : 1);
+    expect(readFileSync(output, "utf8").trim()).toBe(tag);
+  });
+
   it("never publishes from the version job", () => {
     for (const step of job("version").steps) expect(step.with?.["publish-script"]).toBeUndefined();
   });

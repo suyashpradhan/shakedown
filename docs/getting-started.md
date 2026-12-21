@@ -1,6 +1,6 @@
 # Getting started
 
-From nothing to your first check of a docs site, with the published package.
+This guide uses the published release candidate `0.2.0-rc.2`. For the new `demo`, `check --dry-run` and `check --smoke` commands, use the [checkout instructions](../README.md#try-the-recorded-demo) until the next npm release. You can explore the demo and preview a plan before setting up Docker or paying for models.
 
 ## What you need
 
@@ -8,14 +8,14 @@ From nothing to your first check of a docs site, with the published package.
 - **Docker, or an engine that works like it, running.** Agents run in a throwaway Linux container behind a recording proxy. See [container engines](#container-engines) for the ones we've tested.
 - **An [OpenRouter](https://openrouter.ai/keys) key, with some credit.** The agents, the task writer, the classifier and the fixer all call models through it.
 
-**What it costs.** Every check has a spend limit, `--budget`, which defaults to $5; [cli.md](cli.md#shakedown-check-url) says how it's split between writing tasks, the agents, the analysis, the fixes and the experiments. What a check costs depends on your docs and the model. For scale: the [Open-Meteo example](../examples/open-meteo/)'s 3 tasks, run twice each by Claude Haiku 5.5, cost $0.0101 for all 6 runs. That's the agents alone, without writing tasks or fixes. Start with `--budget 1` to see what your docs cost.
+**What it costs.** A real check uses a budget (`--budget`, default $5). A model call in progress can take the total over budget. [cli.md](cli.md#shakedown-check-url) says how it's split between writing tasks, the agents, the analysis, the fixes and the experiments. What a check costs depends on your docs and the model. For scale: the [Open-Meteo example](../examples/open-meteo/)'s 3 tasks, run twice each by Claude Haiku 5.5, cost $0.0101 for all 6 runs. That's the agents alone, without writing tasks or fixes. Start with `--budget 1` to see what your docs cost.
 
 ## 1. Start a project
 
 In an empty folder, or the repository that holds your docs:
 
 ```bash
-npx @shakedownhq/shakedown init
+npx @shakedownhq/shakedown@0.2.0-rc.2 init
 ```
 
 It writes a commented config, an `.env.example`, and `.gitignore` lines for `.env` and `.shakedown/`. Nothing is overwritten ([cli.md](cli.md#shakedown-init-dir)). The config is `shakedown.config.ts` in a JavaScript project (one with a `package.json`) and `shakedown.config.yaml` anywhere else; `--format ts|yaml|json` chooses ([configuration.md](configuration.md)).
@@ -26,18 +26,18 @@ Then copy `.env.example` to `.env` and put your key after `OPENROUTER_API_KEY=`.
 
 **In a Next.js or Vite project,** keys usually live in `.env.local`. Shakedown reads only `.env` (and your shell), so copy the lines it needs into `.env`; `shakedown doctor` says so when it finds a key in `.env.local`. A `.gitignore` with `.env*` already covers `.env`.
 
-**To type `shakedown` instead of `npx @shakedownhq/shakedown`,** install it in the project:
+**To type `shakedown` instead of `npx @shakedownhq/shakedown@0.2.0-rc.2`,** install it in the project:
 
 ```bash
-npm install --save-dev @shakedownhq/shakedown
+npm install --save-dev --save-exact @shakedownhq/shakedown@0.2.0-rc.2
 ```
 
-Then `npx shakedown` runs the installed one. Without installing, always use the full name: `npx shakedown` alone would fetch a different package of that name from npm. Shakedown's own messages write commands as `shakedown <command>`, for example `Run a check first: shakedown check <url>`; without installing, type them as `npx @shakedownhq/shakedown <command>`.
+Then `npx shakedown` runs the installed one. Without installing, always use the full name: `npx shakedown` alone would fetch a different package of that name from npm. Shakedown's own messages write commands as `shakedown <command>`, for example `Run a check first: shakedown check <url>`; without installing, type them as `npx @shakedownhq/shakedown@0.2.0-rc.2 <command>`.
 
 ## 2. Check your machine
 
 ```bash
-npx @shakedownhq/shakedown doctor
+npx @shakedownhq/shakedown@0.2.0-rc.2 doctor
 ```
 
 It checks Node, Docker, the config and the key, and prints a fix for anything that fails. The first run of anything that uses the sandbox builds two Docker images, which takes a few minutes; `doctor` warns if they aren't built yet. That's expected.
@@ -45,7 +45,7 @@ It checks Node, Docker, the config and the key, and prints a fix for anything th
 ## 3. Check your docs
 
 ```bash
-npx @shakedownhq/shakedown check https://docs.example.com --budget 1
+npx @shakedownhq/shakedown@0.2.0-rc.2 check https://docs.example.com --budget 1
 ```
 
 Use the root of your docs site, not one page of it: only pages at or under the URL you give are read, and only they count as docs an agent read. If very few pages are read, the output says so and names the URL to start from instead. Shakedown then:
@@ -62,7 +62,7 @@ The terminal shows each run as it goes and ends with a summary: the Shakedown Sc
 ## 4. Look at the results
 
 ```bash
-npx @shakedownhq/shakedown view
+npx @shakedownhq/shakedown@0.2.0-rc.2 view
 ```
 
 It opens a local dashboard on `127.0.0.1`. You'll see:
@@ -122,7 +122,7 @@ The sandbox reaches that port on your machine and no other. Plain `http` is fine
 **5. Check the docs,** wherever they're served, including your machine:
 
 ```bash
-npx @shakedownhq/shakedown check http://localhost:4010/docs -n 3 -r 1 --budget 1
+npx @shakedownhq/shakedown@0.2.0-rc.2 check http://localhost:4010/docs -n 3 -r 1 --budget 1
 ```
 
 On the example API this wrote 3 tasks, ran an agent on each, and all 3 passed, for $0.12 in about a minute. Your API's server log shows every call the agents made.
@@ -170,7 +170,7 @@ Shakedown runs the `docker` command on your PATH, against whichever engine it po
 
 ## When something goes wrong
 
-- Run `npx @shakedownhq/shakedown doctor`. It covers most setup problems.
+- Run `npx @shakedownhq/shakedown@0.2.0-rc.2 doctor`. It covers most setup problems.
 - Every error has a code and a hint. The codes are listed in [cli.md](cli.md#errors).
 - Ctrl+C stops a check; the runs' containers are removed.
 - Still stuck? [Open an issue](https://github.com/suyashpradhan/shakedown/issues/new/choose) with the output of `doctor --json`.

@@ -1,46 +1,61 @@
 # Shakedown
 
-**Can a coding agent actually succeed with your product, and if not, what exactly should you fix?**
+**Catch docs bugs even when the coding agent succeeds.**
 
-Shakedown sends real coding agents through your docs and APIs, finds out why they fail, proposes a fix, and proves the fix works by running the agents again and measuring the difference.
+In [one real docs PR](https://github.com/suyashpradhan/shakedown-demo-docs/pull/5#issuecomment-7560149695), all four runs passed. The docs said `variant`, the React component expected `tone`, and the agent read the source to work around the mistake. Shakedown flagged the mismatch. In a [separate experiment](docs/decisions/0078-passes-that-worked-around-the-docs.md), clean passes went from 1/7 to 6/7 with the suggested patch.
+
+Shakedown runs coding agents against your docs in a sandbox. It shows where they got stuck or worked around an error, proposes patches, and retries the tasks to measure the difference.
+
+## Try the recorded demo
+
+Use Node.js 22.18+ and pnpm. The demo and preview need no Docker, API key or model spend. These commands are in this checkout and will ship in the next release. The published release candidate below predates them.
+
+```bash
+git clone https://github.com/suyashpradhan/shakedown.git
+cd shakedown
+pnpm install --frozen-lockfile
+pnpm shakedown demo
+```
+
+Click **Apply fix** to see the badge change. Press Ctrl+C in the terminal to stop the server. Replace the example URL to preview your own check.
+
+```bash
+pnpm shakedown check https://docs.example.com --dry-run
+```
+
+A preview prints the run count, models, budget and required keys. To try one real task, start Docker, set `OPENROUTER_API_KEY` and run the following command. It can spend money. The default smoke budget is $1, and the final call can take you over it.
+
+```bash
+pnpm shakedown check https://docs.example.com --smoke
+```
+
+A smoke check skips judging, analysis, fixes and verification. Drop `--smoke` for repeated runs and measured fixes. See the [command reference](docs/cli.md#shakedown-check-url) for details.
+
+## Run a published version with npm
+
+The commands below pin the same [release candidate](https://www.npmjs.com/package/@shakedownhq/shakedown/v/0.2.0-rc.2) as the [GitHub Action guide](docs/github-action.md). Use the full scoped package name. An unscoped `npx shakedown` can fetch a different project.
+
+Start in your docs repository with Node.js 22.18+, a running Docker-compatible engine and an [OpenRouter key](https://openrouter.ai/keys).
+
+```bash
+npx @shakedownhq/shakedown@0.2.0-rc.2 init
+```
+
+Copy `.env.example` to `.env`, add your key and replace the URL. The first check builds the sandbox images. The example requests one task and one repeat, with a $1 budget. Running a check makes paid model calls.
+
+```bash
+npx @shakedownhq/shakedown@0.2.0-rc.2 doctor
+npx @shakedownhq/shakedown@0.2.0-rc.2 check https://docs.example.com -n 1 -r 1 --budget 1 --no-judge --no-analyze --no-fix --no-verify
+npx @shakedownhq/shakedown@0.2.0-rc.2 view
+```
+
+[Getting started](docs/getting-started.md) walks through a full check. The local dashboard opens on `127.0.0.1`.
+
+## A full report
 
 ![A tour of a real check's report: a score of 0, the finding that agents guessed the wrong host, the run step where one did, the AGENTS.md fix, and its measured lift of +40 points](docs/assets/demo.gif)
 
 <sub>A real check of Entur's journey planner docs with two small models: 0 of 36 runs passed. The AGENTS.md fix Shakedown wrote took one task from 0/10 to 4/10 (+40 points, 95% interval +4 to +69), measured by running the agents again. Shown as its redacted share page. Re-record with [`scripts/record-demo.mjs`](scripts/record-demo.mjs).</sub>
-
-> **Status: v0.1.0 isn't on npm yet** (planned for 20 December 2026). Until it is, the commands below fail; run Shakedown from a clone instead ([CONTRIBUTING.md](CONTRIBUTING.md#setting-up), then `pnpm shakedown <command>`).
-
-## The problem
-
-Developers increasingly build with coding agents such as Claude Code, Cursor, Codex and OpenCode. Agents read your docs, pick SDK methods, write code and run it. When the docs are vague, an example is stale, or an error message misleads, the agent doesn't file an issue. It fails quietly, or worse, reports success that didn't happen.
-
-Tools that tell you *that* agents fail exist. Shakedown tells you **why**, **what to change**, and **whether the change actually helped**.
-
-## Quick start
-
-You need Node.js 22.18 or newer, Docker running, and an [OpenRouter](https://openrouter.ai/keys) key with some credit.
-
-```bash
-npx @shakedownhq/shakedown init
-```
-
-It writes a commented config (`shakedown.config.ts` in a JavaScript project, `shakedown.config.yaml` elsewhere), an `.env.example`, and `.gitignore` lines for `.env` and `.shakedown/`. Copy `.env.example` to `.env` and put your key in it. The key never enters the sandbox: the agent sees a placeholder, and the recording proxy swaps in the real value only on requests to OpenRouter.
-
-```bash
-npx @shakedownhq/shakedown doctor
-```
-
-```bash
-npx @shakedownhq/shakedown check https://docs.example.com --budget 1
-```
-
-```bash
-npx @shakedownhq/shakedown view
-```
-
-`doctor` checks Node, Docker, the config and the key. `check` tests your docs, spending at most `--budget` dollars (default 5); the first run builds two Docker images, which takes a few minutes. `view` opens the report on `127.0.0.1`. Nothing is uploaded.
-
-[Getting started](docs/getting-started.md) walks through it, with what a check costs. Type `npx @shakedownhq/shakedown`, not `npx shakedown`: the unscoped name on npm is a different package. Installing it in your project (`npm install -D @shakedownhq/shakedown`) makes `npx shakedown` work.
 
 ## How it works
 
@@ -51,7 +66,7 @@ npx @shakedownhq/shakedown view
 5. **Propose fixes** grounded in the exact page or step that caused the failure: a patch to a docs page, an `AGENTS.md`, or a better error message.
 6. **Verify fixes:** re-run the agents with the patched page served through the proxy, so you can test a docs change before publishing it, and report the pass-rate lift with a 95% interval.
 
-Agents are non-deterministic, so Shakedown always reports rates over repeated runs, never a single pass or fail. Every number it reports is computed in code; models only make judgments.
+Agents are non-deterministic. Use repeated runs to measure reliability. A smoke check only tests the setup. Every number it reports is computed in code; models only make judgments.
 
 ## What you get
 

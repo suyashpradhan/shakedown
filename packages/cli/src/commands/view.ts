@@ -9,6 +9,7 @@ import type { Command } from "commander";
 import type { CliContext } from "../context.js";
 import { ExitCode } from "../exit-codes.js";
 import { painter } from "../format.js";
+import { JSON_OPTION, printJson } from "../json.js";
 import type { ViewServer } from "../view/server.js";
 
 interface ViewOptions {
@@ -16,6 +17,40 @@ interface ViewOptions {
   port?: string;
   open?: boolean;
   share?: string;
+}
+
+// The recorded demo never loads a project, .env, saved runs or a live provider.
+export function registerDemo(program: Command, ctx: CliContext): void {
+  program
+    .command("demo")
+    .description("explore a recorded docs fix locally without Docker or API keys")
+    .option("-p, --port <n>", "port to listen on, 1 to 65535 (default: a free one)")
+    .option("--no-open", "print the local address without opening a browser")
+    .option(...JSON_OPTION)
+    .action(async (options: Pick<ViewOptions, "port" | "open">) => {
+      const port = options.port === undefined ? 0 : portNumber(options.port);
+      if (ctx.jsonOut) {
+        printJson(ctx, "demo", {
+          recorded: true,
+          source:
+            "https://github.com/suyashpradhan/shakedown-demo-docs/pull/5#issuecomment-7560149695",
+          check: { passed: 4, workedAround: 4, runs: 4 },
+          experiment: {
+            measure: "pass_without_workaround",
+            baseline: { passed: 1, runs: 7 },
+            fix: { passed: 6, runs: 7 },
+          },
+        });
+        return;
+      }
+      const server = await ctx.deps.startViewServer({ demo: true, port });
+      await serveUntilStopped(ctx, server, options, () => {
+        ctx.io.stdout(`Recorded demo: ${server.url}\n`);
+        ctx.io.stderr(
+          "All four runs passed with the wrong docs. Try the patch in your browser. No model calls or charges. Ctrl+C to stop.\n",
+        );
+      });
+    });
 }
 
 export function registerView(program: Command, ctx: CliContext): void {

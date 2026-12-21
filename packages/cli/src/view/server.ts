@@ -51,8 +51,8 @@ const SECURITY_HEADERS: Readonly<Record<string, string>> = {
     "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
 
-/** What the server shows: the checks in an output folder, or one share bundle's JSON. */
-export type ViewData = { outDir: string } | { share: string };
+/** What the server shows: the checks in an output folder, one share bundle, or the standalone demo. */
+export type ViewData = { outDir: string } | { share: string } | { demo: true };
 
 /** Where a share bundle is served, and the meta tag that names it (the dashboard's `SHARE_META`). */
 export const SHARE_PATH = "/bundle.json";
@@ -143,7 +143,7 @@ export function createViewApp(
     );
     app.get("/api/reports/:checkId", (c) => c.json(readReport(outDir, c.req.param("checkId"))));
     app.get("/api/runs/:runId", (c) => c.json(readRunDetail(outDir, c.req.param("runId"))));
-  } else {
+  } else if ("share" in data) {
     // Nothing from `.shakedown/` is served: only the bundle, as a share page has.
     const { share } = data;
     app.get(SHARE_PATH, (c) => c.body(share, 200, { "Content-Type": "application/json" }));
@@ -155,7 +155,9 @@ export function createViewApp(
           hint:
             "outDir" in data
               ? "The API has /api/reports, /api/reports/<checkId> and /api/runs/<runId>."
-              : `A shared report has no API: its data is ${SHARE_PATH}.`,
+              : "demo" in data
+                ? "The recorded demo has no API."
+                : `A shared report has no API: its data is ${SHARE_PATH}.`,
         }),
       ),
       404,
@@ -165,6 +167,8 @@ export function createViewApp(
     if (!dashboard) return c.html(placeholder(data), c.req.path === "/" ? 200 : 404);
     const file = dashboard.get(c.req.path);
     if (file) return c.body(file.body, 200, { "Content-Type": file.type });
+    // Chrome requests a favicon even when the page has none.
+    if (c.req.path === "/favicon.ico") return c.body(null, 204);
     // A missing script or stylesheet must not get index.html in its place.
     if (extname(c.req.path) !== "") return c.text("Not found\n", 404);
     const index = dashboard.get("/index.html");
@@ -208,6 +212,7 @@ function withShareMeta(
 
 /** Only in a source checkout before `pnpm build`: the published package always has the dashboard. */
 function placeholder(data: ViewData): string {
+  if ("demo" in data) return "<p>Shakedown demo assets are missing. Reinstall the package.</p>";
   const where = "outDir" in data ? "/api/reports" : SHARE_PATH;
   return `<!doctype html>
 <meta charset="utf-8">
@@ -239,9 +244,13 @@ export async function startViewServer(
   let port = options.port;
   let address = "";
   const app = createViewApp(
-    "share" in options ? { share: options.share } : { outDir: options.outDir },
+    options,
     () => [`${VIEW_HOST}:${port}`, `localhost:${port}`],
-    loadDashboard(options.dashboardDir ?? DASHBOARD_DIR),
+    loadDashboard(
+      "demo" in options
+        ? fileURLToPath(new URL("../../demo/", import.meta.url))
+        : (options.dashboardDir ?? DASHBOARD_DIR),
+    ),
   );
   const server = serve({ fetch: app.fetch, hostname: VIEW_HOST, port: options.port });
   await new Promise<void>((resolve, reject) => {

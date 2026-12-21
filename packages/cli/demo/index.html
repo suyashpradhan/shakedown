@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Shakedown · The badge that passed</title>
+    <meta
+      name="description"
+      content="Four coding-agent runs passed with a wrong React prop in the docs. See why, then try the fix."
+    >
+    <link rel="stylesheet" href="/demo.css">
+    <script defer src="/demo.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wordmark"><i></i>Shakedown</div>
+      <a class="toplink" href="https://github.com/suyashpradhan/shakedown">GitHub ↗</a>
+    </header>
+    <main>
+      <h1>All four runs passed.<br><span>The docs were wrong.</span></h1>
+      <p class="intro">
+        In this recorded React demo, we changed a prop name in the docs and left the library alone.
+        Try the documented example, then apply the fix Shakedown suggested.
+      </p>
+      <section class="dash" aria-label="Interactive code example">
+        <div class="row">
+          <div class="label">Badge · expected red</div>
+          <fieldset class="choose" aria-label="Select example">
+            <button type="button" id="original" aria-pressed="true">Original docs</button>
+            <button type="button" id="fixed" aria-pressed="false">Apply fix</button>
+          </fieldset>
+        </div>
+        <div class="split">
+          <pre>createElement(Badge, {
+  count: 120, max: 99,
+  <mark id="prop">variant</mark>: "danger"
+})</pre>
+          <div class="output" aria-live="polite">
+            <div class="label">Rendered result</div>
+            <div id="badge">99+</div>
+            <code id="attr">data-tone="neutral"</code>
+          </div>
+        </div>
+        <p id="hint">
+          <strong>Why gray?</strong>
+          <span>Badge ignores the unknown prop and falls back to its neutral color.</span>
+        </p>
+      </section>
+      <section class="explain">
+        <div>
+          <div class="eyebrow">01 &nbsp; / &nbsp; The original check</div>
+          <h2>How did the agent pass?</h2>
+          <p>
+            OpenCode looked inside the package and used <code>tone</code>. It noticed the docs said
+            <code>variant</code>. Shakedown flagged that disagreement in all four passing runs
+            across two tasks.
+          </p>
+          <p>
+            <a
+              href="https://github.com/suyashpradhan/shakedown-demo-docs/pull/5#issuecomment-7560149695"
+              >See the actual PR comment and patch ↗</a
+            >
+          </p>
+          <small
+            >Try the example above without a key. It switches between two precomputed render
+            results. It runs no agents and contacts no external services.</small
+          >
+        </div>
+        <div>
+          <div class="eyebrow">02 &nbsp; / &nbsp; Separate fix experiment</div>
+          <h2>Did the patch help?</h2>
+          <p>Runs that passed without a detected workaround</p>
+          <div class="row"><span>Original docs</span><strong>1 of 7</strong></div>
+          <div class="runs" aria-hidden="true">
+            <i class="on"></i><i></i><i></i><i></i><i></i><i></i><i></i>
+          </div>
+          <div class="row"><span>Patched docs</span><strong>6 of 7</strong></div>
+          <div class="runs" aria-hidden="true">
+            <i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i>
+            <i class="on"></i><i class="on"></i><i></i>
+          </div>
+          <small
+            >A small experiment on the same tasks. The difference was 71 percentage points, with a
+            95% interval of +19 to +88. The detector can miss silent workarounds.
+            <a
+              href="https://github.com/suyashpradhan/shakedown/blob/main/docs/decisions/0078-passes-that-worked-around-the-docs.md"
+              >Read the method.</a
+            ></small
+          >
+        </div>
+      </section>
+      <section class="next">
+        <h2>Preview a check of your docs</h2>
+        <p>
+          Replace the URL below. The preview shows the plan and required keys without calling a
+          model.
+        </p>
+        <pre>shakedown check https://docs.example.com --dry-run</pre>
+      </section>
+    </main>
+    <footer>
+      <span><strong>Shakedown</strong> · Open-source documentation tests for coding agents</span
+      ><a
+        class="cta"
+        href="https://github.com/suyashpradhan/shakedown/blob/main/docs/walkthrough-docs-team.md"
+        >Read the walkthrough ↗</a
+      >
+    </footer>
+  </body>
+</html>

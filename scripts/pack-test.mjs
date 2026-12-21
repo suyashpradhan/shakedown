@@ -27,6 +27,7 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { checkDemoPair } from "./check-demo-pair.mjs";
 
 const root = join(import.meta.dirname, "..");
 const work = mkdtempSync(join(tmpdir(), "shakedown-pack-test-"));
@@ -68,7 +69,13 @@ const NEEDS = {
     "package/images/sandbox/env-proxy.cjs",
   ],
   core: ["package/dist/index.js", "package/dist/index.d.ts"],
-  cli: ["package/dist/bin.js", "package/dist/dashboard/index.html"],
+  cli: [
+    "package/dist/bin.js",
+    "package/dist/dashboard/index.html",
+    "package/demo/index.html",
+    "package/demo/demo.js",
+    "package/demo/demo.css",
+  ],
   shakedown: [
     "package/dist/index.js",
     "package/dist/index.d.ts",
@@ -208,6 +215,19 @@ try {
     "shakedown --help lists the commands",
   );
 
+  const recorded = shakedown("demo", "--json");
+  check(
+    recorded.status === 0 && JSON.parse(recorded.stdout).recorded === true,
+    "demo returns a recording without starting a server",
+  );
+  const preview = shakedown("check", "https://docs.example.test", "--dry-run", "--smoke", "--json");
+  check(
+    preview.status === 0 &&
+      JSON.parse(preview.stdout).plan.runs === 1 &&
+      !existsSync(join(project, ".shakedown")),
+    "check --dry-run --smoke previews one attempt with no key or project files",
+  );
+
   writeFileSync(
     join(project, "shakedown.config.ts"),
     `import { defineConfig } from "${PUBLIC}";\n\nexport default defineConfig({\n  models: [{ provider: "openrouter", id: "anthropic/claude-haiku-5.5" }],\n});\n`,
@@ -267,6 +287,9 @@ try {
   check(!doctorOut.includes("MODULE_TYPELESS_PACKAGE_JSON"), "loading it prints no Node warning");
   check(/OPENROUTER_API_KEY is not set/.test(doctorOut), "doctor says the key is missing");
 
+  await checkDemoPair(project);
+  check(true, "the installed detector and the Action renderer handle the Badge example together");
+
   // 5. The library.
   writeFileSync(
     join(project, "api.mjs"),
@@ -311,6 +334,26 @@ try {
     example.status === 2 && example.stderr.includes("MISSING_SECRET"),
     `examples/library/check-docs.ts runs and stops at the missing key (${example.stderr.trim().split("\n")[0]})`,
   );
+
+  // Both local views must also work outside the workspace.
+  const demoPort = await freePort();
+  const demo = spawn(
+    join(project, "node_modules", ".bin", "shakedown"),
+    ["demo", "--no-open", "--port", String(demoPort)],
+    { cwd: project, env, stdio: "ignore" },
+  );
+  try {
+    const base = `http://127.0.0.1:${demoPort}/`;
+    const page = await fetchWhenUp(base);
+    check(
+      page?.includes('id="fixed"') === true &&
+        (await fetch(`${base}demo.js`)).ok &&
+        (await fetch(`${base}demo.css`)).ok,
+      "demo serves its page, script and styles",
+    );
+  } finally {
+    demo.kill();
+  }
 
   // 6. The dashboard, served from the installed package.
   const port = await freePort();

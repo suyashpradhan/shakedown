@@ -26,10 +26,36 @@ describe("README", () => {
     expect(statSync(gif).size).toBeLessThan(5 * 1024 * 1024);
   });
 
-  it("starts with init, then doctor, check and view, as npm users run them", () => {
+  it("offers the demo and free plan before the first paid smoke check", () => {
+    const commands = shellBlocks(read("README.md")).join("\n");
+    expect(commands).toMatch(/pnpm shakedown demo[\s\S]*check .* --dry-run[\s\S]*check .* --smoke/);
+  });
+
+  it("uses the same published version in the npm guide and in CI", () => {
+    const version = JSON.parse(read("examples/library/package.json")).dependencies[
+      "@shakedownhq/shakedown"
+    ];
+    const cli = `npx @shakedownhq/shakedown@${version}`;
+    expect(read("examples/github-actions/shakedown.yml")).toContain(
+      `SHAKEDOWN_VERSION: ${version}\n`,
+    );
+    const action = read("docs/github-action.md");
+    expect(action).toMatch(/uses: suyashpradhan\/shakedown\/action@[0-9a-f]{40}\n/);
+    expect(action).toContain(`version: "${version}"`);
+    for (const page of [
+      ...NPM_PAGES,
+      "docs/github-action.md",
+      "examples/github-actions/README.md",
+    ]) {
+      for (const block of shellBlocks(read(page))) {
+        for (const invocation of block.matchAll(/npx @shakedownhq\/shakedown\S*/g)) {
+          expect(invocation[0], page).toBe(cli);
+        }
+      }
+    }
     const commands = shellBlocks(read("README.md")).join("\n");
     const order = ["init", "doctor", "check", "view"].map((command) =>
-      commands.indexOf(`npx @shakedownhq/shakedown ${command}`),
+      commands.indexOf(`${cli} ${command}`),
     );
     expect(order.every((index) => index >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);

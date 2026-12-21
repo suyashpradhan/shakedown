@@ -353,6 +353,181 @@ describe("shakedown check", () => {
   const check = (h: ReturnType<typeof harness>, ...args: string[]) =>
     run(["node", "shakedown", "check", "https://open-meteo.test/en/docs", ...args], h.io, h.deps);
 
+  it("previews the real defaults without requiring keys, Docker or a check", async () => {
+    const h = harness({}, false, {
+      resolveSecrets: () => {
+        throw new Error("must not require credentials");
+      },
+      readEnvFile: () => ({ OPENROUTER_API_KEY: "sk-or-fake-keep-private" }),
+    });
+    expect(await check(h, "--dry-run")).toBe(0);
+    expect(h.out()).toContain("up to 18 agent runs");
+    expect(h.out()).toContain("OPENROUTER_API_KEY (ok)");
+    expect(h.out()).toContain("budget $5");
+    expect(h.out()).not.toContain("keep-private");
+    expect(h.order).toEqual([]);
+  });
+
+  it("omits credentials and query strings and reports missing keys in a preview", async () => {
+    const h = harness({ secrets: [{ env: "DEMO_MISSING_TEST_SECRET", hosts: ["api.test"] }] });
+    const url = "https://user:private@docs.test/guide?token=private#private";
+    expect(
+      await run(["node", "shakedown", "check", url, "--dry-run", "--json"], h.io, h.deps),
+    ).toBe(0);
+    expect(h.out() + h.err()).not.toContain("private");
+    const { plan } = JSON.parse(h.out());
+    expect(plan.target).toBe("https://docs.test/guide");
+    expect(plan.keys).toContainEqual({ name: "DEMO_MISSING_TEST_SECRET", state: "missing" });
+    expect(plan.maxVerificationRuns).toBeGreaterThan(0);
+    expect(h.order).toEqual([]);
+  });
+
+  it("previews selected models, config and flags without serializing the environment", async () => {
+    const h = harness(
+      {
+        repeats: 5,
+        judge: {},
+        secrets: [{ env: "TEST_SHAKEDOWN_PRODUCT_KEY", hosts: ["api.test"] }],
+      },
+      true,
+      {
+        readEnvFile: () => ({ TEST_SHAKEDOWN_PRODUCT_KEY: "sk_test_fake_private" }),
+      },
+    );
+    expect(
+      await check(
+        h,
+        "--dry-run",
+        "--json",
+        "--models",
+        "one,two",
+        "-n",
+        "3",
+        "--budget",
+        "2",
+        "--no-fix",
+      ),
+    ).toBe(0);
+    expect(h.out()).not.toContain("sk_test_fake_private");
+    const result = JSON.parse(h.out());
+    expect(result).toMatchObject({
+      ok: true,
+      command: "check",
+      dryRun: true,
+      plan: {
+        tasks: 3,
+        repeats: 5,
+        runs: 30,
+        budgetUsd: 2,
+        estimatedCostUsd: null,
+        maxVerificationRuns: 0,
+        destinations: ["open-meteo.test", "openrouter.ai", "api.test"],
+        models: [{ id: "one" }, { id: "two" }],
+        helpers: { judge: {}, classifier: {}, generator: {} },
+      },
+    });
+    expect(result.plan.keys).toContainEqual({ name: "TEST_SHAKEDOWN_PRODUCT_KEY", state: "ok" });
+    expect(result.plan.helpers.fixer).toBeUndefined();
+    expect(h.order).toEqual([]);
+  });
+
+  it("previews committed tasks and runs only the first one with --smoke", async () => {
+    const tasks = ["first", "second"].map(
+      (id) => ({ manifest: { id, hosts: ["task.test"] } }) as never,
+    );
+    const h = harness({ repeats: 5, judge: {}, models: [HAIKU, { ...HAIKU, id: "other" }] }, true, {
+      loadTasks: () => tasks,
+    });
+    expect(await check(h, "--dry-run", "--tasks-dir", "--json")).toBe(0);
+    expect(JSON.parse(h.out()).plan).toMatchObject({
+      runs: 20,
+      tasks: 2,
+      taskIds: ["first", "second"],
+      destinations: ["open-meteo.test", "openrouter.ai", "task.test"],
+    });
+    expect(h.order).toEqual([]);
+    expect(await check(h, "--smoke", "--tasks-dir")).toBe(0);
+    expect(h.order).toEqual(["docker", "check"]);
+    expect(h.calls.session[0]).toMatchObject({
+      count: 1,
+      models: [HAIKU],
+      repeats: 1,
+      tasks: [tasks[0]],
+      budgetUsd: 1,
+      judge: false,
+      analyze: false,
+      fix: false,
+      verify: false,
+    });
+    expect(h.out()).toContain("Setup worked");
+    expect(h.out()).toContain(
+      "shakedown check https://open-meteo.test/en/docs --tasks-dir --budget 1",
+    );
+  });
+
+  it("combines a dry run with smoke and respects an explicit model and budget", async () => {
+    const h = harness({ repeats: 4, judge: {} }, true);
+    const args = ["--smoke", "--models", "example/one", "--budget", "0.45"];
+    expect(await check(h, ...args, "--dry-run", "--json")).toBe(0);
+    expect(JSON.parse(h.out()).plan).toMatchObject({
+      smoke: true,
+      runs: 1,
+      budgetUsd: 0.45,
+      models: [{ id: "example/one" }],
+      helpers: { generator: {} },
+      maxVerificationRuns: 0,
+    });
+    expect(h.order).toEqual([]);
+    expect(await check(h, ...args)).toBe(0);
+    expect(h.calls.session[0]).toMatchObject({
+      models: [{ id: "example/one" }],
+      repeats: 1,
+      budgetUsd: 0.45,
+      count: 1,
+      judge: false,
+      analyze: false,
+      fix: false,
+      verify: false,
+    });
+  });
+
+  it("separates setup from a failed task and keeps options in the next command", async () => {
+    const h = harness({}, false, {
+      loadTasks: () => [{ manifest: { id: "first", hosts: [] } } as never],
+      runCheckSession: async () => ({ check: session({ passRate: 0 }), dir: DIR }),
+    });
+    expect(await check(h, "--smoke", "--tasks-dir", "team docs", "--budget", "0.5")).toBe(0);
+    expect(h.out()).toContain("Setup worked");
+    expect(h.out()).toContain("--tasks-dir 'team docs' --budget 0.5");
+    const privateUrl = harness();
+    expect(
+      await run(
+        ["node", "shakedown", "check", "https://docs.test/?private=1", "--smoke"],
+        privateUrl.io,
+        privateUrl.deps,
+      ),
+    ).toBe(0);
+    expect(privateUrl.out()).toContain("set --budget explicitly");
+    expect(privateUrl.out()).not.toContain("private=1");
+    const error = harness({}, false, {
+      runCheckSession: async () => ({ check: session({ passRate: null }), dir: DIR }),
+    });
+    expect(await check(error, "--smoke", "--json")).toBe(ExitCode.EnvironmentError);
+    expect(JSON.parse(error.out())).toMatchObject({ smoke: true, setupOk: false });
+  });
+
+  it("rejects conflicting smoke settings and malformed URLs before starting a check", async () => {
+    const h = harness();
+    for (const args of [["--models", "one,two"], ["-r", "2"], ["-n", "3"], ["--judge"]]) {
+      expect(await check(h, "--smoke", ...args)).toBe(2);
+    }
+    expect(await run(["node", "shakedown", "check", "https://", "--dry-run"], h.io, h.deps)).toBe(
+      2,
+    );
+    expect(h.calls.config).toEqual([]);
+    expect(h.order).toEqual([]);
+  });
+
   it("runs committed tasks with --tasks-dir: a folder given, or the config's tasksDir (ADR 0076)", async () => {
     const loads: string[] = [];
     const task = { dir: "/t/a", manifest: { id: "a" }, prompt: "", hash: "h" } as never;

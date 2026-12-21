@@ -81,10 +81,7 @@ Some startups are starting to run agents against docs too. We haven't compared o
 
 ## How teams use it
 
-Today: one package, `@shakedownhq/shakedown`, configured in TypeScript, YAML or JSON, for both the command (`npx @shakedownhq/shakedown check <docs URL>`) and the API (`import { createShakedown } from "@shakedownhq/shakedown"`), with Node and a container engine. Planned ([roadmap](roadmap.md), Phase 8):
-
-- **No Node needed:** a GitHub Action (`uses: suyashpradhan/shakedown/action@v0`) that comments on docs pull requests, and a container image for other CI systems and local runs.
-- **Docs for any language:** sandboxes with Python, Go or React toolchains, so agents can write and run code in the language your docs are for.
+Install [one npm package](getting-started.md) for the command line and [library](api.md). Try the [recorded demo](../README.md#try-the-recorded-demo) for free. Real checks use a container engine and support Node, Python, Go and React toolchains. Teams can also run committed tasks against preview deployments using the [GitHub Action](github-action.md).
 
 ## What it isn't (yet)
 
