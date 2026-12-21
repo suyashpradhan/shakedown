@@ -297,10 +297,21 @@ jobs:
 
       - name: Verify the published CLI and demo on both platforms
         env:
-          IMAGE: ${{ steps.build.outputs.name }}@${{ steps.build.outputs.digest }}
+          INDEX: ${{ steps.build.outputs.name }}@${{ steps.build.outputs.digest }}
           VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
         run: |
+          set -euo pipefail
+          # Docker's classic image store cannot load two platforms under the
+          # same index digest. Pull each child manifest by its own digest.
+          manifest="$(docker buildx imagetools inspect "$INDEX" --raw)"
           for platform in linux/amd64 linux/arm64; do
+            digest="$(jq -er --arg platform "$platform" '
+              [.manifests[] | select((.platform.os + "/" + .platform.architecture) == $platform) | .digest]
+              | select(length == 1) | .[0] | select(test("^sha256:[a-f0-9]{64}$"))
+            ' <<< "$manifest")"
+            IMAGE="${INDEX%@*}@$digest"
+            echo "Testing $platform at $digest"
             test "$(docker run --rm --pull=always --platform "$platform" "$IMAGE" --version)" = "$VERSION"
             docker run --rm --platform "$platform" "$IMAGE" demo --json |
               node -e 'const j = JSON.parse(require("fs").readFileSync(0, "utf8")); require("assert")(j.ok && j.recorded && j.check.passed === 4)'
