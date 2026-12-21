@@ -61,7 +61,7 @@ describe("examples/github-actions/shakedown.yml", () => {
   });
 
   it("pins Shakedown to an exact version", () => {
-    expect(example.env.SHAKEDOWN_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(example.env.SHAKEDOWN_VERSION).toMatch(/^\d+\.\d+\.\d+(-rc\.\d+)?$/);
     const run = steps.find((step) => step.run?.includes("@shakedownhq/shakedown"))?.run;
     expect(run).toContain('"@shakedownhq/shakedown@${SHAKEDOWN_VERSION}" check');
   });

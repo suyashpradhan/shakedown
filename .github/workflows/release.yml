@@ -246,10 +246,30 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # `uses: suyashpradhan/shakedown/action@v0` follows each 0.x release.
-      - name: Point v<major> at this release
+      # A prerelease or a stale rerun must never move the stable Action tag.
+      - name: Check that npm latest matches this release
+        id: published
+        shell: bash
         run: |
           version="$(node -p "require('./packages/shakedown/package.json').version")"
-          tag="v${version%%.*}"
+          if [[ ! "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "::error::Refusing to move the stable Action tag for $version"
+            exit 1
+          fi
+          for attempt in 1 2 3 4; do
+            latest="$(npm view @shakedownhq/shakedown@latest version --prefer-online --fetch-retries=0 --fetch-timeout=10000)" || latest=""
+            if [[ "$latest" == "$version" ]]; then
+              echo "tag=v${version%%.*}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::npm latest is ${latest:-unavailable}, expected $version. Check npm before retrying this job."
+          exit 1
+
+      - name: Point v<major> at this release
+        env:
+          tag: ${{ steps.published.outputs.tag }}
+        run: |
           git tag --force "$tag"
           git push --force origin "refs/tags/$tag"

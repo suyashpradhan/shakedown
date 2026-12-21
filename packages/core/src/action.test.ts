@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -417,7 +417,7 @@ describe("the check step", () => {
         `import { appendFileSync, writeFileSync } from "node:fs";`,
         `const args = process.argv.slice(2);`,
         `if (args[0] === "share") {`,
-        `  appendFileSync(${JSON.stringify(argsFile + ".share")}, JSON.stringify(args) + "\\n");`,
+        `  appendFileSync(${JSON.stringify(`${argsFile}.share`)}, JSON.stringify(args) + "\\n");`,
         `  if (${JSON.stringify(shareFails)}) process.exit(1);`,
         `  process.stdout.write(JSON.stringify({ ok: true, path: "/w/.shakedown/shares/" + args[1] + ".json" }));`,
         `} else {`,
@@ -525,6 +525,44 @@ describe("the check step", () => {
     expect((run as { code?: number }).code).toBe(1);
     expect(run.stdout).toContain("::error title=Shakedown::the tasks folder has no tasks");
   });
+});
+
+describe("Action CLI install", () => {
+  it.each(["0.2.0-rc.2", "0.2.0-rc.0"])(
+    "checks the binary on PATH (%s) against an exact pin",
+    (installed) => {
+      const dir = mkdtempSync(join(tmpdir(), "action-install-"));
+      try {
+        const file = join(dir, "env");
+        writeFileSync(file, "");
+        const result = spawnSync(
+          "bash",
+          [
+            "-c",
+            `npm() { return 0; }
+shakedown() { echo "$INSTALLED"; }
+source "$GITHUB_ACTION_PATH/install.sh"`,
+          ],
+          {
+            encoding: "utf8",
+            env: {
+              PATH: process.env.PATH,
+              GITHUB_ACTION_PATH: ACTION,
+              GITHUB_ENV: file,
+              INPUT_VERSION: "0.2.0-rc.2",
+              INSTALLED: installed,
+            },
+          },
+        );
+        const matches = installed === "0.2.0-rc.2";
+        expect(result.status).toBe(matches ? 0 : 1);
+        expect(readFileSync(file, "utf8")).toBe(matches ? "SHAKEDOWN_BIN=shakedown\n" : "");
+        expect(result.stdout).toContain(matches ? "Running Shakedown" : "Expected CLI");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe("action.yml", () => {

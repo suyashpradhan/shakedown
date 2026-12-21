@@ -12,6 +12,13 @@ fi
 if npm view "@shakedownhq/shakedown@$version" version >/dev/null 2>&1; then
   echo "Installing @shakedownhq/shakedown@$version from npm"
   npm install --global --no-fund --no-audit "@shakedownhq/shakedown@$version"
+  # A different shakedown earlier on PATH would silently run the wrong CLI.
+  installed="$(shakedown --version)"
+  if [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?$ && "$installed" != "$version" ]]; then
+    echo "::error title=Shakedown::Expected CLI $version but found $installed on PATH"
+    exit 1
+  fi
+  echo "Running Shakedown $installed"
   echo "SHAKEDOWN_BIN=shakedown" >> "$GITHUB_ENV"
 elif [ -n "${INPUT_VERSION:-}" ]; then
   echo "::error title=Shakedown::@shakedownhq/shakedown@$version isn't on npm"

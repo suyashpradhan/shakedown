@@ -4,6 +4,7 @@ Shakedown's GitHub Action runs your committed tasks against a pull request's doc
 
 - **the Shakedown Score**, and its change from the base branch;
 - **why agents failed**, grouped into findings with the page to fix;
+- **passes where the agent worked around wrong docs** by following the package source ([ADR 0078](decisions/0078-passes-that-worked-around-the-docs.md))
 - **errors agents had to recover from**: passes where the API refused a request first (a missing header, an amount in the wrong unit) and the agent learned from the error what the page should have said ([ADR 0079](decisions/0079-pilot-findings.md));
 - **fixes it wrote and tested**: each with its diff and how much it raised the pass rate;
 - **tasks that may not catch a docs change**, collapsed: committed tasks whose prompts name what their docs pages teach ([ADR 0077](decisions/0077-prompts-must-not-name-what-the-docs-teach.md)).
@@ -12,14 +13,20 @@ The comment updates in place on every new commit, and shows the previous commit'
 
 A live example: [suyashpradhan/shakedown-demo-docs](https://github.com/suyashpradhan/shakedown-demo-docs), the docs of a small React component library.
 
+## Versions
+
+The example pins the Action code to a commit and its CLI to the same published release candidate as the [npm quick start](../README.md#run-a-published-version-with-npm). The `version` input selects the CLI. The `uses` reference selects the Action's comment renderer. A newer CLI alone cannot update that renderer. The initial `v0` tag predates workaround reporting.
+
+For a stable release, use `suyashpradhan/shakedown/action@v0` once the [release workflow](releasing.md) has moved it to that release, and omit `version` to follow the bundled manifest.
+
 ## Set it up
 
 1. **Commit tasks.** Write them from your docs once, read them, and commit the folder:
 
    ```bash
-   npx @shakedownhq/shakedown init
-   npx @shakedownhq/shakedown generate https://docs.example.com/
-   npx @shakedownhq/shakedown review
+   npx @shakedownhq/shakedown@0.2.0-rc.2 init
+   npx @shakedownhq/shakedown@0.2.0-rc.2 generate https://docs.example.com/
+   npx @shakedownhq/shakedown@0.2.0-rc.2 review
    ```
 
    They go to the config's `tasksDir` (`tasks/` by default). Committed tasks are the point: every pull request runs the same tasks, so a change in score means a change in the docs, not in the tasks.
@@ -44,8 +51,9 @@ A live example: [suyashpradhan/shakedown-demo-docs](https://github.com/suyashpra
        steps:
          - uses: actions/checkout@v4
          # …get your preview's URL, e.g. from your docs host's deploy step
-         - uses: suyashpradhan/shakedown/action@v0
+         - uses: suyashpradhan/shakedown/action@6d211c4af9d7bbd93c110adeb9e8945686248cc4
            with:
+             version: "0.2.0-rc.2"
              url: ${{ steps.preview.outputs.url }}
              budget: "2"
            env:
@@ -77,7 +85,7 @@ The runner needs Docker, which GitHub's Ubuntu runners have.
 | `fail-on-drop` | never | Fail the job when the score drops this many points from the base branch's |
 | `comment` | `true` | `false` writes only the job summary |
 | `baseline-artifact` | `shakedown-baseline` | The artifact a push to the base branch saves its result in |
-| `version` | the Action's own | The `@shakedownhq/shakedown` version to run |
+| `version` | the Action's own | The `@shakedownhq/shakedown` version to run. Use an exact version for reproducible checks |
 | `github-token` | `github.token` | Needs `pull-requests: write` and `actions: read` |
 
 Outputs: `score`, `score-change`, `pass-rate` and `comment-url`.

@@ -35,7 +35,7 @@ concurrency:
 env:
   DOCS_URL: https://docs.example.com # your docs site
   # Pinned, so a new release never changes your results without you choosing it.
-  SHAKEDOWN_VERSION: 0.2.0
+  SHAKEDOWN_VERSION: 0.2.0-rc.2
 
 jobs:
   check:

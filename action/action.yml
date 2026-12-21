@@ -5,12 +5,7 @@ branding:
   icon: check-circle
   color: green
 
-# ADR 0076. Use it as:
-#   - uses: suyashpradhan/shakedown/action@v0
-#     with:
-#       url: ${{ steps.preview.outputs.url }}
-#     env:
-#       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+# ADR 0076. See docs/github-action.md for the matching Action and CLI pins.
 #
 # Keys come from the job's env, as with the CLI: the sandbox only ever sees
 # placeholders. See docs/github-action.md.
