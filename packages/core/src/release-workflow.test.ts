@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,8 +47,17 @@ const job = (name: string): Job => {
 const stepIndex = (j: Job, test: (step: Step) => boolean): number => j.steps.findIndex(test);
 
 describe("release workflow", () => {
-  it("runs only on pushes to main, one at a time, never cancelled", () => {
-    expect(workflow.on).toEqual({ push: { branches: ["main"] } });
+  it("limits automated releases to main pushes and separates recovery operations", () => {
+    expect(Object.keys(workflow.on)).toEqual(["push", "workflow_dispatch"]);
+    expect(workflow.on.push).toEqual({ branches: ["main"] });
+    expect(job("version").if).toBe("github.event_name == 'push'");
+    expect(job("check-npm").if).toContain("github.event_name == 'workflow_dispatch'");
+    expect(job("check-npm").if).toContain("github.ref == 'refs/heads/main'");
+    expect(job("check-npm").if).toContain("inputs.operation == 'check-npm'");
+    expect(job("check-npm").permissions).toEqual({ contents: "read", "id-token": "write" });
+    expect(job("check-npm").steps.flatMap((s) => (s.run ? [s.run] : []))).toEqual([
+      "node scripts/check-npm-trust.mjs",
+    ]);
     expect(workflow.concurrency["cancel-in-progress"]).toBe(false);
   });
 
@@ -59,13 +68,14 @@ describe("release workflow", () => {
     expect(job("publish").permissions).toEqual({ contents: "write", "id-token": "write" });
   });
 
-  it("can publish to npm only from the publish job, behind the npm environment", () => {
+  it("keeps both npm identity exchanges behind the npm environment", () => {
     // npm's trusted publishers name the npm environment, so an id token from
     // any other job can't publish. The image job's signs its attestation.
     const withToken = Object.entries(jobs).filter(
       ([, j]) => j.permissions?.["id-token"] !== undefined,
     );
-    expect(withToken.map(([name]) => name)).toEqual(["publish", "image"]);
+    expect(withToken.map(([name]) => name)).toEqual(["check-npm", "publish", "image"]);
+    expect(job("check-npm").environment).toBe("npm");
     expect(job("publish").environment).toBe("npm");
     expect(job("image").environment).toBeUndefined();
   });
@@ -128,11 +138,20 @@ describe("release workflow", () => {
     );
     expect(fetched).toBeGreaterThan(-1);
     expect(checked).toBeGreaterThan(fetched);
-    expect(published).toBeGreaterThan(checked);
+    const trust = stepIndex(publish, (s) => s.run === "node scripts/check-npm-trust.mjs");
+    expect(trust).toBeGreaterThan(checked);
+    expect(published).toBeGreaterThan(trust);
   });
 
-  it("publishes the image and moves the Action's tag only after npm, with only what each needs (ADR 0076)", () => {
+  it("guards image recovery and limits automatic delivery to successful npm runs (ADR 0076)", () => {
     expect(job("image").needs).toBe("publish");
+    expect(job("image").if).toContain("github.ref == 'refs/heads/main'");
+    expect(job("image").if).toContain(
+      "github.event_name == 'push' && needs.publish.result == 'success'",
+    );
+    expect(job("image").if).toContain(
+      "github.event_name == 'workflow_dispatch' && inputs.operation == 'image'",
+    );
     expect(job("image").permissions).toEqual({
       contents: "read",
       packages: "write",
@@ -144,6 +163,9 @@ describe("release workflow", () => {
       .join("\n");
     expect(image).toContain("--file container/Dockerfile");
     expect(image).toContain("--platform linux/amd64,linux/arm64");
+    expect(image).toContain("org.opencontainers.image.revision=$REVISION");
+    expect(image).toContain("for platform in linux/amd64 linux/arm64");
+    expect(image).toContain('"$IMAGE" demo --json');
     expect(image).toMatch(/tonistiigi\/binfmt@sha256:[0-9a-f]{64}/);
     expect(
       job("image").steps.some((s) => s.uses?.startsWith("actions/attest-build-provenance@")),
@@ -181,6 +203,90 @@ ${action.steps[guard]?.run}`;
     });
     expect(result.status).toBe(tag ? 0 : 1);
     expect(readFileSync(output, "utf8").trim()).toBe(tag);
+  });
+
+  it("accepts only a reachable stable tag at npm latest for manual image recovery", () => {
+    const image = job("image");
+    const commit = stepIndex(image, (s) => s.run?.includes("git merge-base") === true);
+    const latest = stepIndex(image, (s) => s.run?.includes("npm view") === true);
+    const login = stepIndex(image, (s) => s.run?.includes("docker login") === true);
+    expect(commit).toBeGreaterThan(-1);
+    expect(latest).toBeGreaterThan(commit);
+    expect(login).toBeGreaterThan(latest);
+    const sha = "a".repeat(40);
+    const dir = mkdtempSync(join(tmpdir(), "image-guard-"));
+    temps.push(dir);
+    const script = `git() {
+      case "$1" in
+        merge-base) test "$3" = "$ANCESTOR";;
+        checkout) test "$2" = --detach;;
+        rev-parse) if [[ "$2" == HEAD ]]; then echo "$IMAGE_COMMIT"; else echo "$TAG"; fi;;
+        *) return 1;;
+      esac
+    }
+    node() { echo "$VERSION"; }
+    npm() { echo "$LATEST"; }
+    ${image.steps[commit]?.run}
+    ${image.steps[latest]?.run}`;
+    const run = (patch: NodeJS.ProcessEnv) =>
+      spawnSync("bash", ["-ec", script], {
+        env: {
+          GITHUB_EVENT_NAME: "workflow_dispatch",
+          GITHUB_OUTPUT: join(dir, "out"),
+          GITHUB_SHA: "b".repeat(40),
+          IMAGE_COMMIT: sha,
+          TAG: sha,
+          ANCESTOR: sha,
+          VERSION: "0.2.0",
+          LATEST: "0.2.0",
+          ...patch,
+        },
+      }).status;
+    expect(run({})).toBe(0);
+    for (const patch of [
+      { IMAGE_COMMIT: "main" },
+      { TAG: "wrong" },
+      { ANCESTOR: "wrong" },
+      { LATEST: "0.2.1" },
+      { VERSION: "0.2.0-rc.2", LATEST: "0.2.0-rc.2" },
+    ]) {
+      expect(run(patch)).toBe(1);
+    }
+  });
+
+  it("checks every npm identity exchange without sending package data or leaking credentials", () => {
+    const module = join(ROOT, "scripts", "check-npm-trust.mjs");
+    const script = `
+      import { checkTrust } from "./scripts/check-npm-trust.mjs";
+      import assert from "node:assert/strict";
+      const calls = [];
+      const env = { ACTIONS_ID_TOKEN_REQUEST_URL: "https://example.test/oidc?foo=bar", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "test-bearer" };
+      const request = async (url, options) => {
+        assert.equal(options.redirect, "error");
+        assert.equal(options.body, undefined);
+        if (url instanceof URL) {
+          assert.equal(url.searchParams.get("audience"), "npm:registry.npmjs.org");
+          assert.equal(url.searchParams.get("foo"), "bar");
+          assert.equal(options.headers.Authorization, "Bearer test-bearer");
+          return Response.json({value:"test-identity"});
+        }
+        assert.equal(options.method, "POST");
+        assert.equal(options.headers.Authorization, "Bearer test-identity");
+        calls.push(url);
+        return url.endsWith("schemas") ? new Response("test-secret", {status:404}) : Response.json({token:"test-secret"}, {status:201});
+      };
+      await assert.rejects(checkTrust(["@org/schemas","@org/cli"], env, request), new RegExp("@org/schemas .*404"));
+      assert.deepEqual(calls, ["schemas","cli"].map(name => "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/%40org%2F" + name));
+      await assert.rejects(checkTrust(["@org/cli"], {}, request), /id-token/);
+    `;
+    expect(existsSync(module)).toBe(true);
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("@org/cli");
+    expect(result.stdout + result.stderr).not.toMatch(/test-(secret|bearer|identity)/);
   });
 
   it("never publishes from the version job", () => {
