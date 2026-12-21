@@ -8,7 +8,7 @@
 | [`library/`](library/) | Checking a docs site from code with `createShakedown().check()`: progress events, the report as JSON, a score threshold, Ctrl+C |
 | [`github-actions/`](github-actions/) | A workflow that checks your docs every week and keeps the report |
 
-To start your own project, run `npx @shakedownhq/shakedown@0.2.0-rc.2 init` in an empty folder ([getting started](../docs/getting-started.md)).
+To start your own project, run `npx @shakedownhq/shakedown@0.2.0 init` in an empty folder ([getting started](../docs/getting-started.md)).
 
 ## The task projects
 
@@ -17,7 +17,7 @@ Each has a config, task folders, and a reference solution for every task. All us
 Outside this repository, copy a project's folder and run it with the published command:
 
 ```bash
-npx @shakedownhq/shakedown@0.2.0-rc.2 run --config shakedown.config.ts -r 1
+npx @shakedownhq/shakedown@0.2.0 run --config shakedown.config.ts -r 1
 ```
 
 ### Running them from the repository

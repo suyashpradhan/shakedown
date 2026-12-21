@@ -15,18 +15,18 @@ A live example: [suyashpradhan/shakedown-demo-docs](https://github.com/suyashpra
 
 ## Versions
 
-The example pins the Action code to a commit and its CLI to the same published release candidate as the [npm quick start](../README.md#run-a-published-version-with-npm). The `version` input selects the CLI. The `uses` reference selects the Action's comment renderer. A newer CLI alone cannot update that renderer. The initial `v0` tag predates workaround reporting.
+The example pins the Action to the [0.2.0 release commit](https://github.com/suyashpradhan/shakedown/commit/12b066e63f72492c3d744fc48046dfcf3d2c970d) and the CLI to the same version as the [npm quick start](../README.md#try-the-recorded-demo). The `uses` reference selects the Action's comment renderer and the `version` input selects its CLI.
 
-For a stable release, use `suyashpradhan/shakedown/action@v0` once the [release workflow](releasing.md) has moved it to that release, and omit `version` to follow the bundled manifest.
+To follow stable 0.x releases automatically, use `suyashpradhan/shakedown/action@v0` and omit the `version` input. The [release workflow](releasing.md) checks the npm version before updating the tag.
 
 ## Set it up
 
 1. **Commit tasks.** Write them from your docs once, read them, and commit the folder:
 
    ```bash
-   npx @shakedownhq/shakedown@0.2.0-rc.2 init
-   npx @shakedownhq/shakedown@0.2.0-rc.2 generate https://docs.example.com/
-   npx @shakedownhq/shakedown@0.2.0-rc.2 review
+   npx @shakedownhq/shakedown@0.2.0 init
+   npx @shakedownhq/shakedown@0.2.0 generate https://docs.example.com/
+   npx @shakedownhq/shakedown@0.2.0 review
    ```
 
    They go to the config's `tasksDir` (`tasks/` by default). Committed tasks are the point: every pull request runs the same tasks, so a change in score means a change in the docs, not in the tasks.
@@ -51,9 +51,9 @@ For a stable release, use `suyashpradhan/shakedown/action@v0` once the [release 
        steps:
          - uses: actions/checkout@v4
          # …get your preview's URL, e.g. from your docs host's deploy step
-         - uses: suyashpradhan/shakedown/action@6d211c4af9d7bbd93c110adeb9e8945686248cc4
+         - uses: suyashpradhan/shakedown/action@12b066e63f72492c3d744fc48046dfcf3d2c970d
            with:
-             version: "0.2.0-rc.2"
+             version: "0.2.0"
              url: ${{ steps.preview.outputs.url }}
              budget: "2"
            env:

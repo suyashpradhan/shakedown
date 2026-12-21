@@ -8,48 +8,39 @@ Shakedown runs coding agents against your docs in a sandbox. It shows where they
 
 ## Try the recorded demo
 
-Use Node.js 22.18+ and pnpm. The demo and preview need no Docker, API key or model spend. These commands are in this checkout and will ship in the next release. The published release candidate below predates them.
+With Node.js 22.18 or newer, run the demo from any empty directory. It needs no Docker, project, API key or model spend.
 
 ```bash
-git clone https://github.com/suyashpradhan/shakedown.git
-cd shakedown
-pnpm install --frozen-lockfile
-pnpm shakedown demo
+npx @shakedownhq/shakedown@0.2.0 demo
 ```
 
-Click **Apply fix** to see the badge change. Press Ctrl+C in the terminal to stop the server. Replace the example URL to preview your own check.
+Click **Apply fix** to see the badge turn red. Press Ctrl+C in the terminal to stop the server. For a headless preview, add `--json` to print the recorded results and exit.
+
+## Check your docs
+
+Replace the URL to preview a check for free. Shakedown shows the run count, models, destinations, budget and required keys.
 
 ```bash
-pnpm shakedown check https://docs.example.com --dry-run
+npx @shakedownhq/shakedown@0.2.0 check https://docs.example.com --dry-run
 ```
 
-A preview prints the run count, models, budget and required keys. To try one real task, start Docker, set `OPENROUTER_API_KEY` and run the following command. It can spend money. The default smoke budget is $1, and the final call can take you over it.
+For a real run, start a Docker-compatible engine and get an [OpenRouter key](https://openrouter.ai/keys). Initialize your docs project, copy `.env.example` to `.env` and add the key there.
 
 ```bash
-pnpm shakedown check https://docs.example.com --smoke
+npx @shakedownhq/shakedown@0.2.0 init
 ```
 
-A smoke check skips judging, analysis, fixes and verification. Drop `--smoke` for repeated runs and measured fixes. See the [command reference](docs/cli.md#shakedown-check-url) for details.
-
-## Run a published version with npm
-
-The commands below pin the same [release candidate](https://www.npmjs.com/package/@shakedownhq/shakedown/v/0.2.0-rc.2) as the [GitHub Action guide](docs/github-action.md). Use the full scoped package name. An unscoped `npx shakedown` can fetch a different project.
-
-Start in your docs repository with Node.js 22.18+, a running Docker-compatible engine and an [OpenRouter key](https://openrouter.ai/keys).
+A smoke check tries one task once. It makes paid model calls and uses a $1 default budget. The final call can take you over the budget.
 
 ```bash
-npx @shakedownhq/shakedown@0.2.0-rc.2 init
+npx @shakedownhq/shakedown@0.2.0 doctor
+npx @shakedownhq/shakedown@0.2.0 check https://docs.example.com --smoke
+npx @shakedownhq/shakedown@0.2.0 view
 ```
 
-Copy `.env.example` to `.env`, add your key and replace the URL. The first check builds the sandbox images. The example requests one task and one repeat, with a $1 budget. Running a check makes paid model calls.
+Drop `--smoke` for repeated runs, analysis, fixes and experiments. [Getting started](docs/getting-started.md) walks through a full check.
 
-```bash
-npx @shakedownhq/shakedown@0.2.0-rc.2 doctor
-npx @shakedownhq/shakedown@0.2.0-rc.2 check https://docs.example.com -n 1 -r 1 --budget 1 --no-judge --no-analyze --no-fix --no-verify
-npx @shakedownhq/shakedown@0.2.0-rc.2 view
-```
-
-[Getting started](docs/getting-started.md) walks through a full check. The local dashboard opens on `127.0.0.1`.
+The commands pin [Shakedown 0.2.0](https://www.npmjs.com/package/@shakedownhq/shakedown/v/0.2.0) to match the [GitHub Action example](docs/github-action.md). Use the full scope. Unscoped `npx shakedown` can fetch a different project.
 
 ## A full report
 
