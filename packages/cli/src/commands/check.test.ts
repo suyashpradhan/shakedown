@@ -421,6 +421,7 @@ describe("shakedown check", () => {
         budgetUsd: 2,
         estimatedCostUsd: null,
         maxVerificationRuns: 0,
+        destinations: ["open-meteo.test", "openrouter.ai", "api.test"],
         models: [{ id: "one" }, { id: "two" }],
         helpers: { judge: {}, classifier: {}, generator: {} },
       },
@@ -431,7 +432,9 @@ describe("shakedown check", () => {
   });
 
   it("previews committed tasks and runs only the first one with --smoke", async () => {
-    const tasks = ["first", "second"].map((id) => ({ manifest: { id } }) as never);
+    const tasks = ["first", "second"].map(
+      (id) => ({ manifest: { id, hosts: ["task.test"] } }) as never,
+    );
     const h = harness({ repeats: 5, judge: {}, models: [HAIKU, { ...HAIKU, id: "other" }] }, true, {
       loadTasks: () => tasks,
     });
@@ -440,6 +443,7 @@ describe("shakedown check", () => {
       runs: 20,
       tasks: 2,
       taskIds: ["first", "second"],
+      destinations: ["open-meteo.test", "openrouter.ai", "task.test"],
     });
     expect(h.order).toEqual([]);
     expect(await check(h, "--smoke", "--tasks-dir")).toBe(0);
@@ -455,7 +459,10 @@ describe("shakedown check", () => {
       fix: false,
       verify: false,
     });
-    expect(h.out()).toContain("without --smoke");
+    expect(h.out()).toContain("Setup worked");
+    expect(h.out()).toContain(
+      "shakedown check https://open-meteo.test/en/docs --tasks-dir --budget 1",
+    );
   });
 
   it("combines a dry run with smoke and respects an explicit model and budget", async () => {
@@ -482,6 +489,31 @@ describe("shakedown check", () => {
       fix: false,
       verify: false,
     });
+  });
+
+  it("separates setup from a failed task and keeps options in the next command", async () => {
+    const h = harness({}, false, {
+      loadTasks: () => [{ manifest: { id: "first", hosts: [] } } as never],
+      runCheckSession: async () => ({ check: session({ passRate: 0 }), dir: DIR }),
+    });
+    expect(await check(h, "--smoke", "--tasks-dir", "team docs", "--budget", "0.5")).toBe(0);
+    expect(h.out()).toContain("Setup worked");
+    expect(h.out()).toContain("--tasks-dir 'team docs' --budget 0.5");
+    const privateUrl = harness();
+    expect(
+      await run(
+        ["node", "shakedown", "check", "https://docs.test/?private=1", "--smoke"],
+        privateUrl.io,
+        privateUrl.deps,
+      ),
+    ).toBe(0);
+    expect(privateUrl.out()).toContain("set --budget explicitly");
+    expect(privateUrl.out()).not.toContain("private=1");
+    const error = harness({}, false, {
+      runCheckSession: async () => ({ check: session({ passRate: null }), dir: DIR }),
+    });
+    expect(await check(error, "--smoke", "--json")).toBe(ExitCode.EnvironmentError);
+    expect(JSON.parse(error.out())).toMatchObject({ smoke: true, setupOk: false });
   });
 
   it("rejects conflicting smoke settings and malformed URLs before starting a check", async () => {

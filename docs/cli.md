@@ -185,9 +185,9 @@ shakedown check https://docs.example.com --smoke --dry-run --json
 shakedown check https://docs.example.com --smoke
 ```
 
-A preview loads the local config (including executable TypeScript), `.env` and any requested task directory. It reports key names and status only. Missing keys do not block a preview. Bad flags, invalid URLs and malformed config or tasks still fail. A plan shows upper bounds on initial and verification runs. It cannot predict token use or guarantee a cost. The last command makes real calls and can spend money.
+A preview loads the local config (including executable TypeScript), `.env` and any requested task directory. It reports key names and status only. Missing keys do not block a preview. Bad flags, invalid URLs and malformed config or tasks still fail. A plan lists known docs, model, configuration and task hosts in `destinations`. Redirects, package registries and generated tasks can add others. The run counts are upper bounds. It cannot predict token use or guarantee a cost. The last command makes real calls and can spend money.
 
-**One attempt.** With `--smoke`, Shakedown asks for one generated task or selects the first committed task by ID with `--tasks-dir`. It uses the first configured model unless you supply one with `--models`. An explicit `--budget` overrides $1. Multiple models, more than one task or repeat, and `--judge` conflict with smoke mode and exit 2. Task generation and proving the reference solution can still take time and use the budget before an agent runs. Use `--min-pass-rate 1` to require a pass. Drop `--smoke` for a reliability measurement.
+**One attempt.** With `--smoke`, Shakedown asks for one generated task or selects the first committed task by ID with `--tasks-dir`. It uses the first configured model unless you supply one with `--models`. An explicit `--budget` overrides $1. Multiple models, more than one task or repeat, and `--judge` conflict with smoke mode and exit 2. Task generation and proving the reference solution can still take time and use the budget before an agent runs. Use `--min-pass-rate 1` to require a pass. A counted task verdict means the setup worked, even if the task failed. The suggested full check preserves your options and budget. For URLs with credentials, queries or fragments, the CLI omits the suggested command. Drop `--smoke` for a reliability measurement.
 
 A real check needs the models' keys (`OPENROUTER_API_KEY` by default) and Docker, and checks Docker before the first model call.
 
@@ -869,7 +869,7 @@ Every document has `schemaVersion`, `ok` and `durationMs`. On success it also ha
 | `run` | `runs`: each with `runId`, `path`, `taskId`, `agent`, `model`, `repeatIndex`, `exitReason`, `verdict`, `costUsd`, `judgeCostUsd`, `durationMs`. Also `skipped`, `stopReason` and `costUsd` (`agents`, `judge`) |
 | `generate` | `path`, `generation` (`generation.json`) |
 | `check --dry-run` | `dryRun: true`, `plan` with target, mode (`smoke`), task source and count, models, agents, repeats, `runs`, helpers, `maxVerificationRuns`, `budgetUsd`, `estimatedCostUsd` (null when unknown), Docker requirement and key statuses |
-| `check` | `path`, `check` (`check.json`), `smoke: true` for a smoke run, and when they ran `analysis`, `fixes` and `experiments` (the records written by this check) |
+| `check` | `path`, `check` (`check.json`), `smoke: true` and `setupOk` for a smoke run, and when they ran `analysis`, `fixes` and `experiments` (the records written by this check) |
 | `analyze` | `path`, `analysis` (`analysis.json`) |
 | `fix` | `path`, `fixes` (the records written this time) |
 | `verify` | `path`, `experiments` (the records written this time), `costUsd` |

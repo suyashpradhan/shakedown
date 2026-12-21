@@ -27,6 +27,7 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { checkDemoPair } from "./check-demo-pair.mjs";
 
 const root = join(import.meta.dirname, "..");
 const work = mkdtempSync(join(tmpdir(), "shakedown-pack-test-"));
@@ -285,6 +286,9 @@ try {
   );
   check(!doctorOut.includes("MODULE_TYPELESS_PACKAGE_JSON"), "loading it prints no Node warning");
   check(/OPENROUTER_API_KEY is not set/.test(doctorOut), "doctor says the key is missing");
+
+  await checkDemoPair(project);
+  check(true, "the installed detector and the Action renderer handle the Badge example together");
 
   // 5. The library.
   writeFileSync(

@@ -272,10 +272,35 @@ export function registerCheck(program: Command, ctx: CliContext): void {
           durationMs: Date.now() - ctx.startedAt,
         }),
       );
-      if (smoke) io.stdout("For a full check, rerun this command without --smoke.\n");
       ctx.exitCode = checkExitCode(outcome.check, minPassRate);
+      const setupOk =
+        outcome.check.runs.some((run) => run.status !== "error") &&
+        outcome.check.passRate !== null &&
+        ctx.exitCode !== ExitCode.EnvironmentError;
+      if (smoke) {
+        io.stdout(
+          setupOk
+            ? "Setup worked. The task verdict is separate from setup.\n"
+            : "Setup unconfirmed. Check the messages above and run shakedown doctor.\n",
+        );
+        // Preserve explicit options and the small budget. Don't echo credentials
+        // or query strings from a private preview URL into the next command.
+        const target = new URL(url);
+        if (target.username || target.password || target.search || target.hash) {
+          io.stdout("For a full check, rerun without --smoke and set --budget explicitly.\n");
+        } else {
+          const args = program.args.filter((arg) => arg !== "--smoke");
+          if (options.budget === undefined) {
+            const end = args.indexOf("--");
+            args.splice(end < 0 ? args.length : end, 0, "--budget", String(budgetUsd));
+          }
+          io.stdout(
+            `For a full check without --smoke: shakedown ${args.map(shellArg).join(" ")}\n`,
+          );
+        }
+      }
       printJson(ctx, "check", {
-        ...(smoke ? { smoke: true } : {}),
+        ...(smoke ? { smoke: true, setupOk } : {}),
         path: join(outcome.dir, CHECK_FILE),
         check: outcome.check,
         ...(outcome.analysis === undefined ? {} : { analysis: outcome.analysis.analysis }),
@@ -283,6 +308,11 @@ export function registerCheck(program: Command, ctx: CliContext): void {
         ...(outcome.experiments === undefined ? {} : { experiments: outcome.experiments.records }),
       });
     });
+}
+
+/** Quote a copyable argument for a POSIX shell, including paths containing spaces. */
+function shellArg(value: string): string {
+  return /^[a-zA-Z0-9_./:@,=-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 /** `a,b` → model ids, matched to the config's models by `modelsFromIds`. */
