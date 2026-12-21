@@ -44,11 +44,13 @@ describe("--json", () => {
     const h = io();
     expect(await run(["node", "shakedown", "check", "--help", "--json"], h.io)).toBe(0);
     expect(h.out()).toContain("Usage: shakedown check");
-    expect(h.out()).not.toContain("ok");
+    expect(h.out()).toContain("--smoke");
+    expect(h.out()).not.toMatch(/"ok"\s*:/);
   });
 
   it("is offered by every command that isn't interactive", async () => {
     for (const command of [
+      "demo",
       "doctor",
       "run",
       "generate",

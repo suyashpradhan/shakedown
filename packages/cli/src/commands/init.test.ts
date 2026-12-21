@@ -222,6 +222,8 @@ describe("shakedown init", () => {
     expect(out()).toMatch(/Created .*shakedown\.config\.yaml: a commented config to edit/);
     expect(out()).toContain("npx @shakedownhq/shakedown doctor");
     expect(out()).toContain("docs/getting-started.md");
+    expect(out()).toContain("check <docs URL> --dry-run");
+    expect(out()).toContain("check <docs URL> --smoke");
     // After `npx @shakedownhq/shakedown init` there's no `shakedown` command, and
     // `npx shakedown` fetches an unrelated package: every step names the scope.
     const steps = out().split("Next:")[1] ?? "";

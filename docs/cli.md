@@ -14,6 +14,18 @@ Every command, flag and exit code. A command appears under **Available** only on
 
 Running `shakedown` with no arguments prints help and exits 0.
 
+### `shakedown demo`
+
+Explore a [recorded check](https://github.com/suyashpradhan/shakedown-demo-docs/pull/5#issuecomment-7560149695) on `127.0.0.1`. Switch between the documented React prop and the proposed fix to see two precomputed results. The initial four runs and the separate fix experiment have different denominators. No project, Docker, network service or key is needed. The demo never reads your saved reports or loads your config.
+
+| Option | Description |
+|---|---|
+| `-p, --port <n>` | Choose a port from 1 to 65535. Defaults to a free one |
+| `--no-open` | Print the address and serve without opening the browser |
+| `--json` | Print the recorded results and exit without starting a server |
+
+Ctrl+C stops the server. Exits 0 on success or 2 for an invalid port.
+
 ### `shakedown init [dir]`
 
 Starts a project: run it once in an empty folder, or in the repository that holds your docs. It writes only what's missing and never overwrites a file ([ADR 0066](decisions/0066-starting-a-project-and-examples.md)).
@@ -42,7 +54,8 @@ Created .gitignore: ignores .env and .shakedown/
 Next:
   1. copy .env.example to .env and put your OpenRouter key in it.
   2. npx @shakedownhq/shakedown doctor            checks Node, Docker, the config and the key
-  3. npx @shakedownhq/shakedown check <docs URL>  tests your docs; --budget caps the spend (default $5)
+  3. npx @shakedownhq/shakedown check <docs URL> --dry-run  previews the plan at no cost
+  4. npx @shakedownhq/shakedown check <docs URL> --smoke    tries one task once ($1 default budget)
 
 Getting started: https://github.com/suyashpradhan/shakedown/blob/main/docs/getting-started.md
 ```
@@ -164,7 +177,19 @@ Reads a docs site, has a model write tasks from it, and keeps each task only if 
 | `--tasks-dir <path>` | Where to write tasks. Default: the config's `tasksDir`, or `./tasks` |
 | `-j, --concurrency <n>` | Sandbox runs at the same time, 1–8. Default 2 |
 
-It needs the models' keys (`OPENROUTER_API_KEY` by default) and Docker, and checks Docker before the first model call.
+**Preview first.** The [checkout quick start](../README.md#try-the-recorded-demo) explains how to try these flags before release.
+
+```bash
+shakedown check https://docs.example.com --dry-run
+shakedown check https://docs.example.com --smoke --dry-run --json
+shakedown check https://docs.example.com --smoke
+```
+
+A preview loads the local config (including executable TypeScript), `.env` and any requested task directory. It reports key names and status only. Missing keys do not block a preview. Bad flags, invalid URLs and malformed config or tasks still fail. A plan shows upper bounds on initial and verification runs. It cannot predict token use or guarantee a cost. The last command makes real calls and can spend money.
+
+**One attempt.** With `--smoke`, Shakedown asks for one generated task or selects the first committed task by ID with `--tasks-dir`. It uses the first configured model unless you supply one with `--models`. An explicit `--budget` overrides $1. Multiple models, more than one task or repeat, and `--judge` conflict with smoke mode and exit 2. Task generation and proving the reference solution can still take time and use the budget before an agent runs. Use `--min-pass-rate 1` to require a pass. Drop `--smoke` for a reliability measurement.
+
+A real check needs the models' keys (`OPENROUTER_API_KEY` by default) and Docker, and checks Docker before the first model call.
 
 ```
 $ shakedown generate https://open-meteo.com/en/docs -n 3
@@ -259,6 +284,8 @@ Docs URL in, verdicts out: writes tasks from the docs (as `generate` does, each 
 |---|---|
 | `<url>` | The docs site's root, e.g. `https://resend.com/docs` |
 | `-c, --config <path>` | Config file to use. Default: `shakedown.config.ts` here, if there is one |
+| `--dry-run` | Print the resolved plan. No docs fetched, Docker probe, model call or check files |
+| `--smoke` | Try one task once with the first agent and a single model. Default budget $1. Skip the judge, analysis, fixes and experiments |
 | `-n, --tasks <n>` | Tasks to aim for, 1–20. Default 6. Fewer may survive |
 | `-r, --repeats <n>` | Runs per task and model, 1–20. Default: the config's `repeats`, or 3 without a config |
 | `--models <ids>` | The agents' model ids, comma-separated, up to 5: ids the config lists, or OpenRouter ids. Default: the config's, or `anthropic/claude-haiku-5.5` |
@@ -837,10 +864,12 @@ Every document has `schemaVersion`, `ok` and `durationMs`. On success it also ha
 | Command | Fields |
 |---|---|
 | `init` | `dir`, `configPath`, `files`: each with `path`, `action` (`created`, `updated` or `unchanged`) and `note` |
+| `demo` | `recorded: true`, `source`, `check` (original run counts), `experiment` (clean passes per arm) |
 | `doctor` | `checks`: each with `status`, `summary`, and `hint` and `category` when it failed |
 | `run` | `runs`: each with `runId`, `path`, `taskId`, `agent`, `model`, `repeatIndex`, `exitReason`, `verdict`, `costUsd`, `judgeCostUsd`, `durationMs`. Also `skipped`, `stopReason` and `costUsd` (`agents`, `judge`) |
 | `generate` | `path`, `generation` (`generation.json`) |
-| `check` | `path`, `check` (`check.json`), and when they ran `analysis`, `fixes` and `experiments` (the records written by this check) |
+| `check --dry-run` | `dryRun: true`, `plan` with target, mode (`smoke`), task source and count, models, agents, repeats, `runs`, helpers, `maxVerificationRuns`, `budgetUsd`, `estimatedCostUsd` (null when unknown), Docker requirement and key statuses |
+| `check` | `path`, `check` (`check.json`), `smoke: true` for a smoke run, and when they ran `analysis`, `fixes` and `experiments` (the records written by this check) |
 | `analyze` | `path`, `analysis` (`analysis.json`) |
 | `fix` | `path`, `fixes` (the records written this time) |
 | `verify` | `path`, `experiments` (the records written this time), `costUsd` |

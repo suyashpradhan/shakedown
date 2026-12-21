@@ -15,6 +15,7 @@ import {
   DEFAULT_TASK_COUNT,
   type ExperimentRecord,
   type FixRecord,
+  HttpUrlSchema,
   MAX_CONCURRENCY,
   MAX_MAX_PAGES,
   MAX_TASK_COUNT,
@@ -30,6 +31,7 @@ import { duration, plural } from "../format.js";
 import { JSON_OPTION, printJson } from "../json.js";
 import { withLiveView } from "../live/with-live-view.js";
 import { formatAnalysis, printAnalysisEvent, scoreLines } from "./analyze.js";
+import { printCheckPlan } from "./check-plan.js";
 import { printFixEvent } from "./fix.js";
 import { dollars, integer, printGenerationEvent } from "./generate.js";
 import { displayPath, printRunEvent, rate } from "./run.js";
@@ -42,6 +44,8 @@ import { printVerifyEvent } from "./verify.js";
 // re-running its tasks with and without it (ADR 0042).
 
 interface CheckOptions {
+  dryRun?: boolean;
+  smoke?: boolean;
   config?: string;
   tasks?: string;
   repeats?: string;
@@ -70,13 +74,20 @@ export function registerCheck(program: Command, ctx: CliContext): void {
     )
     .argument("<url>", "the docs site's root, e.g. https://resend.com/docs")
     .option(
+      "--dry-run",
+      "preview the plan and required keys without Docker, network calls or spending",
+    )
+    .option(
+      "--smoke",
+      "try one task once with one agent and model ($1 default, no judge, analysis, fixes or reruns)",
+    )
+    .option(
       "-c, --config <path>",
       "config file to use (default: the shakedown.config file here, if any)",
     )
     .option(
       "-n, --tasks <n>",
-      `tasks to aim for, 1 to ${MAX_TASK_COUNT}`,
-      String(DEFAULT_TASK_COUNT),
+      `tasks to aim for, 1 to ${MAX_TASK_COUNT} (default: ${DEFAULT_TASK_COUNT}, smoke: 1)`,
     )
     .option(
       "--tasks-dir [path]",
@@ -92,8 +103,7 @@ export function registerCheck(program: Command, ctx: CliContext): void {
     )
     .option(
       "--budget <usd>",
-      "the whole check's spend limit: tasks, agents, judge, analysis, fixes and experiments",
-      String(DEFAULT_CHECK_BUDGET_USD),
+      `spend threshold for the whole check (default: $${DEFAULT_CHECK_BUDGET_USD}, smoke: $1)`,
     )
     .option("--judge", "judge passing runs (default: on if the config has a judge section)")
     .option("--no-judge", "don't judge, even if the config turns the judge on")
@@ -123,44 +133,103 @@ export function registerCheck(program: Command, ctx: CliContext): void {
     .action(async (url: string, options: CheckOptions) => {
       const { deps, io } = ctx;
       const color = io.color ?? false;
-      if (!/^https?:\/\//.test(url)) {
+      if (!/^https?:\/\//.test(url) || !HttpUrlSchema.safeParse(url).success) {
         throw new ShakedownError("INVALID_ARGUMENT", `expected an http(s) URL, not "${url}"`, {
           hint: "Pass the docs site's address, starting with https://, e.g. https://resend.com/docs",
         });
       }
-      const count = integer("--tasks", options.tasks, 1, MAX_TASK_COUNT);
+      const smoke = options.smoke === true;
+      const count = integer(
+        "--tasks",
+        options.tasks ?? String(smoke ? 1 : DEFAULT_TASK_COUNT),
+        1,
+        MAX_TASK_COUNT,
+      );
       const maxPages = integer("--max-pages", options.maxPages, 1, MAX_MAX_PAGES);
       const concurrency = integer("--concurrency", options.concurrency, 1, MAX_CONCURRENCY);
-      const budgetUsd = dollars("--budget", options.budget ?? String(DEFAULT_CHECK_BUDGET_USD));
+      const budgetUsd = dollars(
+        "--budget",
+        options.budget ?? String(smoke ? 1 : DEFAULT_CHECK_BUDGET_USD),
+      );
       const minPassRate = rate("--min-pass-rate", options.minPassRate ?? "0");
       const flagModels = options.models === undefined ? undefined : parseModelIds(options.models);
       const flagRepeats =
         options.repeats === undefined ? undefined : integer("--repeats", options.repeats, 1, 20);
 
-      const loaded = await deps.loadConfigOrDefaults({
+      if (
+        smoke &&
+        (count !== 1 || (flagRepeats ?? 1) !== 1 || (flagModels?.length ?? 1) > 1 || options.judge)
+      ) {
+        throw new ShakedownError(
+          "INVALID_ARGUMENT",
+          "--smoke runs one task once with one model and no judge",
+          {
+            hint: "Remove --smoke for a full check, or omit conflicting --tasks, --repeats, --models or --judge options.",
+          },
+        );
+      }
+      const project = await deps.loadConfigOrDefaults({
         ...(options.config === undefined ? {} : { configPath: options.config }),
         defaultModel: { provider: "openrouter", id: DEFAULT_AGENT_MODEL },
       });
-      const models =
+      const selected =
         flagModels === undefined
-          ? loaded.config.models
-          : modelsFromIds(flagModels, loaded.config.models);
+          ? project.config.models
+          : modelsFromIds(flagModels, project.config.models);
+      const models = smoke ? selected.slice(0, 1) : selected;
+      // A smoke check must not fan out or require credentials for other agent models.
+      const loaded = smoke
+        ? {
+            ...project,
+            config: { ...project.config, models, agents: project.config.agents.slice(0, 1) },
+          }
+        : project;
       // A config's repeats was chosen by someone; the schema's default of 1 wasn't.
-      const repeats =
-        flagRepeats ?? (loaded.fromFile ? loaded.config.repeats : DEFAULT_CHECK_REPEATS);
-      const judge = options.judge ?? loaded.config.judge !== undefined;
+      const repeats = smoke
+        ? 1
+        : (flagRepeats ?? (loaded.fromFile ? loaded.config.repeats : DEFAULT_CHECK_REPEATS));
+      const judge = !smoke && (options.judge ?? loaded.config.judge !== undefined);
+      const analyze = !smoke && options.analyze !== false;
+      const fix = analyze && options.fix !== false;
+      const verify = fix && options.verify !== false;
       // Committed tasks (ADR 0076), pointed at <url> by the check.
-      const committed =
+      const available =
         options.tasksDir === undefined
           ? undefined
           : deps.loadTasks(
               options.tasksDir === true ? loaded.paths.tasksDir : resolve(options.tasksDir),
             );
 
+      const committed = smoke ? available?.slice(0, 1) : available;
+      const plan = {
+        startUrl: url,
+        loaded,
+        models,
+        repeats,
+        count,
+        budgetUsd,
+        judge,
+        analyze,
+        fix,
+        verify,
+        maxPages,
+        concurrency,
+        ...(options.generatorModel === undefined ? {} : { generatorModel: options.generatorModel }),
+        ...(options.classifierModel === undefined
+          ? {}
+          : { classifierModel: options.classifierModel }),
+        ...(options.fixerModel === undefined ? {} : { fixerModel: options.fixerModel }),
+        ...(committed === undefined ? {} : { tasks: committed }),
+      };
+      const envFile = deps.readEnvFile(dirname(loaded.path));
+      if (options.dryRun) {
+        printCheckPlan(ctx, plan, smoke, envFile);
+        return;
+      }
       const secrets = deps.resolveSecrets(
         loaded.config,
         process.env,
-        deps.readEnvFile(dirname(loaded.path)),
+        envFile,
         dirname(loaded.path),
       );
       const helper = resolveHelper(loaded.config, secrets);
@@ -168,6 +237,10 @@ export function registerCheck(program: Command, ctx: CliContext): void {
       await deps.dockerVersion();
 
       let pagesRead: number | undefined;
+      if (smoke)
+        io.stderr(
+          "Smoke check: one attempt, no judge, analysis, fixes or verification. A single run cannot establish a pass rate.\n",
+        );
       const outcome = await withLiveView(ctx, async (live) => {
         const uninstall = deps.installSignalCleanup({
           onSignal: () =>
@@ -175,28 +248,9 @@ export function registerCheck(program: Command, ctx: CliContext): void {
         });
         try {
           return await deps.runCheckSession({
-            startUrl: url,
-            loaded,
+            ...plan,
             helper,
             secrets,
-            budgetUsd,
-            models,
-            repeats,
-            judge,
-            analyze: options.analyze !== false,
-            fix: options.fix !== false,
-            verify: options.verify !== false,
-            ...(options.generatorModel === undefined
-              ? {}
-              : { generatorModel: options.generatorModel }),
-            ...(options.classifierModel === undefined
-              ? {}
-              : { classifierModel: options.classifierModel }),
-            ...(options.fixerModel === undefined ? {} : { fixerModel: options.fixerModel }),
-            count,
-            ...(committed === undefined ? {} : { tasks: committed }),
-            maxPages,
-            concurrency,
             onEvent: (event) => {
               if (event.type === "generation" && event.event.type === "docs") {
                 pagesRead = event.event.pageMap.pages.length;
@@ -218,8 +272,10 @@ export function registerCheck(program: Command, ctx: CliContext): void {
           durationMs: Date.now() - ctx.startedAt,
         }),
       );
+      if (smoke) io.stdout("For a full check, rerun this command without --smoke.\n");
       ctx.exitCode = checkExitCode(outcome.check, minPassRate);
       printJson(ctx, "check", {
+        ...(smoke ? { smoke: true } : {}),
         path: join(outcome.dir, CHECK_FILE),
         check: outcome.check,
         ...(outcome.analysis === undefined ? {} : { analysis: outcome.analysis.analysis }),
