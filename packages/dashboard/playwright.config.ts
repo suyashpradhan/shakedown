@@ -14,6 +14,7 @@ import { writeOutput, writeShare } from "./e2e/output.js";
 const PORT = 4810;
 /** `shakedown view --share` on the same output's share bundle (ADR 0059). */
 const SHARE_PORT = 4811;
+const DEMO_PORT = 4812;
 const BIN = fileURLToPath(new URL("../cli/dist/bin.js", import.meta.url));
 
 // The config is loaded again in each worker. The main process makes a fresh
@@ -39,6 +40,13 @@ export default defineConfig({
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: [
+    {
+      command: `node ${JSON.stringify(BIN)} demo --no-open --port ${DEMO_PORT}`,
+      cwd: HOME,
+      url: `http://127.0.0.1:${DEMO_PORT}/`,
+      reuseExistingServer: false,
+      timeout: 30_000,
+    },
     {
       command: `node ${JSON.stringify(BIN)} view --no-open --port ${PORT}`,
       cwd: HOME,

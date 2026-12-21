@@ -282,6 +282,44 @@ describe("shakedown view", () => {
     return { deps, io, opened, seen, out: () => stdout, err: () => stderr };
   }
 
+  it("serves the demo alone without reading the project or exposing saved runs", async () => {
+    const h = harness({
+      loadConfigOrDefaults: async () => {
+        throw new Error("unexpected config");
+      },
+      waitForStop: async () => {
+        const base = /Recorded demo: (\S+)/.exec(h.out())?.[1] ?? "";
+        const page = await fetch(base);
+        expect(await page.text()).toContain("All four runs passed");
+        for (const path of ["demo.css", "demo.js"]) {
+          expect((await fetch(base + path)).status).toBe(200);
+        }
+        expect((await fetch(`${base}favicon.ico`)).status).toBe(204);
+        expect((await fetch(`${base}api/reports`)).status).toBe(404);
+        expect((await fetch(`${base}bundle.json`)).status).toBe(404);
+      },
+    });
+    expect(await run(["node", "shakedown", "demo", "--no-open"], h.io, h.deps)).toBe(0);
+    expect(h.opened).toEqual([]);
+    expect(h.err()).toContain("No model calls");
+  });
+
+  it("prints the recorded example as JSON without opening a browser or binding a port", async () => {
+    const h = harness({
+      startViewServer: async () => {
+        throw new Error("unexpected server");
+      },
+    });
+    expect(await run(["node", "shakedown", "demo", "--json"], h.io, h.deps)).toBe(0);
+    expect(JSON.parse(h.out())).toMatchObject({
+      command: "demo",
+      recorded: true,
+      check: { runs: 4, workedAround: 4 },
+      experiment: { baseline: { passed: 1, runs: 7 }, fix: { passed: 6, runs: 7 } },
+    });
+    expect(h.opened).toEqual([]);
+  });
+
   it("serves the dashboard until stopped, opens the browser, and exits 0", async () => {
     const h = harness();
     expect(await run(["node", "shakedown", "view"], h.io, h.deps)).toBe(ExitCode.Success);

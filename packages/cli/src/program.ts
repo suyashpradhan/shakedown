@@ -12,7 +12,7 @@ import { registerRun } from "./commands/run.js";
 import { registerShare } from "./commands/share.js";
 import { registerUnshare } from "./commands/unshare.js";
 import { registerVerify } from "./commands/verify.js";
-import { registerView } from "./commands/view.js";
+import { registerDemo, registerView } from "./commands/view.js";
 import {
   type CliContext,
   type CliDeps,
@@ -57,6 +57,7 @@ export function createProgram(ctx: CliContext): Command {
     });
   });
 
+  registerDemo(program, ctx);
   registerInit(program, ctx);
   registerDoctor(program, ctx);
   registerRun(program, ctx);

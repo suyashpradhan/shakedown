@@ -36,6 +36,7 @@
   },
   "files": [
     "dist",
+    "demo",
     "!**/*.test.*",
     "!**/*.test-helpers.*"
   ],
