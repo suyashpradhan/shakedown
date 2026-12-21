@@ -8,7 +8,7 @@ name: Release
 # 3. Merging that pull request leaves main with no changesets and a version
 #    that isn't on npm yet. `pack` builds and packs it, and tests the packed
 #    files.
-# 4. `publish` waits for a maintainer to approve the `npm` environment, then
+# 4. `publish` runs behind the npm environment, checks trust, then
 #    publishes those same files with npm trusted publishing: no stored token,
 #    provenance included. It also tags the release and makes a GitHub release.
 # 5. After a publish, `image` builds the container image from the same commit,
@@ -21,6 +21,17 @@ name: Release
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Check npm trust or recover an image for an existing release
+        type: choice
+        required: true
+        options: [check-npm, image]
+      image_commit:
+        description: Full release SHA at the stable Action tag (image only)
+        type: string
+        required: false
 
 # Nothing by default. Each job asks for only what it needs.
 permissions: {}
@@ -32,6 +43,7 @@ concurrency:
 
 jobs:
   version:
+    if: github.event_name == 'push'
     name: Open or update the version pull request
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -129,14 +141,31 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  check-npm:
+    name: Check npm trusted publishers without uploading
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.operation == 'check-npm'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify npm trusts this workflow for every package
+        run: node scripts/check-npm-trust.mjs
+
   publish:
     name: Publish to npm
     needs: pack
     if: needs.pack.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # A maintainer must approve this environment before the job starts. npm's
-    # trusted publisher for each package names this workflow and environment.
+    # npm trusts this environment and workflow. Restrict deployments to main.
     environment: npm
     permissions:
       contents: write # push the release tags and make the GitHub releases
@@ -172,6 +201,9 @@ jobs:
       - name: Check the files are the ones that were tested
         run: node scripts/release-check.mjs release --require
 
+      - name: Verify npm trusts this workflow for every package
+        run: node scripts/check-npm-trust.mjs
+
       - name: Publish, tag and make GitHub releases
         id: changesets
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
@@ -181,6 +213,12 @@ jobs:
   image:
     name: Publish the container image
     needs: publish
+    # Manual recovery has no npm publish job. A failed automatic publish must
+    # never take that path, even if an earlier step uploaded some packages.
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'push' && needs.publish.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && inputs.operation == 'image'))
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -193,12 +231,40 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
-      # The image carries the version just published to npm, built from the
-      # same commit (ADR 0076).
-      - name: Read the version
+      - name: Verify the release commit and npm version
         id: version
-        run: echo "version=$(node -p "require('./packages/shakedown/package.json').version")" >> "$GITHUB_OUTPUT"
+        env:
+          IMAGE_COMMIT: ${{ inputs.image_commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$IMAGE_COMMIT" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Supply a full release SHA"; exit 1; }
+            git merge-base --is-ancestor "$IMAGE_COMMIT" "$GITHUB_SHA"
+            git checkout --detach "$IMAGE_COMMIT"
+          fi
+          version="$(node -p "require('./packages/shakedown/package.json').version")"
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || { echo "::error::Expected a stable version"; exit 1; }
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$(git rev-parse "refs/tags/v${version%%.*}^{commit}")" = "$IMAGE_COMMIT"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the stable npm release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          for attempt in {1..60}; do
+            latest="$(npm view @shakedownhq/shakedown@latest version --registry=https://registry.npmjs.org/ --prefer-online --fetch-retries=0 --fetch-timeout=10000)" || latest=""
+            if [[ "$latest" == "$VERSION" ]]; then exit 0; fi
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then break; fi
+            sleep 10
+          done
+          echo "::error::Expected npm latest $VERSION, got ${latest:-unavailable}"
+          exit 1
 
       # arm64 too, for Apple silicon and arm Linux machines. Emulated, so the
       # build is slow but needs no second runner.
@@ -217,16 +283,28 @@ jobs:
         id: build
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          REVISION: ${{ steps.version.outputs.revision }}
         run: |
           image=ghcr.io/suyashpradhan/shakedown
           docker buildx build . --file container/Dockerfile \
             --platform linux/amd64,linux/arm64 \
             --label "org.opencontainers.image.version=$VERSION" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.revision=$REVISION" \
             --tag "$image:$VERSION" --tag "$image:latest" \
             --metadata-file "$RUNNER_TEMP/image.json" --push
           echo "name=$image" >> "$GITHUB_OUTPUT"
           echo "digest=$(node -p "require(process.argv[1])['containerimage.digest']" "$RUNNER_TEMP/image.json")" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the published CLI and demo on both platforms
+        env:
+          IMAGE: ${{ steps.build.outputs.name }}@${{ steps.build.outputs.digest }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          for platform in linux/amd64 linux/arm64; do
+            test "$(docker run --rm --pull=always --platform "$platform" "$IMAGE" --version)" = "$VERSION"
+            docker run --rm --platform "$platform" "$IMAGE" demo --json |
+              node -e 'const j = JSON.parse(require("fs").readFileSync(0, "utf8")); require("assert")(j.ok && j.recorded && j.check.passed === 4)'
+          done
 
       - name: Sign where the image came from
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -239,7 +317,7 @@ jobs:
     name: Move the Action's major tag
     needs: publish
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 25
     permissions:
       contents: write # move the tag
     steps:
@@ -256,13 +334,13 @@ jobs:
             echo "::error::Refusing to move the stable Action tag for $version"
             exit 1
           fi
-          for attempt in 1 2 3 4; do
+          for attempt in {1..60}; do
             latest="$(npm view @shakedownhq/shakedown@latest version --prefer-online --fetch-retries=0 --fetch-timeout=10000)" || latest=""
             if [[ "$latest" == "$version" ]]; then
               echo "tag=v${version%%.*}" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            sleep 5
+            sleep 10
           done
           echo "::error::npm latest is ${latest:-unavailable}, expected $version. Check npm before retrying this job."
           exit 1

@@ -21,13 +21,14 @@ The five published packages always share one version. Users install `@shakedownh
 3. **Merging the version pull request starts a release.** The workflow:
    - packs every package whose version isn't on npm yet;
    - checks the packed files (`scripts/release-check.mjs`) and installs and runs them (`scripts/pack-test.mjs --from`);
-   - waits for approval of the `npm` environment.
+   - requests the `npm` environment, which is limited to the main branch.
 
-4. **Approve it.** In the repo's Actions tab, open the "Release" run and choose **Review deployments → npm → Approve and deploy**.
+4. **If required reviewers are enabled**, open the Release run and choose **Review deployments → npm → Approve and deploy**.
 
 5. **The publish job then:**
    - checks that the downloaded files are the ones that were tested;
-   - publishes them with npm trusted publishing, with provenance and no stored token;
+   - checks GitHub's OIDC identity with the npm registry for every public package before uploading any of them,
+   - publishes the tested files with npm trusted publishing and provenance without a stored token,
    - pushes a git tag per package, such as `@shakedownhq/shakedown@0.2.0`, and makes the GitHub releases.
 
 6. **After a publish, two more jobs run** ([ADR 0076](decisions/0076-delivery-channels.md)):
@@ -37,6 +38,20 @@ The five published packages always share one version. Users install `@shakedownh
 7. **Refresh the copyable examples after publication.** Confirm that `npm view @shakedownhq/shakedown dist-tags` and `git ls-remote origin refs/tags/v0` point at the intended version and commit. Update the CLI pins in the README, getting-started and Action guides, scheduled workflow and examples together. Update the Action SHA too. The README test checks that the pins agree. Try the [package README](../packages/shakedown/README.md) commands from an empty directory with a new npm cache.
 
 To see what the version pull request would do, run `pnpm exec changeset status --verbose` locally.
+
+## Check credentials or recover an image
+
+Both manual operations run from `main` in **Actions → Release → Run workflow**. Neither creates versions, publishes npm packages or moves the Action tag.
+
+- Use **check-npm** to test the OIDC exchange for all five public packages. This discards the short-lived credentials. A successful check verifies the connection. Only an actual publish verifies the full release and its provenance.
+- Use **image** if the npm release succeeded outside Actions or its image job never ran. Supply the full release SHA as `image_commit`. The commit must be on main's history, match the stable Action tag, and carry npm's current stable version. The job builds from that commit, pushes the version and latest tags to GHCR, checks the CLI and recorded demo on amd64 and arm64, and attests the digest. For a recovery run, the workflow commit can differ from the image's `org.opencontainers.image.revision` label.
+
+```bash
+gh workflow run release.yml --ref main -f operation=check-npm
+git ls-remote origin refs/tags/v0
+# Set RELEASE_SHA to the full SHA after checking it against the npm release commit
+gh workflow run release.yml --ref main -f operation=image -f image_commit="$RELEASE_SHA"
+```
 
 ## If something goes wrong
 
@@ -58,7 +73,7 @@ These need the maintainer's own accounts. Nothing in the repo can do them.
 
 - **Settings → Actions → General → Workflow permissions:** turn on "Allow GitHub Actions to create and approve pull requests". The version pull request needs it.
 - **Settings → Environments → New environment `npm`:**
-  - **Required reviewers:** yourself;
+  - **Required reviewers** can be enabled for a manual approval before each publish.
   - **Deployment branches and tags:** selected branches, `main` only.
 
 - **After the first image is pushed,** check that `docker pull ghcr.io/suyashpradhan/shakedown:latest` works signed out. If it asks to sign in, the package is private: open it under your profile's **Packages**, then **Package settings → Change visibility → Public**.
@@ -69,7 +84,7 @@ These need the maintainer's own accounts. Nothing in the repo can do them.
 
 ### 3. A new package's first version, by hand
 
-npm can only trust a workflow for a package that already exists, so a new package's first version is published from your machine. The packages always ship together, so that version of all of them is published by hand. This happened for 0.1.0, and happens again for the first version with `@shakedownhq/shakedown`.
+npm can only trust a workflow for a package that already exists, so a new package's first version is published from your machine. The packages always ship together, so that version of all of them is published by hand. All five current packages are on npm as of 0.2.0.
 
 1. Get the packages to the version to publish. For the very first release, on a branch, add a changeset and apply it:
 
@@ -94,13 +109,13 @@ npm can only trust a workflow for a package that already exists, so a new packag
    - packs, checks and tests the files exactly as the workflow does;
    - prints one `npm publish <file> --access public` command per package, in dependency order.
 
-3. Sign in with `npm login`, and run the commands in the order printed. npm asks for your 2FA code. A version published by hand has no provenance; every later one does.
+3. Sign in with `npm login`, and run the commands in the order printed. npm asks for your 2FA code. A version published by hand has no GitHub provenance.
 
 4. If the version change isn't on main yet, merge it through a pull request. The release workflow finds that version on npm and publishes nothing.
 
 ### 4. Trusted publishing
 
-Do this just before merging the next version pull request. A trusted publisher that hasn't published within 2 days of being added expires.
+Do this just before merging the next version pull request. A [new npm trusted publisher](https://docs.npmjs.com/trusted-publishers/) needs its first successful publish within two days. The manual identity check does not publish a version. If the configuration has expired, recreate it before releasing.
 
 For each package that has none yet (`release:first` lists the new ones), on npmjs.com, go to **Settings → Trusted publishing → GitHub Actions** and enter:
 
@@ -111,4 +126,4 @@ For each package that has none yet (`release:first` lists the new ones), on npmj
 | Workflow filename | `release.yml` |
 | Environment name | `npm` |
 
-Allow `npm publish`. Then, under **Publishing access**, choose "Require two-factor authentication and disallow tokens". From then on, only the workflow (after your approval) or you with 2FA can publish.
+Allow `npm publish`. Then, under **Publishing access**, choose "Require two-factor authentication and disallow tokens". Run **check-npm** from main to confirm the connection before merging the version pull request.
